@@ -32,6 +32,16 @@ import {
 } from "@/lib/yield";
 import {useBookEconomics} from "@/components/app/useBookEconomics";
 import {ACCOUNT_POLL} from "@/lib/polling";
+import {
+  computeNetApyBps,
+  estimateAnnualYieldUsd,
+  formatYieldPercent,
+} from "@/lib/liveYield";
+import {useLiveYield} from "@/components/site/useLiveYield";
+import {BscPositionPanel} from "@/components/app/BscPositionPanel";
+import {BasePositionPanel} from "@/components/app/BasePositionPanel";
+
+const NON_DEPOSITOR_ESTIMATE_PRESETS = [1_000, 10_000, 50_000, 100_000] as const;
 
 type ProtocolHistoryState =
   | {phase: "loading"}
@@ -71,6 +81,8 @@ export function YieldPositionPanel() {
   const {projectedSeniorIncome, protocolFeeBps} = useBookEconomics();
   const vault = CONTRACTS.sUSDfr;
 
+  const liveYield = useLiveYield();
+  const [estimateDepositUsd, setEstimateDepositUsd] = useState<number>(10_000);
   const {data} = useReadContracts({
     query: POLL,
     contracts: [
@@ -476,6 +488,29 @@ export function YieldPositionPanel() {
       ? Number(protocolHistory.observedSeconds) / 86_400
       : null;
 
+  // Prefer live on-chain reads when present; fall back to CDN-cached `/api/yield` so non-depositors
+  // immediately see expected yield before connecting a wallet or while wagmi multicalls hydrate.
+  const onChainGrossApyBps =
+    metrics.projectedYieldBps !== null ? Number(metrics.projectedYieldBps) : null;
+  const onChainNetApyBpsBig =
+    metrics.projectedYieldBps !== null
+      ? computeNetApyBps(
+          metrics.projectedYieldBps,
+          BigInt(managementFeeBps ?? 0),
+          BigInt(performanceFeeBps ?? 0),
+          SUPPORTS_VAULT_FEE_ACCOUNTING &&
+            managementFeeBps !== undefined &&
+            performanceFeeBps !== undefined,
+        )
+      : null;
+  const fallbackYield = liveYield.phase === "ready" ? liveYield.data : null;
+  const displayGrossApyBps = onChainGrossApyBps ?? fallbackYield?.grossSeniorApyBps ?? null;
+  const displayNetApyBps =
+    onChainNetApyBpsBig !== null
+      ? Number(onChainNetApyBpsBig)
+      : (fallbackYield?.netApyBps ?? displayGrossApyBps);
+  const estimatedAnnualUsdfr = estimateAnnualYieldUsd(estimateDepositUsd, displayNetApyBps);
+
   return (
     <section className="yield-position-instrument mt-8 overflow-hidden rounded-card bg-navy-deepest text-on-navy shadow-[0_24px_55px_-28px_rgba(15,26,46,0.7)]" data-viewport-replay="" data-viewport-reveal="">
       <div className="grid gap-px bg-white/10 lg:grid-cols-[1.05fr_1fr]">
@@ -483,7 +518,9 @@ export function YieldPositionPanel() {
           {/* The panel's heading, and the h2 that keeps /app from stepping
               h1 -> h3 at the first write card. Styling is unchanged. */}
           <h2 className="text-[12px] font-semibold uppercase tracking-[0.18em] text-on-navy/65">
-            Projected position income
+            {metrics.projectedPositionIncome !== null
+              ? "Projected position income"
+              : "Current expected yield (sUSDfr)"}
           </h2>
           {/* A bare em dash at display scale reads as a redaction bar, not as
               an absent value. When there is no figure yet, the slot says why
@@ -501,10 +538,25 @@ export function YieldPositionPanel() {
               </p>
             </div>
           ) : (
-            <p className="mt-4 max-w-md text-[14px] leading-relaxed text-on-navy/70">
-              Connect a wallet holding sUSDfr to see your projected share of the
-              book&apos;s annual interest, in USDfr per year.
-            </p>
+            <div className="mt-3 space-y-3">
+              {displayNetApyBps !== null ? (
+                <div className="flex flex-wrap items-end gap-x-4 gap-y-1.5">
+                  <p
+                    data-figure
+                    className="display min-w-0 [overflow-wrap:anywhere] text-[clamp(2rem,4vw,3.375rem)] leading-none text-on-navy"
+                  >
+                    {formatYieldPercent(displayNetApyBps)}
+                  </p>
+                  <p className="pb-1 text-[11px] font-semibold tracking-[0.03em] text-on-navy/75">
+                    indicative net APY · variable, not guaranteed
+                  </p>
+                </div>
+              ) : null}
+              <p className="max-w-md text-[14px] leading-relaxed text-on-navy/70">
+                Connect a wallet holding sUSDfr to see your projected share of the
+                book&apos;s annual interest, in USDfr per year.
+              </p>
+            </div>
           )}
           <p className="mt-4 max-w-xl text-[13px] leading-relaxed text-on-navy/65">
             Your pro-rata share of the current performing book&apos;s contractual annual
@@ -694,13 +746,63 @@ export function YieldPositionPanel() {
               </p>
             </>
           ) : (
-            <p className="mt-5 text-[13px] leading-relaxed text-on-navy/60">
-              Connect a wallet to see sUSDfr held, current USDfr value, indicative annual
-              income, and gain on the wallet&apos;s directly deposited position.
-            </p>
+            <div className="mt-5 space-y-5">
+              <div className="grid grid-cols-1 gap-x-6 gap-y-4 min-[420px]:grid-cols-2">
+                <DarkMetric
+                  label="Current expected net APY"
+                  value={formatYieldPercent(displayNetApyBps)}
+                  note="after Waterfall & vault fees · variable"
+                />
+                <DarkMetric
+                  label="Gross senior APY"
+                  value={formatYieldPercent(displayGrossApyBps)}
+                  note="after Waterfall fee; before vault fees"
+                />
+              </div>
+              <div className="rounded-lg border border-white/15 bg-navy-deepest/60 p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-on-navy/65">
+                  Non-depositor yield estimator
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {NON_DEPOSITOR_ESTIMATE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEstimateDepositUsd(preset)}
+                      aria-pressed={estimateDepositUsd === preset}
+                      className={`tnum rounded-pill border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                        estimateDepositUsd === preset
+                          ? "border-white bg-white text-navy-deepest"
+                          : "border-white/20 text-on-navy/80 hover:border-white/50 hover:text-on-navy"
+                      }`}
+                    >
+                      ${preset.toLocaleString("en-US")}
+                    </button>
+                  ))}
+                </div>
+                <p className="tnum mt-3 text-[14px] font-medium text-on-navy">
+                  {estimatedAnnualUsdfr !== null
+                    ? `Est. +${estimatedAnnualUsdfr.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })} USDfr / year`
+                    : "–"}
+                </p>
+                <p className="mt-1 text-[11px] leading-snug text-on-navy/65">
+                  Indicative estimate for ${estimateDepositUsd.toLocaleString("en-US")} at current
+                  variable net APY; actual results vary and are not guaranteed.
+                </p>
+              </div>
+              <p className="text-[13px] leading-relaxed text-on-navy/60">
+                Connect a wallet to see sUSDfr held, current USDfr value, indicative annual
+                income, and gain on the wallet&apos;s directly deposited position.
+              </p>
+            </div>
           )}
         </div>
       </div>
+      <BscPositionPanel />
+      <BasePositionPanel />
       {protocolHistory.phase === "error" || walletHistory.phase === "error" ? (
         <p className="border-t border-warn/30 bg-warn/10 px-7 py-3 text-[13px] text-on-navy/65">
           Historical event reads are unavailable from the configured RPC. Historical income,

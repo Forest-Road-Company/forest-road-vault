@@ -614,6 +614,8 @@ describe("upstream configuration", () => {
     ["the top of CGNAT 100.64/10", `https://100.127.255.254/${KEY}`],
     ["IPv6 link-local fe80::/10", `https://[fe80::1]/${KEY}`],
     ["the top of IPv6 link-local", `https://[febf::1]/${KEY}`],
+    ["deprecated IPv6 site-local fec0::/10", `https://[fec0::1]/${KEY}`],
+    ["IPv6 documentation range 2001:db8::/32", `https://[2001:db8::1]/${KEY}`],
   ])("answers 503 for an upstream with %s, without echoing it", async (_, value) => {
     vi.stubEnv("RPC_PROXY_UPSTREAM_URL", value);
     const answer = await read(await POST(rpcRequest(call("eth_blockNumber"))));
@@ -625,7 +627,7 @@ describe("upstream configuration", () => {
   it.each([
     ["just below CGNAT", "https://100.63.255.255/rpc"],
     ["just above CGNAT", "https://100.128.0.1/rpc"],
-    ["just above IPv6 link-local", "https://[fec0::1]/rpc"],
+    ["global unicast IPv6 (2000::/3)", "https://[2606:4700:4700::1111]/rpc"],
   ])("accepts a public address %s", async (_, value) => {
     vi.stubEnv("RPC_PROXY_UPSTREAM_URL", value);
     expect((await POST(rpcRequest(call("eth_blockNumber")))).status).toBe(200);
@@ -640,6 +642,49 @@ describe("upstream configuration", () => {
     upstream.chain = "0x1";
     const remote = await handleRpcProxyRequest(rpcRequest(call("eth_blockNumber")), {chainId: 1, upstreamUrl: UPSTREAM});
     expect(remote.status).toBe(200);
+  });
+});
+
+describe("LMV JO-04 eth_getStorageAt shape", () => {
+  const VAULT = CONTRACTS.sUSDfr!;
+  const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+  const storageShape = {
+    code: -32602,
+    message: "eth_getStorageAt through this proxy reads only the sUSDfr vault's ERC-1967 implementation slot at latest",
+  };
+
+  it("forwards eth_getStorageAt only for the configured vault implementation slot at latest", async () => {
+    for (const slot of [IMPLEMENTATION_SLOT, IMPLEMENTATION_SLOT.toUpperCase().replace("0X", "0x")]) {
+      const answer = await read(await POST(rpcRequest(call("eth_getStorageAt", [VAULT, slot, "latest"], 8))));
+      expect(answer.body).toEqual({jsonrpc: "2.0", id: 8, result: "ok:eth_getStorageAt:1"});
+    }
+  });
+
+  it("KF-01: refuses another address before contacting the upstream", async () => {
+    const other = "0x1111111111111111111111111111111111111111";
+    expect(other.toLowerCase()).not.toBe(VAULT.toLowerCase());
+    const answer = await read(await POST(rpcRequest(call("eth_getStorageAt", [other, IMPLEMENTATION_SLOT, "latest"], 81))));
+    expect(answer.body).toEqual({jsonrpc: "2.0", id: 81, error: storageShape});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses every other eth_getStorageAt shape, before the upstream", async () => {
+    for (const params of [
+      [],
+      [VAULT],
+      [VAULT, IMPLEMENTATION_SLOT],
+      [VAULT, `0x${"00".repeat(32)}`, "latest"],
+      [VAULT, "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103", "latest"],
+      [VAULT, IMPLEMENTATION_SLOT, "0x18cd630"],
+      [VAULT, IMPLEMENTATION_SLOT, "pending"],
+      [VAULT, IMPLEMENTATION_SLOT, "finalized"],
+      [VAULT, IMPLEMENTATION_SLOT, {blockHash: `0x${"ab".repeat(32)}`}],
+      [VAULT, IMPLEMENTATION_SLOT, "latest", "extra"],
+    ]) {
+      const answer = await read(await POST(rpcRequest(call("eth_getStorageAt", params, 84))));
+      expect(answer.body).toEqual({jsonrpc: "2.0", id: 84, error: storageShape});
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -1005,6 +1050,7 @@ describe("pass-through", () => {
 
   it("answers each of the ten allowed methods", async () => {
     const TX_HASH = `0x${"ab".repeat(32)}`;
+    const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
     for (const method of RPC_PROXY_ALLOWED_METHODS) {
       const params =
         method === "eth_getLogs"

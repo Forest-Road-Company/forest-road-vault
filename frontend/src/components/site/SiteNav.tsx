@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { LiveApyBadge } from "@/components/site/LiveApyBadge";
 
 /* Risk is deliberately not in the top nav. It stays reachable from the footer
    and from the landing page's closing action, both of which point at it. */
@@ -107,7 +108,8 @@ export function SiteNav() {
       style={{ viewTransitionName: "site-header" }}
     >
       <nav aria-label="Primary">
-        <div ref={barRef} className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-5 sm:gap-6">
+        <div ref={barRef}>
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-5 sm:gap-5">
         <Link
           href="/"
           onClick={() => setOpen(false)}
@@ -120,13 +122,13 @@ export function SiteNav() {
             alt="Forest Road Vault"
             width={2400}
             height={173}
-            sizes="(min-width: 640px) 208px, 168px"
+            sizes="(min-width: 1280px) 204px, (min-width: 640px) 180px, 168px"
             priority
-            className="h-auto w-[168px] sm:w-[208px]"
+            className="h-auto w-[168px] sm:w-[180px] xl:w-[204px]"
           />
         </Link>
 
-        <div className="hidden items-center gap-4 lg:flex xl:gap-6">
+        <div className="hidden items-center gap-3 lg:flex xl:gap-5">
           {links.map((l) => {
             const active = isActive(l.href);
             return (
@@ -134,7 +136,7 @@ export function SiteNav() {
                 key={l.href}
                 href={l.href}
                 aria-current={active ? "page" : undefined}
-                className={`relative py-1 text-[13.5px] transition-colors ${
+                className={`relative whitespace-nowrap py-1 text-[13px] transition-colors xl:text-[13.5px] ${
                   active
                     ? "font-medium text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -150,15 +152,16 @@ export function SiteNav() {
         </div>
 
         <div className="flex flex-none items-center gap-2">
+          <LiveApyBadge variant="nav" isAppRoute={isAppRoute} onClick={() => setOpen(false)} />
           {/* Below 360px the lockup, the pill and the 44px menu target together
               measured wider than the viewport, and every page scrolled sideways
               by 36px as a result. The pill stands down at that width and the
-              menu panel carries the same link, so nothing becomes unreachable. */}
+              slim mobile yield strip + menu panel keep APY and /app reachable. */}
           {isAppRoute ? null : (
             <Link
               href="/app"
               onClick={() => setOpen(false)}
-              className="hidden rounded-pill bg-navy px-4 py-1.5 text-[13px] font-semibold text-on-navy transition-colors hover:bg-navy-raised sm:block"
+              className="hidden whitespace-nowrap rounded-pill bg-navy px-4 py-1.5 text-[13px] font-semibold text-on-navy transition-colors hover:bg-navy-raised sm:block"
             >
               Enter App
             </Link>
@@ -202,6 +205,8 @@ export function SiteNav() {
             </span>
           </button>
         </div>
+        </div>
+        <LiveApyBadge variant="mobile-strip" isAppRoute={isAppRoute} onClick={() => setOpen(false)} />
       </div>
 
       {open ? (
@@ -209,9 +214,10 @@ export function SiteNav() {
           ref={menuRef}
           id="site-menu"
           style={menuMaxHeight !== null ? { maxHeight: `${menuMaxHeight}px` } : undefined}
-          className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-line bg-bg lg:hidden"
+          className="max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain border-t border-line bg-bg lg:hidden"
         >
           <div className="mx-auto max-w-6xl px-5 py-3">
+            <LiveApyBadge variant="drawer" isAppRoute={isAppRoute} onClick={() => setOpen(false)} />
             {links.map((l) => {
               const active = isActive(l.href);
               return (

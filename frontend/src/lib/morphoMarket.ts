@@ -98,11 +98,12 @@ export function accrueMarket(m: MarketState, rate: bigint, timestamp: bigint): M
     totalBorrowAssets: m.totalBorrowAssets + interest, lastUpdate: timestamp};
 }
 
-export function marketPositionValues(m: MarketState, p: MarketPosition, price: bigint) {
+/** `lltv` defaults to the reviewed Ethereum market; another market passes its own, never an inferred one. */
+export function marketPositionValues(m: MarketState, p: MarketPosition, price: bigint, lltv: bigint = MORPHO_MARKET.params.lltv) {
   const supplied = p.supplyShares * (m.totalSupplyAssets + 1n) / (m.totalSupplyShares + 1_000_000n);
   const borrowed = ceilDiv(p.borrowShares * (m.totalBorrowAssets + 1n), m.totalBorrowShares + 1_000_000n);
   const collateralValue = p.collateral * price / ORACLE_SCALE;
-  const liquidationDebt = collateralValue * MORPHO_MARKET.params.lltv / WAD;
+  const liquidationDebt = collateralValue * lltv / WAD;
   const liquidity = m.totalSupplyAssets > m.totalBorrowAssets ? m.totalSupplyAssets - m.totalBorrowAssets : 0n;
   const remaining = liquidationDebt > borrowed ? liquidationDebt - borrowed : 0n;
   return {supplied, borrowed, collateralValue, liquidationDebt, liquidity,
@@ -110,18 +111,32 @@ export function marketPositionValues(m: MarketState, p: MarketPosition, price: b
     ltvBps: collateralValue === 0n ? null : ceilDiv(borrowed * 10_000n, collateralValue)};
 }
 
-/** A user can only create/manage their own position and receive into that same wallet. */
-export function marketAction(action: MarketAction, amount: bigint, wallet: Address, shares = 0n) {
+export type MorphoMarketParams = {loanToken: Address; collateralToken: Address; oracle: Address; irm: Address; lltv: bigint};
+/** Morpho Blue's market id: keccak256(abi.encode(MarketParams)), as `MarketParamsLib.id` computes it. */
+export function morphoMarketId(p: MorphoMarketParams): Hex {
+  return keccak256(encodeAbiParameters([{type: "address"}, {type: "address"}, {type: "address"}, {type: "address"}, {type: "uint256"}],
+    [p.loanToken, p.collateralToken, p.oracle, p.irm, p.lltv]));
+}
+
+/** A user can only create/manage their own position and receive into that same wallet.
+ *  `market` defaults to the reviewed Ethereum market; BNB Chain and Base markets pass their own reviewed identity. */
+export function marketAction(
+  action: MarketAction,
+  amount: bigint,
+  wallet: Address,
+  shares = 0n,
+  market: {address: Address; params: MorphoMarketParams} = MORPHO_MARKET,
+) {
   if (amount < 0n || shares < 0n || (amount === 0n && shares === 0n) || (amount > 0n && shares > 0n)) {
     throw new Error("Choose a positive asset amount or share amount, exclusively.");
   }
-  const p = MORPHO_MARKET.params;
+  const p = market.params;
   const args = action === "supplyCollateral" ? [p, amount, wallet, "0x"] as const
     : action === "withdrawCollateral" ? [p, amount, wallet, wallet] as const
     : action === "supply" || action === "repay" ? [p, amount, shares, wallet, "0x"] as const
     : [p, amount, shares, wallet, wallet] as const;
   if ((action === "supplyCollateral" || action === "withdrawCollateral") && shares !== 0n) throw new Error("Collateral has no shares.");
-  return {address: MORPHO_MARKET.address, abi: MORPHO_MARKET_ABI, functionName: action, args};
+  return {address: market.address, abi: MORPHO_MARKET_ABI, functionName: action, args};
 }
 
 /** Fixed seed: deliberately accepts no amount, oracle, market or recipient arguments. */

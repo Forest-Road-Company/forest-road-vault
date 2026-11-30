@@ -53,10 +53,39 @@ npm run lint
 npm run test:logic          # node audit-logic-test.mts
 npm run test:sync           # node contract-ui-sync-test.mts
 npm run test:render         # vitest run (use --maxWorkers=2 when parallelized)
-npm run test:mutations      # 76 compiled mutation controls (run sequentially; mutates files during run)
+npm run test:mutations      # compiled mutation controls (run sequentially; mutates files during run)
 npm run test:server         # server route tests (points-route-server-test.mts + rpc-route-server-test.mts)
 npm run build               # next build --webpack + check-bundle-rpc-secrets.mjs
 ```
+
+## BNB Chain features (all switches off in production)
+
+The ten BNB Chain switches (`NEXT_PUBLIC_CROSS_CHAIN_BUY`, `BSC_BUY_ENABLED`, `BSC_PRIMARY_MINT_ENABLED`,
+`NEXT_PUBLIC_BSC_PRIMARY_MINT`, `NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT`, `NEXT_PUBLIC_BSC_REDEEM`, `BSC_REDEEM_ENABLED`,
+`NEXT_PUBLIC_BSC_MORPHO`, `BSC_MORPHO_LENDING_ENABLED`, `BSC_MORPHO_BORROWING_ENABLED`) open only on the exact string
+`true`. With all of them off the BNB Chain code ships inert: no panel is mounted and every `/api/bsc/*` route answers 503.
+
+- **Server switches close new actions only.** `BSC_BUY_ENABLED` gates new buy quotes and `BSC_REDEEM_ENABLED` new
+  redemption quotes. Tracking, the recovery reads and a redemption's status and identity need only the build switch,
+  the profile and the deployment, so closing new actions in an incident never strands a transfer or a redemption in
+  flight. Do not turn a build switch off while transfers or redemptions are in flight.
+- **Redemption delivery options.** The site adds no LayerZero options of its own to a redemption. It refuses one unless
+  the OFT's enforced SEND_AND_CALL entry toward Ethereum carries at least 400,000 lzReceive gas, at least 3,000,000
+  lzCompose gas and a compose value between the composer's `minReturnCredit` and twice it, never above 0.01 ETH. An
+  enforced SEND_AND_CALL compose value above twice the composer's `minReturnCredit` makes the website refuse every
+  redemption until a website release raises its bound.
+- **Wallet alignment.** BNB Chain writes accept a wallet up to 267 blocks from the site's own BNB Chain provider (120
+  seconds at 0.4502 seconds a block). For a WalletConnect session the probe's wallet side reaches this site's
+  `/api/bsc/rpc`, so the check compares the site's provider with itself; it proves nothing about the wallet's node, which
+  signs and broadcasts on its own node either way. Extension wallets are compared with their own node. If the
+  `/api/bsc/rpc` URL ever changes, change `WALLETCONNECT_STORAGE_PREFIX` in `src/lib/wagmi.ts` with it.
+- **Per-source limit (a precondition before any server switch).** Every `/api/bsc/*` route refuses a foreign origin, but
+  a script can omit its origin. Before a BNB Chain server switch is turned on, a Vercel firewall rule in deny or
+  rate-limit mode (not log-only) must cover `/api/bsc/*`, `/api/bsc/rpc` included; its export, mode, threshold and date go
+  into the review evidence.
+- **Deployment inputs.** On the mainnet profile the bindings must name the live sUSDfr OFT and lockbox adapter, or every
+  BNB Chain route answers 503. `scripts/check-vercelignore-manifest.mjs` checks that `.vercelignore` keeps the reviewed
+  BNB Chain manifest (`bsc-bridge/deployments/bsc-mainnet.json`) and the build tools in the site's build.
 
 > **Sequential rule:** Do not run `npm run test:render` or `npm run build` concurrently with
 > `npm run test:mutations`, because `scripts/mutation-controls.mjs` temporarily mutates source

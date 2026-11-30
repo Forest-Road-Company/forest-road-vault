@@ -112,11 +112,17 @@ type Prep =
 
 export function BuyUsdfrPanel({
   chainOk,
+  chainBlockReason,
+  onRecheckRpc,
   active,
   onShowMint,
 }: {
   /** Connected on mainnet with an aligned RPC. Buying is not KYC-gated. */
   chainOk: boolean;
+  /** Inline explanation when Buy is disabled because of wallet/chain/RPC state. */
+  chainBlockReason?: string | null;
+  /** Inline RPC recheck handler for non-chain RPC mismatches. */
+  onRecheckRpc?: () => void;
   /** Whether the Buy tab is showing; a hidden tab stops refreshing its quote. */
   active: boolean;
   /** Selects the Mint 1:1 tab. */
@@ -134,6 +140,7 @@ export function BuyUsdfrPanel({
   const [slippageText, setSlippageText] = useState(formatBpsPercent(DEFAULT_SLIPPAGE_BPS).replace("%", ""));
   const [prep, setPrep] = useState<Prep>({phase: "idle"});
   const [bought, setBought] = useState(false);
+  const [lastStep, setLastStep] = useState<"approve" | "buy" | null>(null);
   const [lockedQuote, setLockedQuote] = useState<LockedQuote | null>(null);
   /** The allowance used by this particular click, from its fresh on-chain read. */
   const [freshRouterAllowance, setFreshRouterAllowance] = useState<{
@@ -147,6 +154,7 @@ export function BuyUsdfrPanel({
     setPrepOwner(address);
     setPrep({phase: "idle"});
     setBought(false);
+    setLastStep(null);
     setLockedQuote(null);
     setFreshRouterAllowance(null);
   }
@@ -270,6 +278,7 @@ export function BuyUsdfrPanel({
       currentAddress.current?.toLowerCase() === owner.toLowerCase();
     flow.reset();
     setBought(false);
+    setLastStep("buy");
     setFreshRouterAllowance(null);
     setPrep({phase: "preparing"});
     try {
@@ -333,6 +342,7 @@ export function BuyUsdfrPanel({
         ...buyRequest(args),
         decodeError: (error) => decodeSwapError(error, signedPermit !== null),
         keepPendingUntilReceipt: true,
+        skipReliefGasHeadroom: true,
         onSuccess: () => {
           setAmount("");
           setBought(true);
@@ -353,6 +363,7 @@ export function BuyUsdfrPanel({
       currentAddress.current?.toLowerCase() === owner.toLowerCase();
     flow.reset();
     setBought(false);
+    setLastStep("approve");
     setLockedQuote(null);
     setFreshRouterAllowance(null);
     setPrep({phase: "preparing"});
@@ -380,6 +391,7 @@ export function BuyUsdfrPanel({
   const changeAmount = (value: string) => {
     setAmount(value);
     setBought(false);
+    setLastStep(null);
     setLockedQuote(null);
     setFreshRouterAllowance(null);
     if (prep.phase === "notice" || prep.phase === "error" || prep.phase === "reviewReuse") setPrep({phase: "idle"});
@@ -388,6 +400,7 @@ export function BuyUsdfrPanel({
   const changeSlippage = (value: string) => {
     if (!/^\d{0,2}(\.\d{0,2})?$/.test(value)) return;
     setSlippageText(value);
+    setLastStep(null);
     setLockedQuote(null);
     setFreshRouterAllowance(null);
     if (prep.phase === "notice" || prep.phase === "error" || prep.phase === "reviewReuse") setPrep({phase: "idle"});
@@ -585,6 +598,16 @@ export function BuyUsdfrPanel({
         disabled={!canSubmit}
         onClick={act}
       />
+      {!chainOk && chainBlockReason ? (
+        <p role={onRecheckRpc ? "status" : undefined} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-snug text-ink-muted">
+          <span>{chainBlockReason}</span>
+          {onRecheckRpc ? (
+            <button type="button" onClick={onRecheckRpc} className="u-link text-accent">
+              Check again
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {/* Shown while the approval is pending too: it says what the wallet is being asked for. */}
       {needsApproval ? (
         <p className="mt-2 text-[13px] leading-snug text-ink-faint">
@@ -633,7 +656,7 @@ export function BuyUsdfrPanel({
       ) : prep.phase === "error" ? (
         <StatusLine status={{phase: "error", message: prep.message, errorName: prep.errorName}} actionName="Buy" />
       ) : (
-        <StatusLine status={flow.status} actionName="Buy" />
+        <StatusLine status={flow.status} actionName="Buy" canUnlockStopped />
       )}
       {busy && lockedQuote && prep.phase !== "permit" ? (
         <p className="mt-1 text-[13px] leading-snug text-ink-faint">
@@ -644,6 +667,33 @@ export function BuyUsdfrPanel({
         <button type="button" className="u-link mt-2 inline-flex min-h-[24px] items-center text-[11.5px] text-ink-muted" onClick={flow.stopWaiting}>
           Stop checking this transaction
         </button>
+      ) : null}
+      {flow.status.phase === "pending" && flow.status.stopped ? (
+        <button
+          type="button"
+          className="u-link mt-2 inline-flex min-h-[24px] items-center text-[11.5px] font-medium text-accent"
+          onClick={() => {
+            flow.unlockStopped();
+            setLockedQuote(null);
+            setFreshRouterAllowance(null);
+            setPrep({phase: "idle"});
+          }}
+        >
+          I checked my wallet / Etherscan — unlock form
+        </button>
+      ) : null}
+      {chainOk && flow.status.phase === "success" && lastStep === "approve" && !bought && prep.phase === "idle" && parsed !== null && parsed > 0n ? (
+        needsApproval ? (
+          <p role="status" className="mt-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-[12.5px] leading-snug text-ink-muted">
+            Step 1 of 2 confirmed — refreshing your updated USDC allowance…
+          </p>
+        ) : canSubmit ? (
+          <p role="status" className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink">
+            <span className="font-semibold">Step 1 of 2 complete (USDC approval confirmed).</span> No
+            USDfr has been purchased yet — click <span className="font-semibold">Buy USDfr</span> above
+            to execute your swap (a gasless Permit2 signature may appear first).
+          </p>
+        ) : null
       ) : null}
       {bought && flow.status.phase === "success" ? (
         <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">

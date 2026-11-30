@@ -3,6 +3,7 @@ import {EthereumProvider} from "@walletconnect/ethereum-provider";
 import {UniversalProvider} from "@walletconnect/universal-provider";
 import {walletConnect} from "wagmi/connectors/walletConnect";
 import {RPC_PROXY_PATH} from "@/lib/rpcProxyShared";
+import {realEthereumProviderInit} from "@/test/walletConnectGuard";
 
 /**
  * WalletConnect sessions are restored with the read RPC URL saved when they were made. The RPC proxy
@@ -95,7 +96,9 @@ describe("the installed WalletConnect providers", () => {
       client: {core: {storage: {getItem: async () => undefined}}},
     };
     const init = vi.spyOn(UniversalProvider, "init").mockResolvedValue(signer as unknown as Awaited<ReturnType<typeof UniversalProvider.init>>);
-    await EthereumProvider.init({
+    // The installed EthereumProvider, which the repository guard otherwise refuses; UniversalProvider.init, the step
+    // that would open a relay connection, is stubbed above.
+    await realEthereumProviderInit().call(EthereumProvider, {
       projectId: PROJECT_ID,
       optionalChains: [1],
       showQrModal: false,

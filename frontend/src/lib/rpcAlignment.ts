@@ -38,6 +38,11 @@ const MAX_ERROR_TEXT = 240;
 export type RpcAlignmentOptions = {
   expectedChainId: number;
   requireExactTip: boolean;
+  /**
+   * The largest tip gap, in blocks, still accepted between the two transports. Defaults to 20, the Ethereum
+   * tolerance every Ethereum caller uses. BNB Chain and Base callers pass their own (Corrovera BP-W2-02).
+   */
+  maxDriftBlocks?: bigint;
 };
 
 type RpcSide = "app" | "wallet";
@@ -135,21 +140,21 @@ async function call(
  * chain comparison unequal or the block gap large, both of which block writes. It must never
  * be relaxed into a form that returns a default on unparseable input.
  */
-function asRpcQuantity(value: unknown, side: RpcSide, label: string): bigint {
-  const invalid = () => new RpcSideError(side, `The ${side} RPC returned an invalid ${label}.`);
-  if (typeof value === "bigint") {
-    if (value < 0n) throw invalid();
-    return value;
-  }
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value) || value < 0) throw invalid();
-    return BigInt(value);
-  }
+export function parseRpcQuantity(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value < 0n ? null : value;
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
   if (typeof value === "string") {
     if (/^0x[0-9a-fA-F]+$/.test(value)) return BigInt(value);
     if (/^[0-9]+$/.test(value)) return BigInt(value); // decimal shim
   }
-  throw invalid();
+  return null;
+}
+
+/** {@link parseRpcQuantity}, attributing a refusal to the transport that answered. */
+function asRpcQuantity(value: unknown, side: RpcSide, label: string): bigint {
+  const parsed = parseRpcQuantity(value);
+  if (parsed === null) throw new RpcSideError(side, `The ${side} RPC returned an invalid ${label}.`);
+  return parsed;
 }
 
 function asBlockHash(value: unknown, side: RpcSide, blockNumber: bigint): `0x${string}` {
@@ -224,7 +229,7 @@ export async function probeRpcAlignment(
         message: `The local app and wallet RPC tips differ by ${gap.toString()} block${gap === 1n ? "" : "s"}. They are not the same fork instance.`,
       };
     }
-    if (gap > RPC_BLOCK_DRIFT_LIMIT) {
+    if (gap > (options.maxDriftBlocks ?? RPC_BLOCK_DRIFT_LIMIT)) {
       return {
         aligned: false,
         reason: "state",

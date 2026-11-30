@@ -14,9 +14,15 @@
  */
 
 import {useId, useRef, useState, type KeyboardEvent} from "react";
+import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {IS_TESTNET} from "@/config/contracts";
 import {BuyUsdfrPanel} from "@/components/app/BuyUsdfrPanel";
 import {MintForm} from "@/components/app/MintCard";
+import {BscBuyPanel} from "@/components/app/BscBuyPanel";
+import {bscBuyBuildEnabled} from "@/lib/bscBridge";
+import {primaryMintBuildEnabled} from "@/lib/bscPrimaryPolicy";
+import {BaseBuyPanel} from "@/components/app/BaseBuyPanel";
+import {baseBuyBuildEnabled, basePrimaryMintBuildEnabled} from "@/lib/baseBridge";
 
 type GetUsdfrTab = "buy" | "mint";
 
@@ -25,8 +31,28 @@ const TABS: readonly {id: GetUsdfrTab; label: string}[] = [
   {id: "mint", label: "Mint 1:1"},
 ];
 
-export function GetUsdfrCard({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk: boolean}) {
-  return <GetUsdfrTabs writesEnabled={writesEnabled} chainOk={chainOk} />;
+export function GetUsdfrCard({
+  writesEnabled,
+  chainOk,
+  chainBlockReason,
+  buyChainBlockReason,
+  onRecheckRpc,
+}: {
+  writesEnabled: boolean;
+  chainOk: boolean;
+  chainBlockReason?: string | null;
+  buyChainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+}) {
+  return (
+    <GetUsdfrTabs
+      writesEnabled={writesEnabled}
+      chainOk={chainOk}
+      chainBlockReason={chainBlockReason}
+      buyChainBlockReason={buyChainBlockReason}
+      onRecheckRpc={onRecheckRpc}
+    />
+  );
 }
 
 function TestnetBuyPreview({onShowMint}: {onShowMint: () => void}) {
@@ -81,10 +107,31 @@ function TestnetBuyPreview({onShowMint}: {onShowMint: () => void}) {
   );
 }
 
-function GetUsdfrTabs({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk: boolean}) {
+function GetUsdfrTabs({
+  writesEnabled,
+  chainOk,
+  chainBlockReason,
+  buyChainBlockReason,
+  onRecheckRpc,
+}: {
+  writesEnabled: boolean;
+  chainOk: boolean;
+  chainBlockReason?: string | null;
+  buyChainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+}) {
   // Buy is selected on load for everyone. Most visitors are not KYC-verified, and nothing about
   // the connected wallet changes the default.
   const [tab, setTab] = useState<GetUsdfrTab>("buy");
+  const [origin, setOrigin] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const bscEnabled = bscBuyBuildEnabled();
+  const baseEnabled = baseBuyBuildEnabled();
+  const anyBuyOrigin = bscEnabled || baseEnabled;
+  const primaryEnabled = bscEnabled && primaryMintBuildEnabled();
+  const basePrimaryEnabled = basePrimaryMintBuildEnabled();
+  const anyMintOrigin = primaryEnabled || basePrimaryEnabled;
+  const [mintOrigin, setMintOrigin] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const network = getBridgeNetwork();
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const tabId = (id: GetUsdfrTab) => `${baseId}-tab-${id}`;
@@ -110,11 +157,26 @@ function GetUsdfrTabs({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk
     select(TABS[next].id, true);
   };
 
+  const ethereumPanel = IS_TESTNET ? (
+    <TestnetBuyPreview onShowMint={() => select("mint")} />
+  ) : (
+    <BuyUsdfrPanel
+      chainOk={chainOk}
+      chainBlockReason={buyChainBlockReason}
+      onRecheckRpc={onRecheckRpc}
+      active={tab === "buy" && (!anyBuyOrigin || origin === "ethereum")}
+      onShowMint={() => select("mint")}
+    />
+  );
+
   return (
     <div id="get-usdfr-card" className="panel app-action-card app-action-card--mint flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <h3 id={titleId} className="font-display text-[16px] font-semibold tracking-tight">
-          Get USDfr
+          {(((bscEnabled && origin === "bsc") || (baseEnabled && origin === "base")) && tab === "buy") ||
+          (((primaryEnabled && mintOrigin === "bsc") || (basePrimaryEnabled && mintOrigin === "base")) && tab === "mint")
+            ? "Get sUSDfr"
+            : "Get USDfr"}
         </h3>
         <div role="tablist" aria-labelledby={titleId} className="flex gap-1 rounded-pill border border-line bg-surface p-0.5">
           {TABS.map((candidate) => {
@@ -151,11 +213,18 @@ function GetUsdfrTabs({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk
         hidden={tab !== "buy"}
         className={tab === "buy" ? "flex flex-1 flex-col" : undefined}
       >
-        {IS_TESTNET ? (
-          <TestnetBuyPreview onShowMint={() => select("mint")} />
-        ) : (
-          <BuyUsdfrPanel chainOk={chainOk} active={tab === "buy"} onShowMint={() => select("mint")} />
-        )}
+        {anyBuyOrigin ? (
+          <>
+            <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Purchase network">
+              <button type="button" aria-pressed={origin === "ethereum"} onClick={() => setOrigin("ethereum")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "ethereum" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.ethereumLabel}</button>
+              {bscEnabled ? <button type="button" aria-pressed={origin === "bsc"} onClick={() => setOrigin("bsc")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "bsc" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.bscLabel}</button> : null}
+              {baseEnabled ? <button type="button" aria-pressed={origin === "base"} onClick={() => setOrigin("base")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "base" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Base</button> : null}
+            </div>
+            <div hidden={origin !== "ethereum"} className={origin === "ethereum" ? "flex flex-1 flex-col" : undefined}>{ethereumPanel}</div>
+            {bscEnabled ? <div hidden={origin !== "bsc"} className={origin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel active={tab === "buy" && origin === "bsc"} /></div> : null}
+            {baseEnabled ? <div hidden={origin !== "base"} className={origin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel active={tab === "buy" && origin === "base"} /></div> : null}
+          </>
+        ) : ethereumPanel}
       </div>
       <div
         role="tabpanel"
@@ -164,7 +233,34 @@ function GetUsdfrTabs({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk
         hidden={tab !== "mint"}
         className={tab === "mint" ? "flex flex-1 flex-col" : undefined}
       >
-        <MintForm writesEnabled={writesEnabled} chainOk={chainOk} onShowBuy={() => select("buy")} />
+        {anyMintOrigin ? (
+          <>
+            <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Mint deposit network">
+              <button type="button" aria-pressed={mintOrigin === "ethereum"} onClick={() => setMintOrigin("ethereum")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "ethereum" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.ethereumLabel}</button>
+              {primaryEnabled ? <button type="button" aria-pressed={mintOrigin === "bsc"} onClick={() => setMintOrigin("bsc")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "bsc" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.bscLabel}</button> : null}
+              {basePrimaryEnabled ? <button type="button" aria-pressed={mintOrigin === "base"} onClick={() => setMintOrigin("base")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "base" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Base</button> : null}
+            </div>
+            <div hidden={mintOrigin !== "ethereum"}>
+              <MintForm
+                writesEnabled={writesEnabled}
+                chainOk={chainOk}
+                chainBlockReason={chainBlockReason}
+                onRecheckRpc={onRecheckRpc}
+                onShowBuy={() => select("buy")}
+              />
+            </div>
+            {primaryEnabled ? <div hidden={mintOrigin !== "bsc"} className={mintOrigin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "bsc"} /></div> : null}
+            {basePrimaryEnabled ? <div hidden={mintOrigin !== "base"} className={mintOrigin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "base"} /></div> : null}
+          </>
+        ) : (
+          <MintForm
+            writesEnabled={writesEnabled}
+            chainOk={chainOk}
+            chainBlockReason={chainBlockReason}
+            onRecheckRpc={onRecheckRpc}
+            onShowBuy={() => select("buy")}
+          />
+        )}
       </div>
     </div>
   );

@@ -79,6 +79,7 @@ export function RestartingEventWatcher({
 
     const tick = async () => {
       if (cancelled || failed || inFlight) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       inFlight = true;
       try {
         const blockNumber = await publicClient.getBlockNumber();
@@ -110,11 +111,21 @@ export function RestartingEventWatcher({
       }
     };
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) void tick();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
     void tick();
     interval = setInterval(() => void tick(), pollingInterval);
     return () => {
       cancelled = true;
       if (interval !== null) clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [publicClient, address, abi, pollingInterval, onError, generation]);
 

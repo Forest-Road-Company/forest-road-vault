@@ -114,4 +114,26 @@ describe("the queue watcher after a long sleep (review N1)", () => {
     expect(logReads(node).length).toBeLessThanOrEqual(restarts.length + 1);
     expect(restarts.length).toBeLessThanOrEqual(400 / 40 + 1);
   });
+
+  it("pauses polling while the tab is hidden and catches up on visibilitychange", async () => {
+    let hidden = true;
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", {configurable: true, get: () => hidden});
+    try {
+      const node = stubNode("refusal");
+      mount(node);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(node.calls).toHaveLength(0);
+
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(node.calls.some((call) => call.method === "eth_blockNumber")).toBe(true), {timeout: 1_000});
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "hidden", originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>).hidden;
+      }
+    }
+  });
 });

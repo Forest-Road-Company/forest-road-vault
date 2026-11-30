@@ -6,7 +6,7 @@
  * Same two-step allowance UX as mint.
  */
 
-import {useState} from "react";
+import {useId, useState} from "react";
 import {parseUnits, zeroAddress} from "viem";
 import {useAccount, useReadContract, useReadContracts} from "wagmi";
 import {
@@ -24,9 +24,24 @@ import {ACCOUNT_POLL} from "@/lib/polling";
 
 const POLL = ACCOUNT_POLL;
 
-export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
+export function StakeCard({
+  writesEnabled,
+  chainBlockReason,
+  onRecheckRpc,
+}: {
+  writesEnabled: boolean;
+  chainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+}) {
   const {address} = useAccount();
+  const chainBlockId = useId();
   const [amount, setAmount] = useState("");
+  const [approvalConfirmed, setApprovalConfirmed] = useState(false);
+  const [stepOwner, setStepOwner] = useState(address);
+  if (stepOwner !== address) {
+    setStepOwner(address);
+    setApprovalConfirmed(false);
+  }
   const flow = useWriteFlow();
 
   const usdfr = CONTRACTS.USDfr!;
@@ -167,10 +182,22 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
   const canSubmit =
     writesEnabled && parsed !== null && parsed > 0n && allowance !== undefined && !flow.busy;
 
+  const changeAmount = (value: string) => {
+    setAmount(value);
+    setApprovalConfirmed(false);
+  };
+
   const act = () => {
     if (parsed === null || !address) return;
+    setApprovalConfirmed(false);
     if (needsApproval) {
-      flow.run({address: usdfr, abi: ERC20_ABI, functionName: "approve", args: [vault, parsed]});
+      flow.run({
+        address: usdfr,
+        abi: ERC20_ABI,
+        functionName: "approve",
+        args: [vault, parsed],
+        onSuccess: () => setApprovalConfirmed(true),
+      });
     } else {
       flow.run({
         address: vault,
@@ -181,6 +208,8 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
       });
     }
   };
+  const showApprovalConfirmed =
+    approvalConfirmed && flow.status.phase === "success" && writesEnabled && parsed !== null && parsed > 0n;
 
   return (
     // `stake-card` is the target of the Buy tab's "stake it" pointer after a purchase.
@@ -228,16 +257,28 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
 
       <AmountInput
         value={amount}
-        onChange={setAmount}
+        onChange={changeAmount}
         symbol="USDfr"
         maxDecimals={18}
         disabled={!writesEnabled || flow.busy}
+        ariaDescribedBy={!writesEnabled && chainBlockReason ? chainBlockId : undefined}
         onMax={
           balance !== undefined && balance > 0n
-            ? () => setAmount(fmtAmount(balance, 18, 18).replace(/,/g, ""))
+            ? () => changeAmount(fmtAmount(balance, 18, 18).replace(/,/g, ""))
             : undefined
         }
       />
+
+      {!writesEnabled && chainBlockReason ? (
+        <p id={chainBlockId} role={onRecheckRpc ? "status" : undefined} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-snug text-ink-muted">
+          <span>{chainBlockReason}</span>
+          {onRecheckRpc ? (
+            <button type="button" onClick={onRecheckRpc} className="u-link text-accent">
+              Check again
+            </button>
+          ) : null}
+        </p>
+      ) : null}
 
       {previewShares !== undefined && parsed !== null && parsed > 0n ? (
         <p className="mt-2 font-mono text-[11px] text-ink-faint">
@@ -285,6 +326,13 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
         </div>
       ) : null}
 
+      {needsApproval && !showApprovalConfirmed ? (
+        <p className="mt-3 text-[12px] leading-snug text-ink-muted">
+          Two-step action: <span className="font-medium text-ink">Step 1 of 2</span> approves USDfr;
+          then click <span className="font-medium text-ink">Stake</span> to complete your deposit.
+        </p>
+      ) : null}
+
       <ActionButton
         label={needsApproval ? "Approve USDfr" : "Stake"}
         busyLabel={busyLabelFor(flow.status)}
@@ -293,6 +341,25 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
         onClick={act}
       />
       <StatusLine status={flow.status} />
+      {showApprovalConfirmed ? (
+        needsApproval ? (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-[12.5px] leading-snug text-ink-muted"
+          >
+            Step 1 of 2 confirmed — refreshing your updated USDfr allowance…
+          </p>
+        ) : (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink"
+          >
+            <span className="font-semibold">Step 1 of 2 complete (approval confirmed).</span> Your USDfr
+            is not staked yet — click <span className="font-semibold">Stake</span> above to complete
+            your deposit.
+          </p>
+        )
+      ) : null}
 
       <p className="mt-auto border-t border-line pt-4 text-[13px] leading-snug text-ink-faint">
         Exits are not instant: unstaking goes through the epoch-based redemption queue
@@ -314,11 +381,12 @@ export function StakeCard({writesEnabled}: {writesEnabled: boolean}) {
             {maxManagementFeeBps !== undefined
               ? ` annual (capped at ${formatBps(BigInt(maxManagementFeeBps))})`
               : ""}
-            .
+            .{" "}
           </>
         ) : (
-          "The configured legacy Sepolia vault predates ADR-0031; performance and management fee reads are disabled."
+          "The configured legacy Sepolia vault predates ADR-0031; performance and management fee reads are disabled. "
         )}
+        Wallet gas limits include protocol safety headroom; unused gas is refunded automatically.
       </p>
     </div>
   );

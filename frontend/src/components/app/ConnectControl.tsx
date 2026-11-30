@@ -15,7 +15,13 @@
 
 import {useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode} from "react";
 import {useAccount, useConnect, useConnectors, useDisconnect} from "wagmi";
-import {getConnectLock, getServerConnectLock, startLockedConnect, subscribeConnectLock} from "@/lib/connectLock";
+import {
+  getConnectLock,
+  getLatestConnectId,
+  getServerConnectLock,
+  startLockedConnect,
+  subscribeConnectLock,
+} from "@/lib/connectLock";
 import {shortAddress} from "@/lib/format";
 
 type Connector = ReturnType<typeof useConnectors>[number];
@@ -67,6 +73,8 @@ function hasInjectedProvider(): boolean {
 export const WALLETCONNECT_SLOW_MS = 5_000;
 /** After this long, a browser wallet that has not answered gets a hint to look for its window. */
 export const BROWSER_WALLET_SLOW_MS = 8_000;
+/** After this long in Wagmi auto-reconnect, offer a manual escape hatch so a wedged provider never traps the user. */
+export const RECONNECT_SLOW_MS = 5_000;
 
 type Stage = "opening" | "showing-code" | "slow";
 
@@ -139,7 +147,7 @@ export function progressText(connector: {id: string; name: string}, stage: Stage
       return "Scan the QR code with your phone's wallet, or approve in the wallet you opened.";
     }
     if (stage === "slow") {
-      return "Still reaching the WalletConnect relay. On some networks this takes up to 20 seconds.";
+      return "Still reaching the WalletConnect relay. On some networks this takes up to 20 seconds. On mobile, you can also open this site in your wallet's built-in browser.";
     }
     return "Opening WalletConnect…";
   }
@@ -149,18 +157,58 @@ export function progressText(connector: {id: string; name: string}, stage: Stage
     : waiting;
 }
 
+function isAlreadyConnectedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const {name, shortMessage, message} = error as {
+    name?: unknown;
+    shortMessage?: unknown;
+    message?: unknown;
+  };
+  if (name === "ConnectorAlreadyConnectedError") return true;
+  const text = [shortMessage, message].filter((part): part is string => typeof part === "string").join(" ");
+  return /connector already connected/i.test(text);
+}
+
 export function ConnectControl() {
-  const {address, isConnected} = useAccount();
+  const {address, isConnected, status} = useAccount();
   const {connectAsync} = useConnect();
-  const {disconnect} = useDisconnect();
+  const {disconnect, disconnectAsync} = useDisconnect();
   const connectors = useConnectors();
   const [chooserOpen, setChooserOpen] = useState(false);
+  const [reconnectSlow, setReconnectSlow] = useState(false);
+  const [bypassReconnect, setBypassReconnect] = useState(false);
   // The stage the visitor has reached on the open request (keyed by the request, so it starts fresh).
   const [stage, setStage] = useState<{id: number; stage: Stage} | null>(null);
   const [failure, setFailure] = useState<{error: unknown; connectorId: string} | null>(null);
   // The page-wide open request: every connect button shows it, whichever button started it.
   const lock = useSyncExternalStore(subscribeConnectLock, getConnectLock<Connector>, getServerConnectLock);
   const pendingConnector = lock?.connector ?? null;
+  // Wagmi mount-time reconnect reports `connecting` when no cached session exists, or
+  // `reconnecting` (with `isConnected: false` if cached accounts are absent). Wait briefly so
+  // clicking Connect does not collide with an active auto-reconnect, with a bounded escape hatch.
+  // Keep `bypassReconnect` set on every mounted button whenever a page-wide manual lock is held
+  // (including across mid-recovery disconnectAsync -> disconnected -> connecting transitions), and
+  // reset it only once no lock is held and wagmi leaves connecting/reconnecting.
+  const wagmiReconnecting =
+    !isConnected && (status === "reconnecting" || status === "connecting");
+  const autoReconnecting = wagmiReconnecting && !pendingConnector;
+  if (pendingConnector) {
+    if (!bypassReconnect) setBypassReconnect(true);
+    if (reconnectSlow) setReconnectSlow(false);
+    if (failure) setFailure(null);
+  } else if (!wagmiReconnecting) {
+    if (bypassReconnect) setBypassReconnect(false);
+    if (reconnectSlow) setReconnectSlow(false);
+  }
+  const connectedRef = useRef(isConnected && Boolean(address));
+  useEffect(() => {
+    connectedRef.current = isConnected && Boolean(address);
+  }, [isConnected, address]);
+  useEffect(() => {
+    if (!autoReconnecting || bypassReconnect) return;
+    const id = setTimeout(() => setReconnectSlow(true), RECONNECT_SLOW_MS);
+    return () => clearTimeout(id);
+  }, [autoReconnecting, bypassReconnect]);
   // Read after mount: the server render has no window, and the first client render must match it.
   const [injectedPresent, setInjectedPresent] = useState(true);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -242,14 +290,47 @@ export function ConnectControl() {
   }, [lock]);
 
   const choose = (connector: Connector) => {
-    const started = startLockedConnect(connector, () => connectAsync({connector}));
+    let requestId: number | null = null;
+    const connectWithRecovery = async () => {
+      try {
+        return await connectAsync({connector});
+      } catch (error) {
+        if (!isAlreadyConnectedError(error)) throw error;
+        // If a concurrent reconnect already brought the account online, accept it rather than disconnecting.
+        if (connectedRef.current) return undefined;
+        // Require async disconnect so we never fire-and-forget into an immediate retry.
+        if (typeof disconnectAsync !== "function") throw error;
+        // Wagmi can hold a stale session entry for the same connector UID during a reconnect race
+        // (notably Rabby / EIP-6963). Clear that connector session and retry once; if disconnect
+        // itself fails, wagmi leaves config.state.current unchanged, so surface the actionable error.
+        try {
+          await disconnectAsync({connector});
+        } catch {
+          throw error;
+        }
+        // Do not open a stray wallet prompt if the page-wide connect lock expired or was replaced
+        // while awaiting disconnectAsync.
+        if (requestId === null || getConnectLock()?.id !== requestId) {
+          throw error;
+        }
+        return await connectAsync({connector});
+      }
+    };
+    const started = startLockedConnect(connector, connectWithRecovery);
     // Another request is open (another button started it): nothing is asked of a second wallet.
     if (!started) return;
+    requestId = started.id;
     ownRequest.current = started.id;
+    // A manual connect supersedes any mount-time auto-reconnect spinner (including if this request
+    // fails or hits the 60s lock timeout while wagmi still reports status === "connecting").
+    setBypassReconnect(true);
     setChooserOpen(false);
     setFailure(null);
     void started.settled.then((outcome) => {
-      if (!outcome.ok) setFailure({error: outcome.error, connectorId: connector.id});
+      if (ownRequest.current !== started.id || getLatestConnectId() !== started.id) return;
+      if (!outcome.ok && !connectedRef.current) {
+        setFailure({error: outcome.error, connectorId: connector.id});
+      }
       focusTrigger();
     });
   };
@@ -266,11 +347,13 @@ export function ConnectControl() {
           ? "No browser wallet found. Install one (e.g. MetaMask or Rabby) and reload."
           : failureName === "UserRejectedRequestError"
             ? "The connection was not approved."
-            : typeof (failure.error as {shortMessage?: unknown}).shortMessage === "string"
-              ? (failure.error as {shortMessage: string}).shortMessage
-              : failure.error instanceof Error
-                ? failure.error.message
-                : "The wallet did not connect."}
+            : isAlreadyConnectedError(failure.error)
+              ? "This wallet is already connected in another session state. Disconnect it in your wallet extension or reload the page, then try again."
+              : typeof (failure.error as {shortMessage?: unknown}).shortMessage === "string"
+                ? (failure.error as {shortMessage: string}).shortMessage
+                : failure.error instanceof Error
+                  ? failure.error.message
+                  : "The wallet did not connect."}
       </p>
     ) : null;
 
@@ -287,6 +370,29 @@ export function ConnectControl() {
         >
           Disconnect
         </button>
+      </div>
+    );
+  }
+
+  if (autoReconnecting && !bypassReconnect) {
+    return (
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span
+          className="h-3 w-3 flex-none animate-spin rounded-full border-2 border-accent border-t-transparent motion-reduce:animate-none"
+          aria-hidden
+        />
+        <p role="status" aria-live="polite" className="text-[13px] text-ink-muted">
+          Reconnecting wallet…
+        </p>
+        {reconnectSlow ? (
+          <button
+            type="button"
+            onClick={() => setBypassReconnect(true)}
+            className="u-link min-h-[24px] text-[12.5px] font-medium text-accent"
+          >
+            Choose wallet
+          </button>
+        ) : null}
       </div>
     );
   }

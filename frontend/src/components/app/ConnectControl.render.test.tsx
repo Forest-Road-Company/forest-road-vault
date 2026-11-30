@@ -14,16 +14,20 @@ function emitter() {
 
 const harness = vi.hoisted(() => ({
   connectors: [] as unknown[],
+  address: undefined as `0x${string}` | undefined,
+  isConnected: false,
+  accountStatus: "disconnected" as "disconnected" | "reconnecting" | "connecting" | "connected",
   connectAsync: vi.fn(),
   disconnect: vi.fn(),
+  disconnectAsync: vi.fn(async () => undefined),
   getProvider: vi.fn(async () => undefined as unknown),
 }));
 
 vi.mock("wagmi", () => ({
-  useAccount: () => ({address: undefined, isConnected: false}),
+  useAccount: () => ({address: harness.address, isConnected: harness.isConnected, status: harness.accountStatus}),
   useConnect: () => ({connectAsync: harness.connectAsync}),
   useConnectors: () => harness.connectors,
-  useDisconnect: () => ({disconnect: harness.disconnect}),
+  useDisconnect: () => ({disconnect: harness.disconnect, disconnectAsync: harness.disconnectAsync}),
 }));
 
 /** A connection request the test settles by hand, as a slow wallet would. */
@@ -50,9 +54,14 @@ const beta = {id: "com.beta", name: "Beta Wallet", icon: ICON, uid: "u-beta", em
 
 beforeEach(() => {
   resetConnectLock();
+  harness.address = undefined;
+  harness.isConnected = false;
+  harness.accountStatus = "disconnected";
   harness.connectAsync.mockReset();
   harness.connectAsync.mockImplementation(() => new Promise(() => undefined));
   harness.disconnect.mockReset();
+  harness.disconnectAsync.mockReset();
+  harness.disconnectAsync.mockImplementation(async () => undefined);
   harness.getProvider.mockReset();
   harness.getProvider.mockImplementation(async () => undefined);
 });
@@ -263,5 +272,250 @@ describe("ConnectControl while a request is open", () => {
     expect(getConnectLock()).toBeNull();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+  });
+
+  it("recovers automatically from ConnectorAlreadyConnectedError by clearing the stale session and retrying once", async () => {
+    harness.connectors = [injected, rabby, walletConnect];
+    const alreadyConnected = Object.assign(new Error("Connector already connected."), {
+      name: "ConnectorAlreadyConnectedError",
+    });
+    harness.connectAsync
+      .mockRejectedValueOnce(alreadyConnected)
+      .mockResolvedValueOnce({accounts: ["0xa1"], chainId: 1});
+    await mount();
+    fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+    fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+    await waitFor(() => expect(harness.connectAsync).toHaveBeenCalledTimes(2));
+    expect(harness.disconnectAsync).toHaveBeenCalledWith({connector: rabby});
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an actionable message instead of raw error text if ConnectorAlreadyConnectedError persists after retry", async () => {
+    harness.connectors = [injected, rabby, walletConnect];
+    const alreadyConnected = Object.assign(new Error("Connector already connected."), {
+      name: "ConnectorAlreadyConnectedError",
+    });
+    harness.connectAsync.mockRejectedValue(alreadyConnected);
+    await mount();
+    fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+    fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /already connected in another session state/i,
+    );
+  });
+
+  it("fails loudly without blind retry if disconnectAsync throws during ConnectorAlreadyConnectedError recovery", async () => {
+    harness.connectors = [injected, rabby, walletConnect];
+    const alreadyConnected = Object.assign(new Error("Connector already connected."), {
+      name: "ConnectorAlreadyConnectedError",
+    });
+    harness.connectAsync.mockRejectedValueOnce(alreadyConnected);
+    harness.disconnectAsync.mockRejectedValueOnce(new Error("disconnect failed"));
+    await mount();
+    fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+    fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /already connected in another session state/i,
+    );
+    expect(harness.connectAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fire a stray connectAsync if the connect lock expired while disconnectAsync hung", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    try {
+      harness.connectors = [injected, rabby, walletConnect];
+      const alreadyConnected = Object.assign(new Error("Connector already connected."), {
+        name: "ConnectorAlreadyConnectedError",
+      });
+      const hungDisconnect = deferred();
+      harness.connectAsync.mockRejectedValueOnce(alreadyConnected);
+      harness.disconnectAsync.mockImplementationOnce(() => hungDisconnect.promise as Promise<undefined>);
+      render(<ConnectControl />);
+      act(() => vi.advanceTimersByTime(5));
+      fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(harness.disconnectAsync).toHaveBeenCalledTimes(1);
+      // Lock times out after 60s before disconnect finishes.
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(getConnectLock()).toBeNull();
+      await act(async () => { hungDisconnect.resolve(undefined); await Promise.resolve(); });
+      expect(harness.connectAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a bounded reconnecting status while wagmi auto-reconnects (status='connecting' or 'reconnecting' without address) and offers a Choose wallet escape hatch after 5s", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    try {
+      harness.accountStatus = "connecting";
+      harness.connectors = [injected, rabby, walletConnect];
+      render(<ConnectControl />);
+      act(() => vi.advanceTimersByTime(5));
+      expect(screen.getByRole("status")).toHaveTextContent("Reconnecting wallet…");
+      expect(screen.queryByRole("button", {name: "Connect wallet"})).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", {name: "Choose wallet"})).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(5_000));
+      const escape = screen.getByRole("button", {name: "Choose wallet"});
+      fireEvent.click(escape);
+      expect(screen.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders the connected account pill rather than a spinner when wagmi reports status='reconnecting' with a cached address", async () => {
+    harness.accountStatus = "reconnecting";
+    harness.isConnected = true;
+    harness.address = "0x1111111111111111111111111111111111111111";
+    harness.connectors = [injected, rabby, walletConnect];
+    await mount();
+    expect(screen.getByRole("button", {name: "Disconnect"})).toBeInTheDocument();
+    expect(screen.queryByText("Reconnecting wallet…")).not.toBeInTheDocument();
+  });
+
+  it("keeps connectError visible after escaping a stuck reconnect and never regresses a 60s manual lock timeout into 'Reconnecting wallet…'", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    try {
+      // 1. Stuck reconnect -> escape after 5s -> manual Rabby connect fails with disconnect throw while status stays "reconnecting".
+      harness.accountStatus = "reconnecting";
+      harness.connectors = [injected, rabby, walletConnect];
+      const alreadyConnected = Object.assign(new Error("Connector already connected."), {
+        name: "ConnectorAlreadyConnectedError",
+      });
+      harness.connectAsync.mockRejectedValueOnce(alreadyConnected);
+      harness.disconnectAsync.mockRejectedValueOnce(new Error("disconnect failed"));
+      const view = render(<ConnectControl />);
+      act(() => vi.advanceTimersByTime(5));
+      act(() => vi.advanceTimersByTime(5_000));
+      fireEvent.click(screen.getByRole("button", {name: "Choose wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(screen.getByRole("alert")).toHaveTextContent(/already connected in another session state/i);
+      expect(screen.queryByText("Reconnecting wallet…")).not.toBeInTheDocument();
+      view.unmount();
+
+      // 2. Normal manual connect sets wagmi status="connecting"; 60s lock timeout returns to Connect wallet (not Reconnecting spinner).
+      resetConnectLock();
+      harness.accountStatus = "disconnected";
+      const hung = deferred();
+      harness.connectAsync.mockImplementationOnce(() => {
+        harness.accountStatus = "connecting";
+        return hung.promise;
+      });
+      const second = render(<ConnectControl />);
+      act(() => vi.advanceTimersByTime(5));
+      fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => { await Promise.resolve(); });
+      second.rerender(<ConnectControl />);
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+      expect(screen.queryByText("Reconnecting wallet…")).not.toBeInTheDocument();
+
+      // Starting request #2 supersedes hung request #1; when #1 rejects later it must not plant a stale alert.
+      const secondReq = deferred();
+      harness.connectAsync.mockImplementationOnce(() => secondReq.promise);
+      fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => {
+        hung.reject(new Error("stale failure"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        secondReq.resolve({accounts: ["0xa1"], chainId: 1});
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      second.unmount();
+
+      // 3. Two buttons on the same page: Button A hits 60s lock timeout while status="connecting",
+      //    Button B must also return straight to "Connect wallet" (not "Reconnecting wallet…"), and
+      //    Button A's superseded request #1 rejecting after Button B starts request #2 must not alert.
+      resetConnectLock();
+      harness.accountStatus = "disconnected";
+      const reqA = deferred();
+      const reqB = deferred();
+      harness.connectAsync
+        .mockImplementationOnce(() => {
+          harness.accountStatus = "connecting";
+          return reqA.promise;
+        })
+        .mockImplementationOnce(() => reqB.promise);
+      const pair = render(
+        <div>
+          <div data-testid="btn-a"><ConnectControl /></div>
+          <div data-testid="btn-b"><ConnectControl /></div>
+        </div>,
+      );
+      act(() => vi.advanceTimersByTime(5));
+      const inA = within(screen.getByTestId("btn-a"));
+      const inB = within(screen.getByTestId("btn-b"));
+      fireEvent.click(inA.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(inA.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => { await Promise.resolve(); });
+      pair.rerender(
+        <div>
+          <div data-testid="btn-a"><ConnectControl /></div>
+          <div data-testid="btn-b"><ConnectControl /></div>
+        </div>,
+      );
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(inA.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+      expect(inB.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+      expect(screen.queryByText("Reconnecting wallet…")).not.toBeInTheDocument();
+
+      // Button B starts request #2, then stale request #1 rejects, then #2 finishes cleanly.
+      fireEvent.click(inB.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(inB.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => {
+        reqA.reject(new Error("stale failure from button A"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        reqB.reject(rejected("UserRejectedRequestError"));
+        await Promise.resolve();
+      });
+      expect(inA.queryByRole("alert")).not.toBeInTheDocument();
+      expect(inB.getByRole("alert")).toHaveTextContent("The connection was not approved.");
+      pair.unmount();
+
+      // 4. Mid-recovery disconnectAsync transiently sets status="disconnected" then retry sets "connecting";
+      //    bypassReconnect must stay true so a 60s expiry on retry never falls back to "Reconnecting wallet…".
+      resetConnectLock();
+      harness.accountStatus = "reconnecting";
+      const retryHung = deferred();
+      const disconnectStep = deferred();
+      harness.connectAsync
+        .mockRejectedValueOnce(alreadyConnected)
+        .mockImplementationOnce(() => {
+          harness.accountStatus = "connecting";
+          return retryHung.promise;
+        });
+      harness.disconnectAsync.mockImplementationOnce(() => {
+        harness.accountStatus = "disconnected";
+        return disconnectStep.promise as Promise<undefined>;
+      });
+      const recoveryView = render(<ConnectControl />);
+      act(() => vi.advanceTimersByTime(5));
+      act(() => vi.advanceTimersByTime(5_000));
+      fireEvent.click(screen.getByRole("button", {name: "Choose wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+      fireEvent.click(screen.getByRole("button", {name: /Rabby Wallet/}));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      // Rerender while disconnectAsync has set status="disconnected" and lock is still held.
+      recoveryView.rerender(<ConnectControl />);
+      await act(async () => { disconnectStep.resolve(undefined); await Promise.resolve(); await Promise.resolve(); });
+      recoveryView.rerender(<ConnectControl />);
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getByRole("button", {name: "Connect wallet"})).toBeInTheDocument();
+      expect(screen.queryByText("Reconnecting wallet…")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

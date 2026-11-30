@@ -1,7 +1,7 @@
 import {HttpRequestError} from "viem";
 import {describe, expect, it} from "vitest";
 
-import {describeRpcError, probeRpcAlignment, type RpcRequest} from "./rpcAlignment";
+import {describeRpcError, parseRpcQuantity, probeRpcAlignment, type RpcRequest} from "./rpcAlignment";
 
 const CHAIN = 1;
 const HASH = `0x${"ab".repeat(32)}` as const;
@@ -287,6 +287,29 @@ describe("probeRpcAlignment failure attribution", () => {
       message:
         "The app and wallet disagree on block 98. They are connected to different fork or network state.",
     });
+  });
+});
+
+describe("the shared quantity parser, extracted unchanged (Corrovera BP-W3-01, AE-W-14)", () => {
+  it.each([[1, 1n], [0, 0n], ["0x38", 56n], ["0xFF", 255n], ["56", 56n], [7n, 7n]] as const)("reads %s as %s", (value, expected) => expect(parseRpcQuantity(value)).toBe(expected));
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "0x", "0X38", "-1", "1e3", " 56", null, undefined, {}, -1n])("refuses %s", value => expect(parseRpcQuantity(value)).toBeNull());
+});
+
+describe("the tip tolerance (Corrovera BP-W2-02)", () => {
+  const at = (app: number, wallet: number, maxDriftBlocks?: bigint) => probeRpcAlignment(transport("0x1", `0x${app.toString(16)}`), transport("0x1", `0x${wallet.toString(16)}`),
+    maxDriftBlocks === undefined ? OPTIONS : {...OPTIONS, maxDriftBlocks});
+  it("defaults to 20 blocks for every Ethereum caller: 20 passes, 21 refuses", async () => {
+    expect((await at(1_000, 980)).aligned).toBe(true);
+    expect(await at(1_000, 979)).toMatchObject({aligned: false, reason: "state", message: "The wallet RPC and app RPC are 21 blocks apart. Writes are disabled."});
+  });
+  it("takes a caller's own tolerance: with 267, 267 passes and 268 refuses", async () => {
+    expect((await at(10_000, 9_733, 267n)).aligned).toBe(true);
+    expect(await at(10_000, 9_732, 267n)).toMatchObject({aligned: false, reason: "state"});
+  });
+  it("still refuses a hash mismatch at any gap", async () => {
+    const r = await probeRpcAlignment(transport("0x1", "0x2710"), transport("0x1", "0x2700", OTHER_HASH), {...OPTIONS, maxDriftBlocks: 267n});
+    expect(r).toMatchObject({aligned: false, reason: "state"});
+    expect((r as {message: string}).message).toMatch(/disagree on block/);
   });
 });
 

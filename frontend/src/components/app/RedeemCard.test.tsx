@@ -1,4 +1,4 @@
-import {render, screen, within} from "@testing-library/react";
+import {act, render, screen, within} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {RedeemCard} from "@/components/app/RedeemCard";
@@ -19,25 +19,28 @@ const DAY = 86_400;
 const COOLDOWN = BigInt(21 * DAY);
 const NOW = 1_800_000_000;
 
-type FlowStub = {status: {phase: string}; run: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; busy: boolean};
+type FlowStub = {status: Record<string, unknown>; run: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; busy: boolean};
 
 const flows: FlowStub[] = [];
 let busyFlows = false;
+let flowStatus: Record<string, unknown> = {phase: "idle"};
 
 function makeFlow(): FlowStub {
-  return {status: {phase: "idle"}, run: vi.fn(), reset: vi.fn(), busy: busyFlows};
+  return {status: flowStatus, run: vi.fn(), reset: vi.fn(), busy: busyFlows};
 }
 
 /** Values the card reads from chain, keyed by the contract function it calls. */
 let reads: Record<string, unknown> = {};
 let getBlockImpl: () => Promise<{timestamp: bigint}> = async () => ({timestamp: BigInt(NOW)});
+const getBlockNumberMock = vi.fn(async () => 100n);
+const getContractEventsMock = vi.fn(async () => []);
 
 vi.mock("wagmi", () => ({
   useAccount: () => ({address: "0x1111111111111111111111111111111111111111"}),
   usePublicClient: () => ({
     getBlock: () => getBlockImpl(),
-    getBlockNumber: vi.fn(async () => 100n),
-    getContractEvents: vi.fn(async () => []),
+    getBlockNumber: getBlockNumberMock,
+    getContractEvents: getContractEventsMock,
   }),
   useReadContract: ({functionName}: {functionName: string}) => ({
     data: reads[functionName],
@@ -66,6 +69,7 @@ function baseReads(overrides: Record<string, unknown> = {}) {
     epochEndsAt: BigInt(NOW + 3600), // ~1h, the misleadingly short signal
     isSettling: false,
     unresolvedPastDueExposure: 0n,
+    reserveLossExitsLocked: false,
     totalRequests: 0n,
     redeemCooldown: COOLDOWN,
     previewRedeem: 0n,
@@ -83,6 +87,8 @@ afterEach(() => {
   flows.length = 0;
   busyFlows = false;
   getBlockImpl = async () => ({timestamp: BigInt(NOW)});
+  getBlockNumberMock.mockClear();
+  getContractEventsMock.mockClear();
 });
 
 describe("RedeemCard, queue disclosure (FRV-FS-02)", () => {
@@ -325,5 +331,67 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(flows.flatMap((f) => f.run.mock.calls)).toHaveLength(0);
+  });
+
+  it("gates the queue event watcher to queue mode or active queued requests", async () => {
+    reads = baseReads();
+    const user = userEvent.setup();
+    render(<RedeemCard writesEnabled chainOk />);
+    await Promise.resolve();
+    expect(getBlockNumberMock).not.toHaveBeenCalled();
+
+    await openQueueMode(user);
+    await vi.waitFor(() => expect(getBlockNumberMock).toHaveBeenCalled());
+  });
+
+  it("explains inline when !chainOk and guides Step 1 of 2 queue approval before and after checking cooldown acknowledgement", async () => {
+    try {
+      reads = baseReads({allowance: 0n});
+      const onRecheckRpc = vi.fn();
+      const user = userEvent.setup();
+      const blocked = render(
+        <RedeemCard
+          writesEnabled={false}
+          chainOk={false}
+          chainBlockReason="Wallet RPC check failed — writes are temporarily disabled."
+          onRecheckRpc={onRecheckRpc}
+        />,
+      );
+      expect(screen.getByText(/Wallet RPC check failed/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", {name: "Check again"}));
+      expect(onRecheckRpc).toHaveBeenCalledTimes(1);
+      blocked.unmount();
+
+      flowStatus = {phase: "idle"};
+      const view = render(<RedeemCard writesEnabled chainOk />);
+      await openQueueMode(user);
+      const input = screen.getByRole("textbox", {name: "Amount in sUSDfr"});
+      await user.type(input, "10");
+      expect(screen.getByText(/Two-step action:/i)).toBeInTheDocument();
+
+      // Approve BEFORE checking cooldown box (the normal first-time user path).
+      await user.click(screen.getByRole("button", {name: "Approve sUSDfr"}));
+      const approveCall = flows.flatMap((f) => f.run.mock.calls).find(([c]) => c.functionName === "approve");
+      expect(approveCall).toBeDefined();
+
+      reads = baseReads({allowance: 10n * 10n ** 24n});
+      flowStatus = {phase: "success", hash: `0x${"ab".repeat(32)}`};
+      act(() => approveCall![0].onSuccess());
+      view.rerender(<RedeemCard writesEnabled chainOk />);
+      expect(screen.getByText(/check the acknowledgement box above, then click/i)).toBeInTheDocument();
+
+      // Checking cooldown box updates callout to point directly at Request redemption.
+      await user.click(screen.getByRole("checkbox"));
+      expect(screen.getByText(/click/i, {selector: "p"})).toHaveTextContent(
+        /Your redemption is not queued yet — click Request redemption above to submit\./i,
+      );
+
+      // Editing amount clears the stale Step 1 banner.
+      await user.clear(input);
+      await user.type(input, "20");
+      expect(screen.queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+    } finally {
+      flowStatus = {phase: "idle"};
+    }
   });
 });

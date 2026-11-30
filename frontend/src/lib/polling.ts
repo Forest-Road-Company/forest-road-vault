@@ -28,6 +28,14 @@ export const EVENT_WATCH_POLL_MS = 60_000;
 /** How often a connected wallet's RPC is re-checked against the site's. */
 export const RPC_ALIGNMENT_POLL_MS = 60_000;
 
+/** BNB Chain reads go through the site's own server-side read proxy and its server-only BNB Chain and Ethereum
+ *  providers, not the public key above. The BNB Chain market keeps the Ethereum market's rule: its snapshot must
+ *  be under 30 s old to act on. */
+export const BSC_MARKET_POLL = {refetchInterval: 15_000} as const;
+
+/** A tracked BNB Chain redemption: its lifecycle moves over minutes to days. */
+export const BSC_REDEEM_STATUS_POLL = {refetchInterval: 60_000} as const;
+
 /** Human-readable cadence derived directly from a poll constant so UI copy cannot drift. */
 export function formatPollCadence(ms: number): string {
   if (ms >= 60_000 && ms % 60_000 === 0) {

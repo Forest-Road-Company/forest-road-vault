@@ -1,5 +1,5 @@
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
-import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {decodeFunctionData} from "viem";
 import {accrueMarket, marketPositionValues, MARKET_TOKEN_ABI, MORPHO_MARKET, MORPHO_MARKET_ABI} from "@/lib/morphoMarket";
@@ -12,13 +12,15 @@ const WALLET = "0x1111111111111111111111111111111111111111" as const;
 const HASH = `0x${"ab".repeat(32)}` as `0x${string}`;
 const OWNERS = [WALLET, "0x2222222222222222222222222222222222222222", "0x3333333333333333333333333333333333333333", "0x4444444444444444444444444444444444444444"];
 const h = vi.hoisted(() => ({address: undefined as `0x${string}` | undefined, chainId:1,
-  safe: null as unknown, run:vi.fn(), read:vi.fn(), simulate:vi.fn(), send:vi.fn(), info:vi.fn(),
+  safe: null as unknown, run:vi.fn(), stopWaiting:vi.fn(), unlockStopped:vi.fn(),
+  flowStatus:{phase:"idle"} as Record<string, unknown>, flowBusy:false,
+  read:vi.fn(), simulate:vi.fn(), send:vi.fn(), info:vi.fn(),
   getCode:vi.fn(), getLogs:vi.fn(), readContract:vi.fn(), switchChain:vi.fn(), lookup:vi.fn(), launch:{lending:true,borrowing:true,treasury:true}}));
 vi.mock("@/config/contracts", () => ({IS_MAINNET:true,EXPLORER_BASE_URL:"https://etherscan.io"}));
 vi.mock("wagmi", () => ({useAccount:()=>({address:h.address,chainId:h.chainId}),
   usePublicClient:()=>({getCode:h.getCode,getLogs:h.getLogs,readContract:h.readContract}),useSwitchChain:()=>({switchChain:h.switchChain})}));
 vi.mock("./ConnectControl",()=>({ConnectControl:()=> <span>Connect wallet</span>}));
-vi.mock("./useWriteFlow",()=>({useWriteFlow:()=>({status:{phase:"idle"},busy:false,run:h.run,reset:vi.fn()})}));
+vi.mock("./useWriteFlow",()=>({useWriteFlow:()=>({status:h.flowStatus,busy:h.flowBusy,run:h.run,reset:vi.fn(),stopWaiting:h.stopWaiting,unlockStopped:h.unlockStopped})}));
 vi.mock("./useMorphoSafe",()=>({useMorphoSafe:()=>({context:h.safe,error:null})}));
 vi.mock("@/lib/morphoMarketReader",()=>({readMorphoMarket:h.read}));
 vi.mock("@/lib/morphoSafe",()=>({simulateSafeMarketCalls:h.simulate}));
@@ -50,7 +52,8 @@ beforeEach(()=>{
   vi.stubGlobal("localStorage",{getItem:vi.fn((key:string)=>records.get(key)??null),
     setItem:vi.fn((key:string,value:string)=>records.set(key,value)),removeItem:vi.fn((key:string)=>records.delete(key)),clear:()=>records.clear()});
   h.address=WALLET;h.chainId=1;h.safe=null;h.launch={lending:true,borrowing:true,treasury:true};
-  for(const m of [h.run,h.read,h.simulate,h.send,h.info,h.getCode,h.getLogs,h.readContract,h.switchChain,h.lookup])m.mockReset();
+  h.flowStatus={phase:"idle"};h.flowBusy=false;
+  for(const m of [h.run,h.stopWaiting,h.unlockStopped,h.read,h.simulate,h.send,h.info,h.getCode,h.getLogs,h.readContract,h.switchChain,h.lookup])m.mockReset();
   h.read.mockImplementation(async()=>snapshot());h.getCode.mockResolvedValue(undefined);h.getLogs.mockResolvedValue([]);
   h.readContract.mockResolvedValue(15n);h.simulate.mockResolvedValue(undefined);h.send.mockResolvedValue({safeTxHash:HASH});
   h.lookup.mockResolvedValue({safeAddress:MORPHO_MARKET.treasury,txStatus:"AWAITING_CONFIRMATIONS",detailedExecutionInfo:{type:"MULTISIG",safeTxHash:HASH,nonce:15}});
@@ -462,5 +465,108 @@ describe("position limits",()=>{
     s.account!.usdc=19_999_999n;expect(validateAmount("repay",null,true,s)).toMatch(/five-minute interest estimate/);
     s.account!.position.borrowShares=0n;expect(validateAmount("repay",null,true,s)).toMatch(/no debt/);
     s.account=null;expect(validateAmount("supply",1n,false,s)).toMatch(/Connect your wallet/);
+  });
+});
+
+describe("Morpho gas scoping, pending unlock recovery, and two-step approval clarity", () => {
+  it("omits HV-09 cold relief headroom on non-oracle actions (supply, withdraw, repay, supplyCollateral) while keeping it on borrow and withdrawCollateral", async () => {
+    h.read.mockImplementation(async () => {
+      const s = snapshot();
+      s.account!.usdcAllowance = 100_000_000_000n;
+      s.account!.collateralAllowance = 100n * 10n ** 24n;
+      return s;
+    });
+    renderMarket();
+    // supply -> skipReliefGasHeadroom: true
+    await amount("10");
+    acknowledge();
+    fireEvent.click(screen.getAllByRole("button", {name: "Lend USDC"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(1));
+    expect(h.run.mock.calls[0][0]).toMatchObject({functionName: "supply", skipReliefGasHeadroom: true});
+
+    // withdraw -> skipReliefGasHeadroom: true
+    fireEvent.click(screen.getByRole("button", {name: "Withdraw USDC"}));
+    await amount("0.5");
+    fireEvent.click(screen.getAllByRole("button", {name: "Withdraw USDC"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(2));
+    expect(h.run.mock.calls[1][0]).toMatchObject({functionName: "withdraw", skipReliefGasHeadroom: true});
+
+    // repay -> skipReliefGasHeadroom: true
+    fireEvent.click(screen.getByRole("button", {name: "Repay USDC"}));
+    await amount("10");
+    fireEvent.click(screen.getAllByRole("button", {name: "Repay USDC"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(3));
+    expect(h.run.mock.calls[2][0]).toMatchObject({functionName: "repay", skipReliefGasHeadroom: true});
+
+    // supplyCollateral -> skipReliefGasHeadroom: true
+    fireEvent.click(screen.getByRole("button", {name: "Add sUSDfr collateral"}));
+    fireEvent.change(await screen.findByRole("textbox", {name: "Amount in sUSDfr"}), {target: {value: "1"}});
+    acknowledge();
+    fireEvent.click(screen.getAllByRole("button", {name: "Add sUSDfr collateral"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(4));
+    expect(h.run.mock.calls[3][0]).toMatchObject({functionName: "supplyCollateral", skipReliefGasHeadroom: true});
+
+    // borrow -> skipReliefGasHeadroom: false (calls SUSDfrExitValueOracle.price())
+    fireEvent.click(screen.getByRole("button", {name: "Borrow USDC"}));
+    await amount("10");
+    acknowledge();
+    fireEvent.click(screen.getAllByRole("button", {name: "Borrow USDC"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(5));
+    expect(h.run.mock.calls[4][0]).toMatchObject({functionName: "borrow", skipReliefGasHeadroom: false});
+
+    // withdrawCollateral -> skipReliefGasHeadroom: false (calls SUSDfrExitValueOracle.price())
+    fireEvent.click(screen.getByRole("button", {name: "Withdraw collateral"}));
+    fireEvent.change(await screen.findByRole("textbox", {name: "Amount in sUSDfr"}), {target: {value: "1"}});
+    acknowledge();
+    fireEvent.click(screen.getAllByRole("button", {name: "Withdraw collateral"}).at(-1)!);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(6));
+    expect(h.run.mock.calls[5][0]).toMatchObject({functionName: "withdrawCollateral", skipReliefGasHeadroom: false});
+  });
+
+  it("offers an explicit unlock recovery button after a stopped pending transaction with non-contradictory copy", async () => {
+    h.flowStatus = {phase: "pending", hash: HASH, delayed: true, stopped: true};
+    h.flowBusy = true;
+    renderMarket();
+    expect(screen.getByText(/before unlocking below or reloading\./i)).toBeInTheDocument();
+    const unlockBtn = await screen.findByRole("button", {name: /unlock form/i});
+    fireEvent.click(unlockBtn);
+    expect(h.unlockStopped).toHaveBeenCalledTimes(1);
+  });
+
+  it("guides the user through Step 1 of 2 approval cleanly and clears the banner if amount changes", async () => {
+    let collateralAllowance = 0n;
+    h.read.mockImplementation(async () => {
+      const s = snapshot();
+      s.account!.collateralAllowance = collateralAllowance;
+      return s;
+    });
+    const queryClient = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    const view = render(<QueryClientProvider client={queryClient}><MorphoMarketSurface /></QueryClientProvider>);
+    fireEvent.click(screen.getByRole("button", {name: "Add sUSDfr collateral"}));
+    const input = await screen.findByRole("textbox", {name: "Amount in sUSDfr"});
+    fireEvent.change(input, {target: {value: "1"}});
+    acknowledge();
+    expect(screen.getByText(/Two-step action:/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+
+    const approveBtn = screen.getByRole("button", {name: "Approve sUSDfr"});
+    await waitFor(() => expect(approveBtn).toBeEnabled());
+    fireEvent.click(approveBtn);
+    await waitFor(() => expect(h.run).toHaveBeenCalledTimes(1));
+
+    // Confirm Step 1 while allowance updates to cover 1 sUSDfr.
+    collateralAllowance = 2n * 10n ** 24n;
+    h.flowStatus = {phase: "success", hash: HASH};
+    act(() => { h.run.mock.calls[0][0].onSuccess(); });
+    await queryClient.invalidateQueries({queryKey: ["morpho-market"]});
+    view.rerender(<QueryClientProvider client={queryClient}><MorphoMarketSurface /></QueryClientProvider>);
+    const stepNotice = await screen.findByText(/Step 1 of 2 complete \(approval confirmed\)\./i);
+    expect(stepNotice.closest("p")).toHaveTextContent(/No funds have moved yet/i);
+    expect(screen.queryByText(/Two-step action:/i)).not.toBeInTheDocument();
+
+    // Editing the amount clears the Step 1 banner so it never contradicts a new Approve step.
+    fireEvent.change(input, {target: {value: "5"}});
+    expect(screen.queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Two-step action:/i)).toBeInTheDocument();
   });
 });

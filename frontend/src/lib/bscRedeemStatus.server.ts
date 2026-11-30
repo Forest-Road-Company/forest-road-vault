@@ -1,0 +1,221 @@
+/** Server-only lifecycle reads for one BNB Chain redemption, bounded per request and resumable by cursor. */
+import {TransactionReceiptNotFoundError, decodeEventLog, getAddress, parseAbi, toEventSelector, toHex, type Address, type Hex} from "viem";
+import {BRIDGE, STARGATE_ABI, address, hash, uint, type BridgeBindings} from "./bscBridge";
+import {bridgeClients, bridgeReader} from "./bscBuy.server";
+import type {BridgeReader} from "./bscBuyQuote";
+import type {BscRedeemConfig} from "./bscFeatures.server";
+import {BSC_USDT_POOL, OFT_SEND_ABI, REDEEM_COMPOSER_BINDINGS, REDEEM_EVENTS_ABI, REDEEM_QUEUE_ABI, REDEEM_QUOTE_ABI, REDEEM_VIEW_ABI, decodeRequest} from "./bscRedeem";
+import {readSettlementFreeze, type SettlementState} from "./bscRedeemFreeze";
+import {parReturnState, redeemRevertName, verifyComposer} from "./bscRedeemQuote";
+import {parseRedeemCursor, type RedeemCursor, type RedeemStatus} from "./bscRedeemStatus";
+
+export const QUEUE_VIEW_ABI = parseAbi([
+  "function request(uint256 requestId) view returns (address owner, uint256 sharesRemaining, uint256 assetsClaimable, uint256 epochRequested, uint256 requestedAt)",
+  "function eligibleToSettleAt(uint256 requestId) view returns (uint256)",
+]);
+export const ENDPOINT_COMPOSE_ABI = parseAbi(["function composeQueue(address from, address to, bytes32 guid, uint16 index) view returns (bytes32)"]);
+export const BSC_CONFIRMATIONS = 20n;
+const BSC_LOG_WINDOW = 5_000n;
+const BSC_LOG_WINDOWS_PER_READ = 4n;
+const ETH_LOG_WINDOW = 50_000n;
+
+/** `lookup` (Corrovera BP-W1-06): a value the owner pasted, either a BNB Chain transaction hash or a redemption id; the
+ *  server tells them apart. Exclusive with `sourceHash` and `guid`, and only with the owner's wallet. */
+export type StatusInput = {account?: Address; sourceHash?: Hex; guid?: Hex; lookup?: Hex; cursor: RedeemCursor};
+export type RawLog = {address: Address; data: Hex; topics: readonly Hex[]; transactionHash: Hex; blockNumber: bigint};
+export interface RedeemStatusReader {
+  eth: BridgeReader;
+  bsc: BridgeReader;
+  bscReceipt(tx: Hex): Promise<null | {status: "success" | "reverted"; from: Address; to: Address | null; blockNumber: bigint; blockHash: Hex; logs: readonly RawLog[]}>;
+  logs(chain: "ethereum" | "bsc", at: Address, topics: readonly (Hex | readonly Hex[] | null)[], from: bigint, to: bigint): Promise<readonly RawLog[]>;
+}
+
+export function parseStatusInput(value: unknown): StatusInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid status request.");
+  const v = value as Record<string, unknown>;
+  const out: StatusInput = {cursor: parseRedeemCursor(v.cursor)};
+  if (v.account !== undefined) out.account = address(v.account, "account");
+  if (v.sourceHash !== undefined) out.sourceHash = hash(v.sourceHash);
+  if (v.guid !== undefined) out.guid = hash(v.guid);
+  if (v.lookup !== undefined) out.lookup = hash(v.lookup);
+  if (out.lookup && (out.sourceHash || out.guid)) throw new Error("A lookup is exclusive with a transaction hash and a redemption id.");
+  if (out.lookup && !out.account) throw new Error("A wallet is required with a lookup.");
+  if (!out.sourceHash && !out.guid && !out.lookup) throw new Error("A BNB Chain transaction hash or a redemption id is required.");
+  if (out.sourceHash && !out.account) throw new Error("A wallet is required with a transaction hash.");
+  return out;
+}
+
+type Receipt = Awaited<ReturnType<RedeemStatusReader["bscReceipt"]>>;
+export async function readRedeemStatus(config: Pick<BscRedeemConfig, "bindings" | "redeem">, input: StatusInput, r: RedeemStatusReader): Promise<RedeemStatus> {
+  const b = config.bindings, composer = config.redeem.composer;
+  const status: RedeemStatus = {guid: input.guid ?? null, source: null, compose: null, ethereum: null, delivery: null, cursor: {...input.cursor}};
+  // A lookup is a BNB Chain transaction when this wallet's receipt exists; otherwise it may be a redemption id.
+  let sourceHash = input.sourceHash, prefetched: Receipt | undefined;
+  if (input.lookup) {
+    prefetched = await r.bscReceipt(input.lookup);
+    if (prefetched) {sourceHash = input.lookup; status.resolved = "source";}
+  }
+  if (sourceHash) {
+    const receipt = prefetched ?? await r.bscReceipt(sourceHash);
+    if (!receipt) {status.source = {hash: sourceHash, status: "pending"}; return status;}
+    if (receipt.from.toLowerCase() !== input.account!.toLowerCase() || receipt.to?.toLowerCase() !== b.oft.toLowerCase()) {
+      throw new Error("This transaction is not this wallet's sUSDfr bridge send.");
+    }
+    if (receipt.status !== "success") {status.source = {hash: sourceHash, status: "reverted", block: receipt.blockNumber}; return status;}
+    const sent = receipt.logs.map(l => {
+      if (l.address.toLowerCase() !== b.oft.toLowerCase()) return null;
+      try {return decodeEventLog({abi: OFT_SEND_ABI, eventName: "OFTSent", data: l.data, topics: l.topics as [Hex, ...Hex[]], strict: true}).args;} catch {return null;}
+    }).filter(x => x !== null);
+    if (sent.length !== 1 || sent[0]!.dstEid !== BRIDGE.ethereumEid || sent[0]!.fromAddress.toLowerCase() !== input.account!.toLowerCase()) {
+      throw new Error("This transaction did not send sUSDfr to Ethereum.");
+    }
+    const guid = hash(sent[0]!.guid);
+    if (input.guid && input.guid !== guid) throw new Error("The transaction and the redemption id do not match.");
+    status.guid = guid;
+    const head = await r.bsc.block();
+    const confirmations = head.number >= receipt.blockNumber ? head.number - receipt.blockNumber : 0n;
+    status.source = {hash: sourceHash, status: confirmations >= BSC_CONFIRMATIONS ? "sent" : "confirming", block: receipt.blockNumber, confirmations, amount: sent[0]!.amountSentLD};
+    if (status.source.status === "confirming") return status;
+    if (status.cursor.bscFrom === undefined) status.cursor.bscFrom = receipt.blockNumber;
+  }
+  const guid = status.guid ?? input.lookup!;
+  const e = await r.eth.block();
+  const now = BigInt(Date.now());
+  if (e.timestamp * 1000n < now - 90_000n || e.timestamp * 1000n > now + 15_000n) throw new Error("Stale Ethereum head.");
+  await verifyComposer(r.eth, composer, config.redeem.composerCodeHash, b, e.number);
+  const read = <T>(name: string, args: readonly unknown[] = []) => r.eth.read<T>(composer, REDEEM_VIEW_ABI, name, args, e.number);
+  const raw = await read<readonly [Address, number, number, number, boolean, bigint, bigint, bigint, Hex, bigint, bigint]>("requests", [guid]);
+  const request = decodeRequest(raw);
+  if (request.state === "None") {
+    const queued = await r.eth.read<Hex>(REDEEM_COMPOSER_BINDINGS.endpoint, ENDPOINT_COMPOSE_ABI, "composeQueue", [b.adapter, composer, guid, 0], e.number);
+    if (input.lookup && !sourceHash) {
+      // Neither this wallet's BNB Chain transaction nor a redemption known on Ethereum: nothing is saved or polled.
+      if (BigInt(queued) === 0n) {status.resolved = "not-found"; return status;}
+      status.resolved = "guid"; status.guid = guid;
+    }
+    status.compose = BigInt(queued) === 0n ? "in-flight" : BigInt(queued) === 1n ? "composed" : "awaiting-compose";
+    return status;
+  }
+  if (input.lookup && !sourceHash) {status.resolved = "guid"; status.guid = guid;}
+  status.compose = "composed";
+  if (input.account && request.owner.toLowerCase() !== input.account.toLowerCase()) throw new Error("This redemption belongs to another wallet.");
+  const B = REDEEM_COMPOSER_BINDINGS;
+  // lastUnpausedAt (BA-E1-02) is read like every other field: a failed read fails the whole status, never reads as zero.
+  const [floor, soldAtMarket, settledSeenAt, lastUnpausedAt, composerPaused, ownerAllowed, composerAllowed] = await Promise.all([
+    read<bigint>("minUsdtPerUsdfr", [guid]), read<boolean>("soldAtMarket", [guid]), read<bigint>("settledSeenAt", [guid]), read<bigint>("lastUnpausedAt"),
+    read<boolean>("paused"),
+    r.eth.read<boolean>(B.compliance, parseAbi(["function isAllowed(address) view returns (bool)"]), "isAllowed", [request.owner], e.number),
+    r.eth.read<boolean>(B.compliance, parseAbi(["function isAllowed(address) view returns (bool)"]), "isAllowed", [composer], e.number),
+  ]);
+  // Corrovera BA-E1-04 (with BF-SW-02) and AE-W-04: for a held request, the queue's settlement freeze and its pause. A
+  // failed freeze read is "unread", which withholds the retry but keeps the rest of the status, so the owner's recovery
+  // stays offered; a failed pause read is simply not shown.
+  let settlement: SettlementState | null = null, queuePaused: boolean | null = null;
+  if (request.state === "Held") {
+    const [freeze, paused] = await Promise.allSettled([readSettlementFreeze(r.eth, e.number), r.eth.read<boolean>(B.queue, REDEEM_QUEUE_ABI, "paused", [], e.number)]);
+    settlement = freeze.status === "fulfilled" ? freeze.value : {state: "unread"};
+    queuePaused = paused.status === "fulfilled" && typeof paused.value === "boolean" ? paused.value : null;
+  }
+  let queue: NonNullable<RedeemStatus["ethereum"]>["queue"] = null;
+  let par: NonNullable<RedeemStatus["ethereum"]>["par"] = null, parError: string | null = null;
+  let returnFee: bigint | null = null, returnCredit: bigint | null = null, parUsdt: bigint | null = null;
+  if (request.state === "Queued") {
+    const [q, eligibleAt] = await Promise.all([
+      r.eth.read<readonly [Address, bigint, bigint, bigint, bigint]>(B.queue, QUEUE_VIEW_ABI, "request", [request.queueId], e.number),
+      r.eth.read<bigint>(B.queue, QUEUE_VIEW_ABI, "eligibleToSettleAt", [request.queueId], e.number),
+    ]);
+    if (q[0].toLowerCase() !== composer.toLowerCase()) throw new Error("The queue record does not belong to the redemption contract.");
+    queue = {remaining: q[1], claimable: q[2], requestedAt: q[4], eligibleAt};
+    if (q[1] === 0n && q[2] > 0n) {
+      // quoteParOnBsc is not `view`: it is only ever executed here, inside eth_call, never sent.
+      try {
+        const [usdcAtPar, usdtOut, bscReceipt, minimumUsdt] = await r.eth.read<readonly [bigint, bigint, bigint, bigint]>(composer, REDEEM_QUOTE_ABI, "quoteParOnBsc", [guid], e.number);
+        par = {usdcAtPar, usdtOut, bscReceipt, minimumUsdt};
+      } catch (error) {parError = redeemRevertName(error) ?? "QuoteUnavailable";}
+      // The current Stargate fee, to compare with the request's ETH credit, and Stargate's USDT credit toward BNB Chain,
+      // to name it when it is what holds completion back (Corrovera BA-E1-01).
+      ({returnFee, returnCredit, parUsdt} = await parReturnState(r.eth, request.owner, q[2], e.number));
+    }
+  }
+  status.ethereum = {block: e.number, timestamp: e.timestamp, request, floor, soldAtMarket, settledSeenAt, lastUnpausedAt, queue, par, parError, returnFee,
+    returnCredit, parUsdt, settlement, queuePaused, composerPaused, ownerAllowed, composerAllowed};
+  if (request.state === "Completed") await findDelivery(config, guid, request.returnGuid, e.number, status, r);
+  return status;
+}
+
+/** Ethereum completion block, then the BNB Chain block of that time, then Stargate's `OFTReceived` for the return. */
+async function findDelivery(config: Pick<BscRedeemConfig, "redeem">, guid: Hex, returnGuid: Hex, ethHead: bigint, status: RedeemStatus, r: RedeemStatusReader) {
+  const c = status.cursor;
+  if (c.completionBlock === undefined && c.bscFrom === undefined) {
+    const topics = [[toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])], guid] as const;
+    let from = c.ethFrom ?? config.redeem.ethereumStartBlock;
+    for (let i = 0; i < 4 && from <= ethHead; i++) {
+      const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
+      const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
+      if (logs.length) {c.completionBlock = logs[0].blockNumber; break;}
+      from = to + 1n;
+    }
+    if (c.completionBlock === undefined) {c.ethFrom = from; return;}
+  }
+  if (c.bscFrom === undefined) {
+    const at = (await r.eth.block(c.completionBlock!)).timestamp;
+    c.bscFrom = await bscBlockAtOrBefore(r.bsc, at - 600n);
+  }
+  const head = (await r.bsc.block()).number;
+  const topic0 = toEventSelector(STARGATE_ABI.find(x => x.type === "event" && x.name === "OFTReceived")!);
+  for (let i = 0n; i < BSC_LOG_WINDOWS_PER_READ && c.bscFrom! <= head; i++) {
+    const from: bigint = c.bscFrom!;
+    const to: bigint = from + BSC_LOG_WINDOW - 1n < head ? from + BSC_LOG_WINDOW - 1n : head;
+    const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
+    const hit = logs.find(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
+    if (hit) {
+      const decoded = decodeEventLog({abi: STARGATE_ABI, eventName: "OFTReceived", data: hit.data, topics: hit.topics as [Hex, ...Hex[]], strict: true}).args;
+      status.delivery = {hash: hit.transactionHash, amount: decoded.amountReceivedLD, block: hit.blockNumber};
+      return;
+    }
+    c.bscFrom = to + 1n;
+  }
+}
+
+/** Binary search for the last BNB Chain block at or before `timestamp`; bounded to 40 reads. */
+export async function bscBlockAtOrBefore(bsc: BridgeReader, timestamp: bigint): Promise<bigint> {
+  const head = await bsc.block();
+  if (head.timestamp <= timestamp) return head.number;
+  let low = 1n, high = head.number;
+  for (let i = 0; i < 40 && low < high; i++) {
+    const middle = (low + high + 1n) / 2n;
+    if ((await bsc.block(middle)).timestamp <= timestamp) low = middle; else high = middle - 1n;
+  }
+  return low;
+}
+
+export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "ethereumRpc" | "bscRpc">): RedeemStatusReader {
+  const clients = bridgeClients(config as BscRedeemConfig, AbortSignal.timeout(25_000));
+  const pick = (chain: "ethereum" | "bsc") => chain === "ethereum" ? clients.ethereum : clients.bsc;
+  return {
+    eth: bridgeReader(clients.ethereum), bsc: bridgeReader(clients.bsc),
+    async bscReceipt(tx) {
+      try {
+        if (await clients.bsc.getChainId() !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
+        const receipt = await clients.bsc.getTransactionReceipt({hash: tx});
+        if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("Inconsistent receipt.");
+        return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
+          logs: receipt.logs.map(l => ({address: getAddress(l.address), data: l.data, topics: l.topics as Hex[], transactionHash: l.transactionHash, blockNumber: l.blockNumber}))};
+      } catch (error) {if (error instanceof TransactionReceiptNotFoundError) return null; throw error;}
+    },
+    async logs(chain, at, topics, from, to) {
+      if (to < from) throw new Error("Invalid log range.");
+      const client = pick(chain);
+      if (await client.getChainId() !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
+      const rows = await client.request({method: "eth_getLogs", params: [{address: at, fromBlock: toHex(from), toBlock: toHex(to), topics: topics as Hex[]}]});
+      return rows.map(l => {
+        if (!l.blockNumber || !l.transactionHash || l.address.toLowerCase() !== at.toLowerCase()) throw new Error("Malformed log.");
+        const n = BigInt(l.blockNumber);
+        if (n < from || n > to) throw new Error("Log outside the requested range.");
+        return {address: getAddress(l.address), data: l.data, topics: l.topics.map(t => hash(t)), transactionHash: hash(l.transactionHash), blockNumber: n};
+      });
+    },
+  };
+}
+export {uint};
+export type {BridgeBindings, SettlementState};

@@ -11,7 +11,7 @@
  * Below the form: this wallet's queue positions with live fill/claim state.
  */
 
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import {parseUnits, zeroAddress, type Address} from "viem";
 import {useAccount, usePublicClient, useReadContract, useReadContracts} from "wagmi";
 import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
@@ -26,6 +26,11 @@ import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/
 import {RedeemRouteVisual} from "@/components/app/ActionRouteVisuals";
 import {RestartingEventWatcher} from "@/components/app/RestartingEventWatcher";
 import {ACCOUNT_POLL, EVENT_WATCH_POLL_MS, QUEUE_POLL} from "@/lib/polling";
+import {bscRedeemBuildEnabled} from "@/lib/bscBridge";
+import {BscRedeemPanel} from "@/components/app/BscRedeemPanel";
+import {baseRedeemBuildEnabled} from "@/lib/baseBridge";
+import {BaseRedeemPanel} from "@/components/app/BaseRedeemPanel";
+import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
 
 /** How many trailing queue requests to scan for this wallet's positions. One
  *  multicall regardless of size; on this testnet totalRequests stays far below
@@ -48,18 +53,107 @@ type QueuePosition = {
   requestedAt: bigint;
 };
 
-export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk: boolean}) {
+/** Ethereum redemption always; BNB Chain and Base redemption only when their respective default-OFF build switches are true. */
+export function RedeemCard({
+  writesEnabled,
+  chainOk,
+  chainBlockReason,
+  onRecheckRpc,
+}: {
+  writesEnabled: boolean;
+  chainOk: boolean;
+  chainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+}) {
+  const [network, setNetwork] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const [ethBusy, setEthBusy] = useState(false);
+  const [bscBusy, setBscBusy] = useState(false);
+  const [baseBusy, setBaseBusy] = useState(false);
+  const busy = ethBusy || bscBusy || baseBusy;
+  const showBsc = bscRedeemBuildEnabled();
+  const showBase = baseRedeemBuildEnabled();
+  if (!showBsc && !showBase) {
+    return (
+      <EthereumRedeemCard
+        writesEnabled={writesEnabled}
+        chainOk={chainOk}
+        chainBlockReason={chainBlockReason}
+        onRecheckRpc={onRecheckRpc}
+      />
+    );
+  }
+  const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : [])]) as readonly ("ethereum" | "bsc" | "base")[];
+  // Corrovera BP-W3-02: the tabs are disabled while any card under them has a transaction in flight.
+  const toggle = (
+    <>
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Redemption network">
+        {networks.map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={network === n} disabled={busy} onClick={() => setNetwork(n)}
+            className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-50 ${
+              network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
+            }`}
+          >
+            {n === "ethereum" ? "Ethereum" : n === "bsc" ? "BNB Chain" : "Base"}
+          </button>
+        ))}
+      </div>
+      {busy ? <p role="status" className="mt-2 text-[12px] text-ink-muted">{NETWORK_TABS_BUSY_HINT}</p> : null}
+    </>
+  );
+  return (
+    <>
+      <div hidden={network !== "ethereum"}>
+        <EthereumRedeemCard
+          writesEnabled={writesEnabled}
+          chainOk={chainOk}
+          chainBlockReason={chainBlockReason}
+          onRecheckRpc={onRecheckRpc}
+          networkSwitch={network === "ethereum" ? toggle : null}
+          onBusyChange={setEthBusy}
+        />
+      </div>
+      <div hidden={network === "ethereum"} className="panel app-action-card app-action-card--redeem flex flex-col p-6" data-viewport-replay="">
+        <h3 className="font-display text-[16px] font-semibold tracking-tight">Redeem</h3>
+        {network !== "ethereum" ? toggle : null}
+        {showBsc && (network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></div> : null}
+        {showBase && (network === "base" || baseBusy) ? <div hidden={network !== "base"}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></div> : null}
+      </div>
+    </>
+  );
+}
+
+function EthereumRedeemCard({
+  writesEnabled,
+  chainOk,
+  chainBlockReason,
+  onRecheckRpc,
+  networkSwitch,
+  onBusyChange,
+}: {
+  writesEnabled: boolean;
+  chainOk: boolean;
+  chainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+  networkSwitch?: ReactNode;
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const {address} = useAccount();
+  const chainBlockId = useId();
   const publicClient = usePublicClient();
   const [mode, setMode] = useState<Mode>("instant");
   const [amount, setAmount] = useState("");
   const [lookupIdText, setLookupIdText] = useState("");
   const [acknowledgedCooldown, setAcknowledgedCooldown] = useState<bigint | null>(null);
   const [acknowledgedSubParQuote, setAcknowledgedSubParQuote] = useState<string | null>(null);
+  const [queueApprovalConfirmed, setQueueApprovalConfirmed] = useState(false);
   const [preparingInstant, setPreparingInstant] = useState(false);
   const [prepOwner, setPrepOwner] = useState(address);
   if (prepOwner !== address) {
     setPrepOwner(address);
+    setQueueApprovalConfirmed(false);
     if (preparingInstant) setPreparingInstant(false);
   }
   const preparingInstantRef = useRef(false);
@@ -85,8 +179,6 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
   const vault = CONTRACTS.sUSDfr!;
   const controller = CONTRACTS.MintRedeemController!;
   const queue = CONTRACTS.RedemptionQueue!;
-  // JO-04: zero on the reviewed pre-freeze vault implementation, undefined while unknown.
-  const unresolvedPastDueExposure = exitFreezeExposure(useVaultExitFreeze(vault, QUEUE_POLL));
   // ── Reads ────────────────────────────────────────────────────────────
   const {data: usdfrBalance, isLoading: usdfrBalanceLoading} = useReadContract({
     address: usdfr, abi: ERC20_ABI, functionName: "balanceOf",
@@ -125,12 +217,20 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
     functionName: "pendingSeniorImpairment",
     query: {enabled: hasImpairmentSource, ...QUEUE_POLL},
   });
-  const {data: reserveLossExitsLocked} = useReadContract({
+  // JO-04 + WEB-D02: fail-closed settlement freeze reads. `useVaultExitFreeze` returns 0n only
+  // on a confirmed zero exposure or the reviewed pre-freeze implementation (never on a failed RPC),
+  // and `reserveLossExitsLocked` clears cached data on any refetch failure.
+  const unresolvedPastDueExposure = exitFreezeExposure(useVaultExitFreeze(vault, QUEUE_POLL));
+  const reserveLossRead = useReadContract({
     address: CONTRACTS.ReserveManager!,
     abi: RESERVES_ABI,
     functionName: "reserveLossExitsLocked",
     query: QUEUE_POLL,
   });
+  const reserveLossExitsLocked =
+    (reserveLossRead.failureReason ?? reserveLossRead.error)
+      ? undefined
+      : (reserveLossRead.data as boolean | undefined);
   const queueSettlementFrozen =
     (unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n) ||
     reserveLossExitsLocked === true;
@@ -321,6 +421,7 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
   // Instant mode fails closed until previewRedeem returns a positive quote (never submitting
   // minUsdcOut = 0 or slipping back to 1-arg redeem), and requires explicit acknowledgement when sub-par.
   const writeBusy = flow.busy || preparingInstant;
+  useReportBusy(flow.busy || claimFlow.busy || preparingInstant, onBusyChange);
   const canSubmit =
     actionAllowed && parsed !== null && parsed > 0n && !writeBusy &&
     (mode === "instant"
@@ -366,8 +467,16 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
           }
         });
     } else if (needsApproval) {
-      flow.run({address: vault, abi: ERC20_ABI, functionName: "approve", args: [queue, parsed]});
+      setQueueApprovalConfirmed(false);
+      flow.run({
+        address: vault,
+        abi: ERC20_ABI,
+        functionName: "approve",
+        args: [queue, parsed],
+        onSuccess: () => setQueueApprovalConfirmed(true),
+      });
     } else if (queueAcknowledged) {
+      setQueueApprovalConfirmed(false);
       flow.run({
         address: queue, abi: QUEUE_ABI, functionName: "requestRedeem",
         args: [parsed],
@@ -378,6 +487,8 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
       });
     }
   };
+  const showQueueApprovalConfirmed =
+    mode === "queue" && queueApprovalConfirmed && flow.status.phase === "success" && chainOk && parsed !== null && parsed > 0n;
 
   const now = useNowSeconds();
   // A lapsed heartbeat is left in the past on purpose: when nothing is eligible the keeper's
@@ -399,7 +510,7 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
     <div id="redeem-card" className="panel app-action-card app-action-card--redeem flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
       <RestartingEventWatcher
         label="redeem.queue_watcher"
-        address={queue}
+        address={mode === "queue" || activeRequests.length > 0 ? queue : undefined}
         abi={QUEUE_ABI}
         pollingInterval={EVENT_WATCH_POLL_MS}
         onLogs={onQueueLogs}
@@ -428,6 +539,7 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
                 setAmount("");
                 setAcknowledgedCooldown(null);
                 setAcknowledgedSubParQuote(null);
+                setQueueApprovalConfirmed(false);
                 flow.reset();
                 claimFlow.reset();
               }}
@@ -439,6 +551,8 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
           ))}
         </div>
       </div>
+
+      {networkSwitch}
 
       <p className="mt-2 text-[13px] leading-relaxed text-ink-muted">
         {mode === "instant"
@@ -472,7 +586,7 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
                 <span className="text-ink-muted">{epochCountdown ?? "–"}</span>
               </>
             )}
-            {isSettling && unresolvedPastDueExposure === 0n && !reserveLossExitsLocked ? <span className="ml-2 text-warn">settling now</span> : null}
+            {isSettling && unresolvedPastDueExposure === 0n && reserveLossExitsLocked !== true ? <span className="ml-2 text-warn">settling now</span> : null}
           </p>
           <p>
             The heartbeat is not your exit date. FIFO order and available liquidity may extend
@@ -503,20 +617,34 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
           instantPrepGenRef.current += 1;
           setAmount(value);
           setAcknowledgedSubParQuote(null);
+          setQueueApprovalConfirmed(false);
         }}
         symbol={symbol}
         maxDecimals={decimals}
         disabled={!actionAllowed || writeBusy}
+        ariaDescribedBy={!chainOk && chainBlockReason ? chainBlockId : undefined}
         onMax={
           balanceShown !== undefined && balanceShown > 0n
             ? () => {
                 instantPrepGenRef.current += 1;
                 setAmount(fmtAmount(balanceShown, decimals, decimals).replace(/,/g, ""));
                 setAcknowledgedSubParQuote(null);
+                setQueueApprovalConfirmed(false);
               }
             : undefined
         }
       />
+
+      {!chainOk && chainBlockReason ? (
+        <p id={chainBlockId} role={onRecheckRpc ? "status" : undefined} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-snug text-ink-muted">
+          <span>{chainBlockReason}</span>
+          {onRecheckRpc ? (
+            <button type="button" onClick={onRecheckRpc} className="u-link text-accent">
+              Check again
+            </button>
+          ) : null}
+        </p>
+      ) : null}
 
       {mode === "instant" && reserveLossExitsLocked ? (
         <div role="alert" className="mt-3 rounded-card border border-warn/50 bg-warn/10 p-3 text-[11.5px] leading-relaxed text-ink">
@@ -626,6 +754,14 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
         </label>
       ) : null}
 
+      {mode === "queue" && needsApproval && !showQueueApprovalConfirmed ? (
+        <p className="mt-3 text-[12px] leading-snug text-ink-muted">
+          Two-step action: <span className="font-medium text-ink">Step 1 of 2</span> approves sUSDfr;
+          then click <span className="font-medium text-ink">Request redemption</span> to enter the
+          queue.
+        </p>
+      ) : null}
+
       <ActionButton
         label={
           mode === "instant"
@@ -640,6 +776,34 @@ export function RedeemCard({writesEnabled, chainOk}: {writesEnabled: boolean; ch
         onClick={act}
       />
       <StatusLine status={flow.status} />
+      {showQueueApprovalConfirmed ? (
+        needsApproval ? (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-[12.5px] leading-snug text-ink-muted"
+          >
+            Step 1 of 2 confirmed — refreshing your updated sUSDfr allowance…
+          </p>
+        ) : !queueAcknowledged ? (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink"
+          >
+            <span className="font-semibold">Step 1 of 2 complete (approval confirmed).</span> Your
+            redemption is not queued yet — check the acknowledgement box above, then click{" "}
+            <span className="font-semibold">Request redemption</span> to submit.
+          </p>
+        ) : (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink"
+          >
+            <span className="font-semibold">Step 1 of 2 complete (approval confirmed).</span> Your
+            redemption is not queued yet — click{" "}
+            <span className="font-semibold">Request redemption</span> above to submit.
+          </p>
+        )
+      ) : null}
 
       <div className="mt-auto border-t border-line pt-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">

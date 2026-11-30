@@ -1,4 +1,4 @@
-import {render, screen} from "@testing-library/react";
+import {act, cleanup, fireEvent, render, screen} from "@testing-library/react";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {StakeCard} from "@/components/app/StakeCard";
 
@@ -40,12 +40,20 @@ vi.mock("wagmi", () => ({
   }),
 }));
 
+const flowHarness = vi.hoisted(() => ({
+  status: {phase: "idle"} as Record<string, unknown>,
+  run: vi.fn(),
+  busy: false,
+}));
+
 vi.mock("@/components/app/useWriteFlow", () => ({
   useWriteFlow: () => ({
-    status: {phase: "idle"},
-    run: vi.fn(),
+    status: flowHarness.status,
+    run: flowHarness.run,
     reset: vi.fn(),
-    busy: false,
+    stopWaiting: vi.fn(),
+    unlockStopped: vi.fn(),
+    busy: flowHarness.busy,
   }),
 }));
 
@@ -78,7 +86,11 @@ function baseReads(overrides: Record<string, unknown> = {}) {
 }
 
 afterEach(() => {
+  cleanup();
   reads = {};
+  flowHarness.status = {phase: "idle"};
+  flowHarness.busy = false;
+  flowHarness.run.mockReset();
 });
 
 describe("StakeCard, deferred global performance fee", () => {
@@ -171,5 +183,54 @@ describe("StakeCard, deferred global performance fee", () => {
     expect(
       screen.getByText(/Global performance-fee exposure is deferred/i),
     ).toBeInTheDocument();
+  });
+
+  it("explains inline why the Stake amount field is disabled and lets the user recheck RPC", () => {
+    reads = baseReads();
+    const onRecheckRpc = vi.fn();
+    render(
+      <StakeCard
+        writesEnabled={false}
+        chainBlockReason="Wallet RPC check failed — writes are temporarily disabled."
+        onRecheckRpc={onRecheckRpc}
+      />,
+    );
+    expect(screen.getByRole("textbox", {name: "Amount in USDfr"})).toBeDisabled();
+    expect(screen.getByText(/Wallet RPC check failed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "Check again"}));
+    expect(onRecheckRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("guides the user through Step 1 of 2 approval, handles allowance refresh lag, and clears on amount edit", () => {
+    reads = baseReads({allowance: 0n});
+    flowHarness.status = {phase: "idle"};
+    const view = render(<StakeCard writesEnabled />);
+    const input = screen.getByRole("textbox", {name: "Amount in USDfr"});
+    fireEvent.change(input, {target: {value: "10"}});
+    expect(screen.getByText(/Two-step action:/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+
+    // Submit Step 1 (approve) and trigger onSuccess while allowance has not refreshed yet (RPC lag).
+    fireEvent.click(screen.getByRole("button", {name: "Approve USDfr"}));
+    expect(flowHarness.run).toHaveBeenCalledTimes(1);
+    flowHarness.status = {phase: "success", hash: `0x${"ab".repeat(32)}`};
+    act(() => flowHarness.run.mock.calls[0][0].onSuccess());
+    view.rerender(<StakeCard writesEnabled />);
+    expect(screen.getByText(/refreshing your updated USDfr allowance/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Two-step action:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/click Stake above/i)).not.toBeInTheDocument();
+
+    // Once allowance refreshes to cover 10 USDfr, the button switches to Stake and the Step 1 banner guides Step 2.
+    reads = baseReads({allowance: 10n * 10n ** 18n});
+    view.rerender(<StakeCard writesEnabled />);
+    expect(screen.getByRole("button", {name: "Stake"})).toBeEnabled();
+    const stepNotice = screen.getByText(/Step 1 of 2 complete \(approval confirmed\)\./i);
+    expect(stepNotice.closest("p")).toHaveTextContent(/Your USDfr is not staked yet/i);
+
+    // Raising the amount above approved allowance clears the Step 1 banner and reverts cleanly to Step 1 guidance.
+    fireEvent.change(input, {target: {value: "50"}});
+    expect(screen.queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Two-step action:/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Approve USDfr"})).toBeEnabled();
   });
 });

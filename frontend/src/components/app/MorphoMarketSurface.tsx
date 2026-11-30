@@ -11,8 +11,10 @@ import {fmtAmount, shortAddress} from "@/lib/format";
 import {assertTreasurySupplyCalls, CLOSED_MARKET_LAUNCH, MARKET_SAFE_ABI, MARKET_TOKEN_ABI, MORPHO_MARKET,
   isTreasury, marketAction, parseMarketAmount, treasurySupplyCalls, treasurySupplyDigest,
   type MarketAction, type MarketCall, type MarketLaunch} from "@/lib/morphoMarket";
-import {postActionValues, repaymentQuote, safeBorrowMaximum, safeCollateralMaximum, withinMarketBuffer} from "@/lib/morphoMarketActions";
-import {readMorphoMarket, type MorphoMarketSnapshot} from "@/lib/morphoMarketReader";
+import {postActionValues, repaymentQuote, safeBorrowMaximum, safeCollateralMaximum} from "@/lib/morphoMarketActions";
+import {validateAmount} from "@/lib/morphoMarketValidation";
+export {validateAmount};
+import {readMorphoMarket} from "@/lib/morphoMarketReader";
 import {assertMarketQuoteCurrent, isMarketQuoteCurrent, type MarketQuoteTiming} from "@/lib/morphoMarketProjection";
 import {simulateSafeMarketCalls} from "@/lib/morphoSafe";
 import {assertNoTreasurySupply, clearResolvedTreasuryProposal, readTreasuryProposal, reserveTreasuryProposal,
@@ -20,6 +22,7 @@ import {assertNoTreasurySupply, clearResolvedTreasuryProposal, readTreasuryPropo
 import {ConnectControl} from "./ConnectControl";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "./WriteBits";
 import {useWriteFlow} from "./useWriteFlow";
+import {useReportBusy} from "./useReportBusy";
 import {useMorphoSafe} from "./useMorphoSafe";
 import {useNowSeconds} from "./useNowSeconds";
 
@@ -41,7 +44,8 @@ async function loadLaunch(): Promise<MarketLaunch> {
   return value as MarketLaunch;
 }
 
-export function MorphoMarketSurface() {
+/** `onBusyChange` (Corrovera BP-W3-02): only the network-tabs wrapper passes it; the default build passes none. */
+export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boolean) => void} = {}) {
   const {address: browserAddress, chainId} = useAccount();
   const client = usePublicClient();
   const {switchChain, error: switchChainError} = useSwitchChain();
@@ -72,6 +76,7 @@ export function MorphoMarketSurface() {
   );
   const [preparing, setPreparing] = useState(false);
   const [preparedQuote, setPreparedQuote] = useState<MarketQuoteTiming | null>(null);
+  const [approvalConfirmed, setApprovalConfirmed] = useState(false);
   const [formOwner, setFormOwner] = useState(wallet);
   if (formOwner !== wallet) {
     setFormOwner(wallet);
@@ -80,6 +85,7 @@ export function MorphoMarketSurface() {
     setRiskAccepted(false);
     setSafeStatus({phase: "idle"});
     setPreparedQuote(null);
+    setApprovalConfirmed(false);
     setPreparing(false);
   }
   const flow = useWriteFlow();
@@ -87,7 +93,7 @@ export function MorphoMarketSurface() {
   const launch = !launchQuery.isError ? launchQuery.data ?? CLOSED_MARKET_LAUNCH : CLOSED_MARKET_LAUNCH;
   const marketQuery = useQuery({queryKey: ["morpho-market", wallet ?? null],
     queryFn: () => readMorphoMarket(client!, wallet), enabled: IS_MAINNET && !!client,
-    refetchInterval: 15_000, staleTime: 0, retry: 1});
+    refetchInterval: 15_000, staleTime: 10_000, retry: 1});
   // Use the end of this display second: never extend expiry by rounding down.
   // The actual submission guard below uses the exact millisecond clock.
   const displayNow = now === null ? null : now * 1_000 + 999;
@@ -125,11 +131,12 @@ export function MorphoMarketSurface() {
   const safeBusy = safeStatus.phase === "simulating" || safeStatus.phase === "review";
   const safeProposed = safeStatus.phase === "proposed";
   const busy = preparing || flow.busy || safeBusy;
+  useReportBusy(busy, onBusyChange);
   // A background refresh must not give a pending wallet request/proposal a new expiry.
   const displayedQuote = (busy || safeProposed) && preparedQuote ? preparedQuote : marketQuery.data;
   const quoteExpired = !!displayedQuote && displayNow !== null && displayNow >= displayedQuote.expiresAt;
   const resetSafeProposal = () => {setSafeStatus({phase: "idle"}); setPreparedQuote(null);};
-  const switchAction = (next: MarketAction) => {if (busy) return; setAction(next); setAmount(""); setAll(false); setRiskAccepted(false); resetSafeProposal(); flow.reset();};
+  const switchAction = (next: MarketAction) => {if (busy) return; setAction(next); setAmount(""); setAll(false); setRiskAccepted(false); setApprovalConfirmed(false); resetSafeProposal(); flow.reset();};
   const maximum = account ? action === "supply" ? account.usdc
     : action === "repay" ? min(account.usdc, max(0n, account.values.borrowed - 1n))
     : action === "supplyCollateral" ? account.collateral : action === "withdrawCollateral" ? safeCollateralMaximum(snapshot!)
@@ -142,7 +149,9 @@ export function MorphoMarketSurface() {
     const gen = ++submitGenRef.current;
     locked.current = true;
     setPreparing(true);
+    setApprovalConfirmed(false);
     setSafeStatus({phase: "idle"});
+    if (!safe.context) flow.reset();
     const actionWallet = wallet;
     const isCurrentSubmit = () => submitGenRef.current === gen && walletRef.current === actionWallet;
     try {
@@ -213,9 +222,26 @@ export function MorphoMarketSurface() {
         // Hand off busy tracking to useWriteFlow so a wallet switch immediately unlocks the new wallet.
         locked.current = false;
         setPreparing(false);
-        void flow.run({...(!treasurySeed && approve ? approval : target), keepPendingUntilReceipt: true,
+        const sendingApprove = !treasurySeed && approve;
+        // Only Morpho `borrow` and `withdrawCollateral` call SUSDfrExitValueOracle.price() ->
+        // vault.previewRedeem() (HV-09 cold relief rebuild). `supply`, `withdraw`, `repay`, and
+        // `supplyCollateral` never touch vault relief pricing and keep the standard +300k margin.
+        const skipReliefGasHeadroom =
+          !sendingApprove &&
+          (action === "supply" || action === "withdraw" || action === "repay" || action === "supplyCollateral");
+        void flow.run({...(sendingApprove ? approval : target), keepPendingUntilReceipt: true,
+          skipReliefGasHeadroom,
           assertBeforeWallet: () => assertMarketQuoteCurrent(current),
-          onSuccess: () => {void cache.invalidateQueries({queryKey: ["morpho-market"]}); if (!approve) {setAmount(""); setAll(false);}}});
+          onSuccess: () => {
+            void cache.invalidateQueries({queryKey: ["morpho-market"]});
+            if (sendingApprove) {
+              setApprovalConfirmed(true);
+            } else {
+              setApprovalConfirmed(false);
+              setAmount("");
+              setAll(false);
+            }
+          }});
       }
     } catch (error) {
       const decoded = decodeWriteError(error);
@@ -269,19 +295,22 @@ export function MorphoMarketSurface() {
         {treasurySeed ? <div className="mt-5 border-l-2 border-accent pl-4 text-sm leading-relaxed">
           <p>Approve exactly 50,000 USDC, then supply 50,000 USDC in one Safe transaction.</p>
           <p className="mt-2 text-ink-muted">The Treasury owns the lending shares. A 100,000-USDC starting balance leaves 50,000 USDC reserved for PT.</p>
-        </div> : <AmountInput value={amount} onChange={v => {setAmount(v); setAll(false);}} symbol={symbol} maxDecimals={decimals}
+        </div> : <AmountInput value={amount} onChange={v => {setAmount(v); setAll(false); setApprovalConfirmed(false);}} symbol={symbol} maxDecimals={decimals}
           invalid={Boolean(limitReason && !all && amount !== "")}
           ariaDescribedBy={limitReason && !all && amount !== "" ? "morpho-disabled-reason" : undefined}
           disabled={busy || repayAll || withdrawAll} onMax={account ? () => {
             const close = action === "repay" ? account.position.borrowShares > 0n && account.usdc >= repayment!.required
               : action === "withdraw" && account.position.supplyShares > 0n && account.values.supplied <= snapshot!.liquidity;
-            setAll(close); setAmount(close ? "" : formatUnits(maximum, decimals));
+            setAll(close); setAmount(close ? "" : formatUnits(maximum, decimals)); setApprovalConfirmed(false);
           } : undefined} />}
         {account ? <p className="mt-3 text-[13px] text-ink-muted">Wallet: {fmtAmount(account.usdc, 6, 6)} USDC · {fmtAmount(account.collateral, MORPHO_MARKET.collateralDecimals, 6)} sUSDfr</p> : null}
         {action === "borrow" || action === "withdrawCollateral" ? <p className="mt-2 text-[13px] text-ink-muted">Typed amounts and Max retain an 80% LTV buffer. Max also leaves interest headroom until quote expiry, covering head age and read latency without assuming a collateral price increase. This is a page-level limit, not protection from liquidation. The on-chain threshold is 86%; collateral value and interest can change.</p> : null}
-        {(action === "repay" || action === "withdraw") && !treasurySeed ? <label className="mt-4 flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={all} disabled={busy} onChange={e => setAll(e.target.checked)} className="h-4 w-4 shrink-0" />
-          {action === "repay" ? "Repay all debt, including accrued interest" : "Withdraw all lending shares"}</label> : null}
+        {(action === "repay" || action === "withdraw") && !treasurySeed ? (
+          <label className={`mt-4 flex items-center gap-2.5 rounded-card border border-line-strong bg-surface px-3.5 py-2.5 text-sm font-medium text-ink ${busy ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={all} disabled={busy} onChange={e => {setAll(e.target.checked); setApprovalConfirmed(false);}} className="h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+            <span>{action === "repay" ? "Repay all debt, including accrued interest" : "Withdraw all lending shares"}</span>
+          </label>
+        ) : null}
         {repayAll ? <p className="mt-2 text-[13px] leading-relaxed text-ink-muted">The balance and allowance checks cover five minutes from quote issuance, including head age, read latency, rising rates and a small rounding margin. A new approval adds 0.1% to that estimate. Only the actual debt is repaid; unused allowance may remain. Other market transactions can require a fresh quote.</p> : null}
         {displayedQuote ? <div className="mt-3 space-y-1 text-xs leading-relaxed text-ink-muted">
           {quoteExpired ? (
@@ -299,14 +328,44 @@ export function MorphoMarketSurface() {
         {requiresRisk ? <label className="mt-5 flex items-start gap-3 text-sm leading-relaxed text-ink-muted">
           <input type="checkbox" checked={riskAccepted} disabled={busy} onChange={e => setRiskAccepted(e.target.checked)} className="mt-1 h-4 w-4 shrink-0" />
           <span>I understand the <Link href="/risk" className="u-link text-accent">market risks</Link>, including credit losses, liquidation and limited withdrawal liquidity.</span></label> : null}
+        {!treasurySeed && !safe.context && needsApproval && !(approvalConfirmed && flow.status.phase === "success") ? (
+          <p className="mt-3 text-[12px] leading-snug text-ink-muted">
+            Two-step action: <span className="font-medium text-ink">Step 1 of 2</span> approves {symbol};
+            then click <span className="font-medium text-ink">{titles[action]}</span> to complete.
+          </p>
+        ) : null}
         <ActionButton label={treasurySeed ? "Review 50,000-USDC supply in Safe" : safe.context ? `Review ${titles[action].toLowerCase()} in Safe` : needsApproval ? `Approve ${symbol}` : titles[action]}
           busyLabel={safeProposed ? "Awaiting Safe execution…" : safeStatus.phase === "review" ? "Review in Safe…" : safeStatus.phase === "simulating" ? "Simulating Safe batch…" : busyLabelFor(flow.status)}
           busy={busy || safeProposed} disabled={!!disabledReason} onClick={() => void submit()} />
         {disabledReason ? <p id="morpho-disabled-reason" role="status" className="mt-3 text-[13px] leading-relaxed text-ink-muted">{disabledReason}</p> : null}
-        <StatusLine status={flow.status} />
+        <StatusLine status={flow.status} canUnlockStopped />
+        {!safe.context && !treasurySeed && safeStatus.phase === "idle" && approvalConfirmed && flow.status.phase === "success" && (repayAll || (parsed !== null && parsed > 0n)) && !disabledReason ? (
+          needsApproval ? (
+            <p role="status" className="mt-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-[12.5px] leading-snug text-ink-muted">
+              Step 1 of 2 confirmed — refreshing your updated {symbol} allowance…
+            </p>
+          ) : (
+            <p role="status" className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink">
+              <span className="font-semibold">Step 1 of 2 complete (approval confirmed).</span> No funds
+              have moved yet — click <span className="font-semibold">{titles[action]}</span> above to finish.
+            </p>
+          )
+        ) : null}
         {flow.status.phase === "pending" && flow.status.delayed && !flow.status.stopped ? (
           <button type="button" className="u-link mt-2 inline-flex min-h-[24px] items-center text-xs text-ink-muted" onClick={flow.stopWaiting}>
             Stop checking this transaction
+          </button>
+        ) : null}
+        {flow.status.phase === "pending" && flow.status.stopped ? (
+          <button
+            type="button"
+            className="u-link mt-2 inline-flex min-h-[24px] items-center text-xs font-medium text-accent"
+            onClick={() => {
+              flow.unlockStopped();
+              setPreparedQuote(null);
+            }}
+          >
+            I checked my wallet / Etherscan — unlock form
           </button>
         ) : null}
         {safeStatus.phase === "error" ? <p role="alert" className="mt-4 text-sm text-danger">{safeStatus.message}</p> : null}
@@ -342,7 +401,7 @@ export function MorphoMarketSurface() {
         <section className="border-t border-line pt-6"><h3 className="font-display text-lg font-semibold">How this market works</h3>
           <p className="mt-3 text-sm leading-relaxed text-ink-muted">Lenders earn variable interest from USDC borrowers. Withdrawals depend on available liquidity. Borrowers deposit sUSDfr before borrowing and must maintain collateral above the liquidation threshold.</p>
           <p className="mt-3 text-sm leading-relaxed text-ink-muted">sUSDfr carries the underlying credit book&apos;s gains and losses. Its redemption queue and the market&apos;s liquidation process can limit exits. USDC lending here is a separate position from staking USDfr.</p>
-          <p className="mt-3 text-sm leading-relaxed text-ink-muted">The PT market is not open on this page.</p>
+          <p className="mt-3 text-sm leading-relaxed text-ink-muted">The PT market is not open on this page. Wallet gas limits for oracle-checked borrows and collateral withdrawals include protocol safety headroom; unused gas is refunded automatically.</p>
           <Link href="/app" className="u-link mt-4 inline-flex min-h-[24px] items-center text-sm text-accent">Buy USDfr or stake into sUSDfr →</Link>
         </section>
         <details className="border-t border-line pt-5"><summary className="min-h-[24px] cursor-pointer py-1 text-sm font-medium">Verify the market</summary>
@@ -372,26 +431,6 @@ function actionDescription(action: MarketAction) {
     borrow: "Receive USDC into your connected wallet against the sUSDfr already posted as collateral. Interest accrues until repayment.",
     repay: "Reduce your debt with USDC from the connected wallet. Repay all uses your debt shares to avoid leaving interest dust.",
     withdrawCollateral: "Return sUSDfr collateral to your connected wallet. Morpho refuses any withdrawal that would make your debt unhealthy."}[action];
-}
-export function validateAmount(action: MarketAction, amount: bigint | null, all: boolean, s: MorphoMarketSnapshot): string | null {
-  const a = s.account;
-  if (!a) return "Connect your wallet and refresh its balances.";
-  if (all && action === "repay") return a.position.borrowShares === 0n ? "There is no debt to repay." : a.usdc < repaymentQuote(s).required ? "Your USDC balance cannot cover the full debt and five-minute interest estimate." : null;
-  if (all && action === "withdraw") return a.position.supplyShares === 0n ? "There are no lending shares to withdraw." : a.values.supplied > s.liquidity ? "The market does not have enough liquidity to withdraw all shares." : null;
-  if (amount === null || amount <= 0n) return "Enter a positive amount with the token’s exact decimal precision.";
-  if ((action === "supply" || action === "repay") && amount > a.usdc) return "Insufficient USDC in this wallet.";
-  if (action === "supplyCollateral" && amount > a.collateral) return "Insufficient sUSDfr in this wallet.";
-  if (action === "withdraw" && (amount > a.values.supplied || amount > s.liquidity)) return "The amount exceeds your lending balance or the market’s available liquidity.";
-  if (action === "repay" && amount >= a.values.borrowed) return "Choose Repay all to close the debt by shares without leaving interest dust.";
-  if (action === "borrow" && amount > a.values.borrowAvailable) return "The amount exceeds your collateral capacity or the market’s available liquidity.";
-  if (action === "borrow" && !withinMarketBuffer(postActionValues(action, amount, false, s)!)) return "This borrow would exceed the page’s 80% LTV safety buffer. Reduce the amount.";
-  if (action === "withdrawCollateral") {
-    if (amount > a.position.collateral) return "The amount exceeds your posted collateral.";
-    const after = postActionValues(action, amount, false, s)!;
-    if (a.values.borrowed > after.liquidationDebt) return "This withdrawal would leave insufficient collateral for your debt.";
-    if (!withinMarketBuffer(after)) return "This withdrawal would exceed the page’s 80% LTV safety buffer. Reduce the amount or repay debt first.";
-  }
-  return null;
 }
 const subscribeOrigin = () => () => {};
 const browserOrigin = () => window.location.origin;
