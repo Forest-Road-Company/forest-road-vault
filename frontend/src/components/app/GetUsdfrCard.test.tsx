@@ -56,6 +56,7 @@ const harness = vi.hoisted(() => ({
   run: vi.fn(),
   reset: vi.fn(),
   stopWaiting: vi.fn(),
+  unlockStopped: vi.fn(),
   sign: vi.fn(),
   calls: [] as Hex[],
 }));
@@ -124,6 +125,7 @@ vi.mock("@/components/app/useWriteFlow", () => ({
     run: harness.run,
     reset: harness.reset,
     stopWaiting: harness.stopWaiting,
+    unlockStopped: harness.unlockStopped,
     busy: ["simulating", "signing", "pending"].includes(harness.status.phase),
   }),
 }));
@@ -635,8 +637,84 @@ describe("Buy tab", () => {
     </QueryClientProvider>);
     expect(within(buyPanel()).getByRole("button", {name: "Buy locked—outcome unknown"})).toBeDisabled();
     expect(within(buyPanel()).getByRole("status")).toHaveTextContent(
-      "Check its hash in your wallet or an explorer; reload only after its outcome is clear.",
+      "Check its hash in your wallet or an explorer before unlocking below or reloading.",
     );
+    const unlock = within(buyPanel()).getByRole("button", {name: /unlock form/i});
+    await userEvent.setup().click(unlock);
+    expect(harness.unlockStopped).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits HV-09 cold relief headroom on Uniswap v4 Buy, explains inline when !chainOk, and guides Step 1 of 2 Permit2 approval", async () => {
+    // 1. Inline block reason + Check again when !chainOk on Buy tab.
+    const onRecheckRpc = vi.fn();
+    const blocked = render(
+      <QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
+        <GetUsdfrCard
+          writesEnabled={false}
+          chainOk={false}
+          buyChainBlockReason="Wallet RPC check failed — writes are temporarily disabled."
+          onRecheckRpc={onRecheckRpc}
+        />
+      </QueryClientProvider>,
+    );
+    expect(within(buyPanel()).getByText(/Wallet RPC check failed/)).toBeInTheDocument();
+    await userEvent.setup().click(within(buyPanel()).getByRole("button", {name: "Check again"}));
+    expect(onRecheckRpc).toHaveBeenCalledTimes(1);
+    blocked.unmount();
+
+    // 2. Step 1 of 2 Permit2 approval banner appears after approval confirms and clears on amount edit.
+    harness.permit2Allowance = 0n;
+    const view = renderCard();
+    const user = await typeAmount("1000");
+    await within(buyPanel()).findByText("999 USDfr");
+    await user.click(within(buyPanel()).getByRole("button", {name: "Approve USDC for Uniswap (once)"}));
+    await waitFor(() => expect(harness.run).toHaveBeenCalledTimes(1));
+
+    // Allowance refreshed after approval confirms -> banner guides Step 2 (Buy USDfr).
+    harness.permit2Allowance = AFTER_FIRST_BUY;
+    harness.status = {phase: "success", hash: `0x${"ef".repeat(32)}`};
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <GetUsdfrCard writesEnabled={false} chainOk={true} />
+      </QueryClientProvider>,
+    );
+    expect(await within(buyPanel()).findByText(/Step 1 of 2 complete \(USDC approval confirmed\)\./i)).toBeInTheDocument();
+
+    // If chainOk drops while approval allowance is transiently short, refreshing banner does not render alongside !chainOk.
+    harness.permit2Allowance = 0n;
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <GetUsdfrCard writesEnabled={false} chainOk={false} buyChainBlockReason="Switch your wallet to Ethereum mainnet to buy USDfr." />
+      </QueryClientProvider>,
+    );
+    expect(within(buyPanel()).queryByText(/refreshing your updated USDC allowance/i)).not.toBeInTheDocument();
+    harness.permit2Allowance = AFTER_FIRST_BUY;
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <GetUsdfrCard writesEnabled={false} chainOk={true} />
+      </QueryClientProvider>,
+    );
+
+    // Editing amount clears the stale Step 1 banner.
+    const input = within(buyPanel()).getByRole("textbox", {name: "Amount in USDC"});
+    await user.clear(input);
+    await user.type(input, "500");
+    expect(within(buyPanel()).queryByText(/Step 1 of 2 complete/i)).not.toBeInTheDocument();
+
+    // 3. Buy passes skipReliefGasHeadroom: true to useWriteFlow.
+    harness.run.mockClear();
+    harness.status = {phase: "idle"};
+    harness.sign.mockResolvedValue(`0x${"cd".repeat(65)}`);
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <GetUsdfrCard writesEnabled={false} chainOk={true} />
+      </QueryClientProvider>,
+    );
+    const buyBtn = within(buyPanel()).getByRole("button", {name: "Buy USDfr"});
+    await waitFor(() => expect(buyBtn).toBeEnabled());
+    await user.click(buyBtn);
+    await waitFor(() => expect(harness.run).toHaveBeenCalledTimes(1));
+    expect(harness.run.mock.calls[0][0]).toMatchObject({functionName: "execute", skipReliefGasHeadroom: true});
   });
 
   it("points to the Stake card after a successful buy", async () => {

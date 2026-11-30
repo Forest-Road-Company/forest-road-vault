@@ -4,6 +4,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {describe, expect, it} from "vitest";
 import {RPC_PROXY_ALLOWED_METHODS} from "@/lib/rpcProxy.server";
+import {BSC_WALLET_RPC_METHODS} from "@/lib/bscWalletRpc.server";
+import {BASE_WALLET_RPC_METHODS} from "@/lib/baseWalletRpc.server";
 
 /**
  * The static half of the method census (review F8).
@@ -27,9 +29,9 @@ const WALLET = "wallet";
 const WAGMI: Record<string, readonly string[] | typeof WALLET | "none"> = {
   useReadContract: ["eth_call"],
   useReadContracts: ["eth_call"],
+  useStorageAt: ["eth_getStorageAt"],
   useBlockNumber: ["eth_blockNumber"],
   useBlock: ["eth_getBlockByNumber"],
-  useStorageAt: ["eth_getStorageAt"],
   useWatchContractEvent: ["eth_newFilter", "eth_blockNumber", "eth_getLogs"],
   usePublicClient: "none",
   useWalletClient: WALLET,
@@ -49,7 +51,9 @@ const WAGMI: Record<string, readonly string[] | typeof WALLET | "none"> = {
   fallback: "none",
   mainnet: "none",
   sepolia: "none",
+  base: "none",
   Config: "none",
+  CreateConnectorFn: "none", // a type: lib/bscWalletConnector.ts wraps the WalletConnect factory
 };
 
 /** Methods called on a client in browser code, and the JSON-RPC methods each sends. */
@@ -73,11 +77,35 @@ const CLIENT_CALLS: Record<string, readonly string[] | typeof WALLET | "none"> =
   invalidateQueries: "none", // React Query's queryClient, not an RPC client
 };
 
+/**
+ * The BNB Chain flows' raw requests, which never reach this Ethereum RPC proxy: each goes either to the connected
+ * wallet's own EIP-1193 provider on the BNB Chain session (chain id, accounts, chain switch or add, and exactly one
+ * eth_sendTransaction), or through bscReadClient to the server's BNB Chain read route, /api/bsc/buy/read, which has its
+ * own allowlist (eth_getCode). Each file's exact set is listed, so any other raw request in these files, or one of these
+ * in any other file, is counted against the proxy as before.
+ */
+const BSC_OFF_PROXY_RAW: Record<string, readonly string[]> = {
+  // eth_getTransactionCount (Corrovera BP-W2-01): the guarded release reads this wallet's count through /api/bsc/buy/read.
+  [path.join("lib", "bscBuyClient.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_getTransactionCount", "eth_sendTransaction", "wallet_switchEthereumChain"],
+  [path.join("lib", "bscWrite.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_sendTransaction"],
+  [path.join("lib", "bscWalletNetworkSetup.ts")]: ["wallet_addEthereumChain"],
+};
+
+/**
+ * Client calls in BNB Chain files whose client is bscReadClient (the server's BNB Chain read route, which allows
+ * eth_getBalance), not this Ethereum proxy. Listed per file and per call, like the raw requests above.
+ */
+const BSC_OFF_PROXY_CLIENT_CALLS: Record<string, readonly string[]> = {
+  [path.join("lib", "bscMorphoMarketReader.ts")]: ["getBalance"],
+};
+
 type Finding = {file: string; name: string};
 type StaticCensus = {
   unknownWagmi: Finding[];
   unknownClientCalls: Finding[];
   rawMethods: Finding[];
+  offProxyRaw: Finding[];
+  offProxyClientCalls: Finding[];
   methods: Set<string>;
   seenWagmi: Set<string>;
   seenClientCalls: Set<string>;
@@ -92,6 +120,8 @@ function staticCensus(files: {file: string; text: string}[]): StaticCensus {
     unknownWagmi: [],
     unknownClientCalls: [],
     rawMethods: [],
+    offProxyRaw: [],
+    offProxyClientCalls: [],
     methods: new Set(),
     seenWagmi: new Set(),
     seenClientCalls: new Set(),
@@ -111,11 +141,19 @@ function staticCensus(files: {file: string; text: string}[]): StaticCensus {
     for (const match of text.matchAll(/\b([A-Za-z_$][\w$]*)!?\.([A-Za-z_$][\w$]*)\s*\(/g)) {
       const [, receiver, name] = match;
       if (!/[cC]lient$/.test(receiver)) continue;
+      if (BSC_OFF_PROXY_CLIENT_CALLS[file]?.includes(name)) {
+        census.offProxyClientCalls.push({file, name});
+        continue;
+      }
       census.seenClientCalls.add(name);
       if (!(name in CLIENT_CALLS)) census.unknownClientCalls.push({file, name});
       else addMethods(census.methods, CLIENT_CALLS[name]);
     }
     for (const match of text.matchAll(/method:\s*"((?:eth|net|web3|wallet|personal|debug|trace|admin|alchemy|txpool|engine)_\w+)"/g)) {
+      if (BSC_OFF_PROXY_RAW[file]?.includes(match[1])) {
+        census.offProxyRaw.push({file, name: match[1]});
+        continue;
+      }
       census.rawMethods.push({file, name: match[1]});
       census.methods.add(match[1]);
     }
@@ -174,11 +212,15 @@ describe("the static method census of browser code", () => {
   });
 
   it("raw JSON-RPC literals in browser code are rpcAlignment's three reads", () => {
-    expect([...new Set(census.rawMethods.map((entry) => entry.name))].sort()).toEqual([
+    const raw = [...new Set(census.rawMethods.map((entry) => entry.name))].sort();
+    expect(raw).toEqual([
       "eth_blockNumber",
       "eth_chainId",
       "eth_getBlockByNumber",
     ]);
+    // Both WalletConnect same-origin read routes serve strictly the non-chainId alignment reads (W-D6(a) / WEB-A01).
+    expect([...BSC_WALLET_RPC_METHODS].sort()).toEqual(["eth_blockNumber", "eth_getBlockByNumber"]);
+    expect([...BASE_WALLET_RPC_METHODS].sort()).toEqual(["eth_blockNumber", "eth_getBlockByNumber"]);
   });
 
   it("fails on a read it does not know: useBalance, client.getBalance, a raw eth_feeHistory", () => {

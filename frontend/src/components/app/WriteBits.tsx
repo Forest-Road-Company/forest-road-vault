@@ -130,7 +130,15 @@ export function ActionButton({
   );
 }
 
-export function StatusLine({status, actionName = "Action"}: {status: WriteStatus; actionName?: string}) {
+export function StatusLine({
+  status,
+  actionName = "Action",
+  canUnlockStopped = false,
+}: {
+  status: WriteStatus;
+  actionName?: string;
+  canUnlockStopped?: boolean;
+}) {
   if (status.phase === "idle") return null;
   if (status.phase === "simulating")
     return <Line tone="muted">Simulating against live chain state…</Line>;
@@ -139,7 +147,7 @@ export function StatusLine({status, actionName = "Action"}: {status: WriteStatus
     return (
       <Line tone="muted">
         {status.stopped
-          ? `Automatic receipt checking has stopped. This transaction may still go through, so ${actionName === "Action" ? "this action" : actionName} stays locked here. Check its hash in your wallet or an explorer; reload only after its outcome is clear.`
+          ? `Automatic receipt checking has stopped. This transaction may still go through, so ${actionName === "Action" ? "this action" : actionName} stays locked here. Check its hash in your wallet or an explorer${canUnlockStopped ? " before unlocking below or reloading." : "; reload only after its outcome is clear."}`
           : status.delayed
             ? "Your transaction was submitted and may still go through. Check your wallet's activity before submitting again; this page is still checking its receipt."
           : "Transaction pending…"}

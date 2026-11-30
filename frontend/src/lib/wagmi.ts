@@ -16,7 +16,11 @@ import {CHAIN_ID, IS_LOCAL_FORK, RPC_URL} from "@/config/contracts";
 import {appTransport} from "@/lib/appRpc";
 import {EXPECTED_CHAIN, LOCAL_SEPOLIA_FORK} from "@/lib/chain";
 import {walletMetadata} from "@/lib/walletMetadata";
-import {mainnet, sepolia} from "wagmi/chains";
+import {bscBridgeBuildEnabled} from "@/lib/bscBridge";
+import {baseBridgeBuildEnabled} from "@/lib/baseBridge";
+import {getBridgeNetwork} from "@/lib/bscNetworks";
+import {withBaseWalletSession, withBscWalletSession} from "@/lib/bscWalletConnector";
+import {base, mainnet, sepolia} from "wagmi/chains";
 
 export {EXPECTED_CHAIN};
 
@@ -44,7 +48,8 @@ export const WALLETCONNECT_CONFIGURED = Boolean(walletConnectProjectId);
  * reading through the old key, and break once it is deleted. A new namespace means no pre-cutover
  * session is ever restored here, and an older deployment (a rollback) never restores a session made
  * on this one. The cost: each WalletConnect user reconnects once. Change it again whenever the read
- * URL changes.
+ * URL changes, including the BNB Chain session's read URL (`/api/bsc/rpc`, `bscWalletConnector.ts`),
+ * which is added only in a build with a BNB Chain switch on.
  */
 export const WALLETCONNECT_STORAGE_PREFIX = "forest-road-vault-rpc-proxy-2026-11";
 
@@ -53,12 +58,20 @@ function productionConnectors() {
     injected(),
     ...(walletConnectProjectId
       ? [
-          walletConnect({
-            projectId: walletConnectProjectId,
-            showQrModal: true,
-            customStoragePrefix: WALLETCONNECT_STORAGE_PREFIX,
-            metadata: walletMetadata(),
-          }),
+          withBaseWalletSession(
+            withBscWalletSession(
+              walletConnect({
+                projectId: walletConnectProjectId,
+                showQrModal: true,
+                customStoragePrefix: WALLETCONNECT_STORAGE_PREFIX,
+                metadata: walletMetadata(),
+              }),
+              bscBridgeBuildEnabled(),
+              getBridgeNetwork().bsc,
+            ),
+            baseBridgeBuildEnabled(),
+            base,
+          ),
         ]
       : []),
   ];

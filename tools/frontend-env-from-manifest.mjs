@@ -6,6 +6,7 @@ import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
 import {verifyCuratorDeploymentBinding} from "./curator-vault-manifest.mjs";
 import {verifyReownOriginPolicy} from "../frontend/src/lib/reownOriginPolicy.mjs";
+import {verifyBscBuildEnv} from "./lib/bsc-deployment-manifest-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.join(here, "..", "frontend");
@@ -77,6 +78,20 @@ if (verifyBuildEnv) {
 // release build so QR/mobile connection cannot silently ship broken again.
 if (verifyBuildEnv) {
   await verifyReownOriginPolicy();
+}
+
+// BNB Chain bindings (Corrovera BP-W2-03, 19 Nov 2026; BSC round E spec v2 section 10.3). On a chain-1 build the three
+// BSC deployment variables (BSC_BUY_DEPLOYMENT_JSON, BSC_REDEEM_DEPLOYMENT_JSON, BSC_MORPHO_MARKET_JSON) and the
+// primary-mint policy pair (BSC_PRIMARY_MINT_POLICY_JSON, NEXT_PUBLIC_BSC_PRIMARY_POLICY_HASH) must each be unset or
+// byte-identical to the value derived from the committed BSC manifest, whose sha256 must equal the committed pin and,
+// when any of them is set, BSC_APPROVED_MANIFEST_SHA256. A build that sets none of them is not touched.
+if (verifyBuildEnv && buildChainId === 1) {
+  const bsc = verifyBscBuildEnv(process.env);
+  if (bsc.bound) {
+    process.stdout.write(
+      `BSC manifest gate: ${bsc.checked.join(", ")} match the pinned BSC manifest ${bsc.manifestSha256}.\n`,
+    );
+  }
 }
 
 // `npm run build` invokes this mode for every profile. Sepolia and the dedicated

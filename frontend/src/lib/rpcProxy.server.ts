@@ -562,26 +562,27 @@ const PUBLIC_CHAINS = new Set([1, 11155111]);
 function isLoopbackOrPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (
+    host === "" ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host.endsWith(".internal")
+    host.endsWith(".internal") ||
+    host === "0.0.0.0"
   ) {
     return true;
   }
   if (host.includes(":")) {
-    // IPv6 literal, normalized by URL: loopback, unspecified, IPv4-mapped, unique-local, link-local.
-    return (
-      host === "::1" ||
-      host === "::" ||
-      host.startsWith("::ffff:") ||
-      /^f[cd][0-9a-f]{2}:/.test(host) ||
-      /^fe[89ab][0-9a-f]:/.test(host)
-    );
+    // Allowlist only public global unicast IPv6 literals (2000::/3), rejecting documentation (2001:db8::/32),
+    // Teredo (2001::/32), 6to4 (2002::/16), loopback (::1), IPv4-compat/mapped (::/96, ::ffff:), NAT64, and fec0::/10.
+    if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
+    if (/^2001:(0?db8|0{0,4})(:|$)/.test(host) || /^2002:/.test(host)) return true;
+    return false;
   }
   const octets = host.split(".");
   if (octets.length !== 4 || !octets.every((part) => /^\d{1,3}$/.test(part))) return false;
-  const [a, b] = octets.map(Number);
+  const parts = octets.map(Number);
+  if (parts.some((n) => n > 255)) return true;
+  const [a, b] = parts;
   return (
     a === 127 ||
     a === 0 ||
@@ -607,6 +608,7 @@ export function rpcProxyUpstream(
     return null;
   }
   if (url.protocol !== "https:") return null;
+  if (url.hostname.endsWith(".")) return null;
   if (url.username || url.password || url.hash) return null;
   if (PUBLIC_CHAINS.has(chainId) && isLoopbackOrPrivateHost(url.hostname)) return null;
   return {url: url.toString(), secrets: urlSecrets(url)};

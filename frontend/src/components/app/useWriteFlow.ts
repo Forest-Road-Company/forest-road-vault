@@ -24,6 +24,8 @@ import {ReceiptStatusUnknownError, waitForReceiptRobustly} from "@/lib/receiptWa
 import {EXPECTED_CHAIN} from "@/lib/wagmi";
 
 const RECEIPT_TIMEOUT_MS = 90_000;
+/** Show the delayed hint + Stop checking control after 30s so a dropped tx never traps the user for 90s. */
+const PENDING_DELAYED_HINT_MS = 30_000;
 /** A submitted buy is never forgotten automatically, but its receipt poll is bounded. */
 const MAX_BUY_RECEIPT_WAIT_MS = 30 * 60_000;
 
@@ -78,6 +80,22 @@ export function useWriteFlow() {
   const queryClient = useQueryClient();
   const config = useConfig();
   const flowGeneration = useRef(0);
+  const finalizingGenRef = useRef(0);
+  const delayedHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearDelayedHint = useCallback(() => {
+    if (delayedHintTimerRef.current !== null) {
+      clearTimeout(delayedHintTimerRef.current);
+      delayedHintTimerRef.current = null;
+    }
+  }, []);
+  const statusRef = useRef<WriteStatus>(status);
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+  const updateStatus = useCallback((next: WriteStatus) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
 
   // A status belongs to the account that produced it, clear it on switch
   // (derived-state reset during render, per React's adjust-state-on-prop-change
@@ -91,15 +109,18 @@ export function useWriteFlow() {
     // Invalidate every async continuation from the prior wallet session. The
     // render-time owner reset above keeps stale status out of the new account's UI;
     // this generation gate also suppresses its eventual callback/onSuccess.
+    clearDelayedHint();
+    statusRef.current = {phase: "idle"};
     flowGeneration.current += 1;
-  }, [address]);
+  }, [address, clearDelayedHint]);
   const unmountedRef = useRef(false);
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      clearDelayedHint();
     };
-  }, []);
+  }, [clearDelayedHint]);
   useEffect(() => () => {
     // An unmounted card must not keep launching receipt polls or report into a later mount.
     flowGeneration.current += 1;
@@ -120,10 +141,18 @@ export function useWriteFlow() {
       keepPendingUntilReceipt?: boolean;
       /** Last synchronous guard after all RPC work, immediately before wallet handoff. */
       assertBeforeWallet?: () => void;
+      /** Native value for a payable call; simulated, estimated and sent unchanged. */
+      value?: bigint;
+      /** A gas limit floor for calls whose contract demands gas in hand (RedeemComposer's market entry). */
+      minimumGas?: bigint;
+      /** Omit the HV-09 +2.15M cold relief-cache rebuild headroom for calls that provably never
+       *  touch vault relief pricing (e.g. Morpho supply/withdraw/repay/supplyCollateral, Uniswap v4 swap). */
+      skipReliefGasHeadroom?: boolean;
     }) => {
       if (unmountedRef.current) return;
+      clearDelayedHint();
       if (!address) {
-        setStatus({
+        updateStatus({
           phase: "error",
           message: "Connect a wallet before submitting a transaction.",
           errorName: "WalletNotConnected",
@@ -131,7 +160,7 @@ export function useWriteFlow() {
         return;
       }
       if (!walletClient) {
-        setStatus({
+        updateStatus({
           phase: "error",
           message: "Your wallet connection is still initializing. Please retry.",
           errorName: "WalletInitializing",
@@ -139,7 +168,7 @@ export function useWriteFlow() {
         return;
       }
       if (!publicClient) {
-        setStatus({
+        updateStatus({
           phase: "error",
           message: "The configured chain connection is unavailable. Please retry.",
           errorName: "RpcUnavailable",
@@ -152,7 +181,7 @@ export function useWriteFlow() {
         flowGeneration.current === generation &&
         getConnection(config).address?.toLowerCase() === owner.toLowerCase();
       const setCurrentStatus = (next: WriteStatus) => {
-        if (isCurrentFlow()) setStatus(next);
+        if (isCurrentFlow()) updateStatus(next);
       };
       try {
         setCurrentStatus({phase: "simulating"});
@@ -184,18 +213,23 @@ export function useWriteFlow() {
           abi: params.abi,
           functionName: params.functionName,
           args: params.args as unknown[],
+          ...(params.value !== undefined ? {value: params.value} : {}),
         });
         if (!isCurrentFlow()) return;
         // Size the transaction ourselves rather than letting the wallet estimate with no margin.
-        // See POINTS_HOOK_GAS_HEADROOM: the absolute points-hook floor makes a bare estimate
-        // state-sensitive, and a stale one reverts on-chain after a clean simulation.
+        // See POINTS_HOOK_GAS_HEADROOM and RELIEF_REBUILD_GAS_HEADROOM (HV-09).
         const estimatedGas = await executionClient.estimateContractGas({
           account: address,
           address: params.address,
           abi: params.abi,
           functionName: params.functionName,
           args: params.args as unknown[],
+          ...(params.value !== undefined ? {value: params.value} : {}),
         });
+        const sizedGas =
+          estimatedGas +
+          POINTS_HOOK_GAS_HEADROOM +
+          (params.functionName === "approve" || params.skipReliefGasHeadroom ? 0n : RELIEF_REBUILD_GAS_HEADROOM);
         if (!isCurrentFlow()) return;
         params.assertBeforeWallet?.();
         setCurrentStatus({phase: "signing"});
@@ -204,7 +238,7 @@ export function useWriteFlow() {
         // simulation can run against one network while the tx goes to another.
         const hash = await writeContractAsync({
           ...request,
-          gas: estimatedGas + POINTS_HOOK_GAS_HEADROOM + (params.functionName === "approve" ? 0n : RELIEF_REBUILD_GAS_HEADROOM),
+          gas: params.minimumGas !== undefined && params.minimumGas > sizedGas ? params.minimumGas : sizedGas,
           chainId: EXPECTED_CHAIN.id,
         });
         setCurrentStatus({phase: "pending", hash});
@@ -212,8 +246,24 @@ export function useWriteFlow() {
         const receiptStartedAt = Date.now();
         let waitFailures = 0;
         let receipt;
+        if (params.keepPendingUntilReceipt) {
+          delayedHintTimerRef.current = setTimeout(() => {
+            delayedHintTimerRef.current = null;
+            if (
+              isCurrentFlow() &&
+              statusRef.current.phase === "pending" &&
+              !statusRef.current.delayed &&
+              !statusRef.current.stopped
+            ) {
+              setCurrentStatus({phase: "pending", hash, delayed: true});
+            }
+          }, PENDING_DELAYED_HINT_MS);
+        }
         for (;;) {
-          if (!isCurrentFlow()) return;
+          if (!isCurrentFlow()) {
+            clearDelayedHint();
+            return;
+          }
           try {
             const waitArgs: WaitForTransactionReceiptParameters = {
               hash,
@@ -229,16 +279,25 @@ export function useWriteFlow() {
             receipt = params.keepPendingUntilReceipt
               ? await executionClient.waitForTransactionReceipt(waitArgs)
               : await waitForReceiptRobustly(executionClient, waitArgs);
+            clearDelayedHint();
             break;
           } catch (waitError) {
-            if (!params.keepPendingUntilReceipt) throw waitError;
+            if (!params.keepPendingUntilReceipt) {
+              clearDelayedHint();
+              throw waitError;
+            }
             // Broadcast already succeeded. A missing receipt is not evidence that the transaction
             // failed; another Buy would be an independent purchase under a standing allowance.
-            if (!isCurrentFlow()) return;
+            if (!isCurrentFlow()) {
+              clearDelayedHint();
+              return;
+            }
             if (Date.now() - receiptStartedAt >= MAX_BUY_RECEIPT_WAIT_MS) {
+              clearDelayedHint();
               setCurrentStatus({phase: "pending", hash, delayed: true, stopped: true});
               return;
             }
+            clearDelayedHint();
             setCurrentStatus({phase: "pending", hash, delayed: true});
             const backoffMs = Math.min(5_000 * 2 ** Math.min(waitFailures++, 4), 60_000);
             await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
@@ -256,8 +315,10 @@ export function useWriteFlow() {
         }
         // Refresh every on-chain read (balances, allowances, queue state) BEFORE
         // reporting success, so buttons/labels never show a pre-write state next
-        // to a "Confirmed." line.
+        // to a "Confirmed." line. Mark this generation finalizing so a late click on
+        // "Stop checking" during query refresh cannot orphan an already-mined receipt.
         if (!isCurrentFlow()) return;
+        finalizingGenRef.current = generation;
         await queryClient.invalidateQueries();
         if (!isCurrentFlow()) return;
         if (replacement.reason === "cancelled" || replacement.reason === "replaced") {
@@ -279,6 +340,7 @@ export function useWriteFlow() {
         setCurrentStatus({phase: "success", hash: minedHash});
         if (isCurrentFlow()) params.onSuccess?.();
       } catch (err) {
+        clearDelayedHint();
         if (err instanceof ReceiptStatusUnknownError) {
           // Sent and possibly mined: never "failed", which would invite a duplicate submission.
           setCurrentStatus({phase: "unknown", hash: err.hash});
@@ -295,7 +357,7 @@ export function useWriteFlow() {
         if (isCurrentFlow()) void queryClient.invalidateQueries();
       }
     },
-    [publicClient, walletClient, address, writeContractAsync, queryClient, config],
+    [publicClient, walletClient, address, writeContractAsync, queryClient, config, clearDelayedHint, updateStatus],
   );
 
   // AUDIT FIX (RC-05): `reset` must never orphan an in-flight write. Bumping the
@@ -304,27 +366,37 @@ export function useWriteFlow() {
   // continuation is gated on `isCurrentFlow()`, so an on-chain revert would be
   // swallowed and the card would sit at "idle" while the transaction is live.
   // Callers that switch context should also disable their control while `busy`.
-  const statusRef = useRef<WriteStatus>(status);
-  useEffect(() => {
-    statusRef.current = status;
-  }, [status]);
-
   const reset = useCallback(() => {
     const phase = statusRef.current.phase;
     if (phase === "simulating" || phase === "signing" || phase === "pending") return;
+    clearDelayedHint();
     flowGeneration.current += 1;
-    setStatus({phase: "idle"});
-  }, []);
+    updateStatus({phase: "idle"});
+  }, [clearDelayedHint, updateStatus]);
 
   const stopWaiting = useCallback(() => {
     const current = statusRef.current;
     if (current.phase !== "pending" || !current.delayed || current.stopped) return;
+    if (finalizingGenRef.current === flowGeneration.current) return;
+    clearDelayedHint();
     flowGeneration.current += 1;
-    setStatus({phase: "pending", hash: current.hash, delayed: true, stopped: true});
-  }, []);
+    updateStatus({phase: "pending", hash: current.hash, delayed: true, stopped: true});
+  }, [clearDelayedHint, updateStatus]);
+
+  /** Deliberate second step after `stopWaiting()` once the user has checked their wallet or
+   *  block explorer (e.g. a dropped/unbroadcast tx). Transitions to `unknown` (preserving the
+   *  hash and warning, never claiming failure) and refreshes balances so the form unlocks. */
+  const unlockStopped = useCallback(() => {
+    const current = statusRef.current;
+    if (current.phase !== "pending" || !current.stopped) return;
+    clearDelayedHint();
+    flowGeneration.current += 1;
+    updateStatus({phase: "unknown", hash: current.hash});
+    void queryClient.invalidateQueries();
+  }, [clearDelayedHint, queryClient, updateStatus]);
 
   const busy =
     status.phase === "simulating" || status.phase === "signing" || status.phase === "pending";
 
-  return {status, run, reset, stopWaiting, busy};
+  return {status, run, reset, stopWaiting, unlockStopped, busy};
 }

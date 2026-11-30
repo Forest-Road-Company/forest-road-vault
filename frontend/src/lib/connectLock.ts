@@ -55,6 +55,11 @@ export function getServerConnectLock(): null {
   return null;
 }
 
+/** Monotonic id of the most recently started page-wide connect request (0 if none). */
+export function getLatestConnectId(): number {
+  return seq;
+}
+
 export type LockedOutcome = {ok: true} | {ok: false; error: unknown};
 
 /**

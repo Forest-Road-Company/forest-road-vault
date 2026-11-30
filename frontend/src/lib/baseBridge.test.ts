@@ -1,0 +1,176 @@
+import {describe, expect, it} from "vitest";
+import {decodeAbiParameters, decodeFunctionData, getAddress, type Address} from "viem";
+import {
+  assertBaseSafePlainRecipient,
+  BASE_BRIDGE,
+  baseBridgeBuildEnabled,
+  baseBuyBuildEnabled,
+  baseBuyHookData,
+  baseDepositHookData,
+  baseMinimumShares,
+  baseMorphoBuildEnabled,
+  basePrimaryMintBuildEnabled,
+  baseRecipientWord,
+  baseRedeemBuildEnabled,
+  baseRoundedEthereumShares,
+  baseSharesFromEthereum,
+  buildBaseCctpBurnCalldata,
+  buildCurveSwapCalldata,
+  CCTP_TOKEN_MESSENGER_V2_ABI,
+  CURVE_STABLESWAP_NG_ABI,
+  curveMinOut,
+  EMPTY_CODE_HASH,
+  evaluateCurveRateHealth,
+  parseBaseBindings,
+} from "./baseBridge";
+
+const A1 = BASE_BRIDGE.ethereumShareAdapter;
+const A2 = getAddress("0x2000000000000000000000000000000000000002");
+const A3 = getAddress("0x3000000000000000000000000000000000000003");
+const A4 = getAddress("0x4000000000000000000000000000000000000004");
+const A5 = getAddress("0x5000000000000000000000000000000000000005");
+const A6 = getAddress("0x6000000000000000000000000000000000000006");
+const OTHER_ADDR = getAddress("0x1000000000000000000000000000000000000001");
+const USER = getAddress("0x000000000000000000000000000000000000cafe");
+const H1 = `0x${"a1".repeat(32)}` as const;
+const H2 = `0x${"a2".repeat(32)}` as const;
+const H3 = `0x${"a3".repeat(32)}` as const;
+const H4 = `0x${"a4".repeat(32)}` as const;
+const H5 = `0x${"a5".repeat(32)}` as const;
+const H6 = `0x${"a6".repeat(32)}` as const;
+const DEADLINE = 1_800_000_000n;
+
+describe("baseBridge build switches", () => {
+  it("default every Base build switch strictly OFF", () => {
+    expect(baseBuyBuildEnabled({})).toBe(false);
+    expect(basePrimaryMintBuildEnabled({})).toBe(false);
+    expect(baseRedeemBuildEnabled({})).toBe(false);
+    expect(baseMorphoBuildEnabled({})).toBe(false);
+    expect(baseBridgeBuildEnabled({})).toBe(false);
+    // Non-"true" values and non-mainnet chain IDs stay OFF.
+    expect(baseBuyBuildEnabled({NEXT_PUBLIC_BASE_BUY: "1", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(false);
+    expect(baseBuyBuildEnabled({NEXT_PUBLIC_BASE_BUY: "true", NEXT_PUBLIC_CHAIN_ID: "11155111"})).toBe(false);
+    expect(basePrimaryMintBuildEnabled({NEXT_PUBLIC_BASE_PRIMARY_MINT: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(false);
+  });
+
+  it("enables each Base switch strictly when true on Ethereum mainnet", () => {
+    expect(baseBuyBuildEnabled({NEXT_PUBLIC_BASE_BUY: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(true);
+    expect(basePrimaryMintBuildEnabled({NEXT_PUBLIC_BASE_BUY: "true", NEXT_PUBLIC_BASE_PRIMARY_MINT: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(true);
+    expect(baseRedeemBuildEnabled({NEXT_PUBLIC_BASE_REDEEM: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(true);
+    expect(baseMorphoBuildEnabled({NEXT_PUBLIC_BASE_MORPHO: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(true);
+    expect(baseBridgeBuildEnabled({NEXT_PUBLIC_BASE_MORPHO: "true", NEXT_PUBLIC_CHAIN_ID: "1"})).toBe(true);
+  });
+});
+
+describe("baseBridge CCTP V2 calldata and hookData", () => {
+  it("pins destinationCaller, mintRecipient, minShares, and deadline identically to the composers", () => {
+    const minShares = baseMinimumShares(100n * 10n ** 24n, 50n);
+    expect(baseSharesFromEthereum(baseRoundedEthereumShares(minShares))).toBe(minShares / 10n ** 6n);
+    // Floors rather than rounds up onto an unaligned dust multiple (D3-L-01).
+    expect(baseMinimumShares(10n * BASE_BRIDGE.ethereumShareDust, 50n)).toBe(9n * BASE_BRIDGE.ethereumShareDust);
+    expect(() => baseMinimumShares(1n * BASE_BRIDGE.ethereumShareDust, 50n)).toThrow(/bridge precision/);
+    const depositHook = baseDepositHookData(USER, minShares, DEADLINE);
+    expect(depositHook.length).toBe(2 + 96 * 2);
+    const [dRecip, dMin, dDeadline] = decodeAbiParameters([{type: "bytes32"}, {type: "uint256"}, {type: "uint256"}], depositHook);
+    expect(dRecip).toBe(baseRecipientWord(USER));
+    expect(dMin).toBe(minShares);
+    expect(dDeadline).toBe(DEADLINE);
+
+    const burn = buildBaseCctpBurnCalldata({
+      amountUsdc: 100_000_000n,
+      composer: A4,
+      maxFeeUsdc: 50_000n,
+      minFinalityThreshold: 1000,
+      hookData: depositHook,
+    });
+    expect(burn.to).toBe(BASE_BRIDGE.tokenMessengerV2);
+    const decoded = decodeFunctionData({abi: CCTP_TOKEN_MESSENGER_V2_ABI, data: burn.data});
+    expect(decoded.functionName).toBe("depositForBurnWithHook");
+    expect(decoded.args[0]).toBe(100_000_000n);
+    expect(decoded.args[1]).toBe(0); // Ethereum CCTP domain
+    expect(decoded.args[2]).toBe(baseRecipientWord(A4)); // mintRecipient == composer
+    expect(decoded.args[3]).toBe(BASE_BRIDGE.baseUsdc);
+    expect(decoded.args[4]).toBe(baseRecipientWord(A4)); // destinationCaller == composer (anti-frontrun!)
+    expect(decoded.args[5]).toBe(50_000n);
+    expect(decoded.args[6]).toBe(1000);
+    expect(decoded.args[7]).toBe(depositHook);
+
+    const buyHook = baseBuyHookData(1n, USER, minShares, DEADLINE);
+    expect(buyHook.length).toBe(2 + 128 * 2);
+    const [bRoute, bRecip, bMin, bDeadline] = decodeAbiParameters(
+      [{type: "uint256"}, {type: "bytes32"}, {type: "uint256"}, {type: "uint256"}],
+      buyHook,
+    );
+    expect([bRoute, bRecip, bMin, bDeadline]).toEqual([1n, baseRecipientWord(USER), minShares, DEADLINE]);
+
+    const buyBurn = buildBaseCctpBurnCalldata({
+      amountUsdc: 100_000_000n,
+      composer: A3,
+      maxFeeUsdc: 0n,
+      minFinalityThreshold: 2000,
+      hookData: buyHook,
+    });
+    expect(decodeFunctionData({abi: CCTP_TOKEN_MESSENGER_V2_ABI, data: buyBurn.data}).args[4]).toBe(baseRecipientWord(A3));
+  });
+
+  it("refuses zero deadline, zero minShares, and unsafe CCTP burn parameters", () => {
+    expect(() => baseDepositHookData(USER, 10n ** 24n, 0n)).toThrow(/bounds/);
+    expect(() => baseBuyHookData(1n, USER, 0n, DEADLINE)).toThrow(/bounds/);
+    expect(() => baseBuyHookData(1n, USER, 10n ** 24n, 0n)).toThrow(/bounds/);
+    const hook = baseDepositHookData(USER, 10n ** 24n, DEADLINE);
+    expect(() => buildBaseCctpBurnCalldata({amountUsdc: 0n, composer: A4, maxFeeUsdc: 0n, minFinalityThreshold: 2000, hookData: hook})).toThrow();
+    expect(() => buildBaseCctpBurnCalldata({amountUsdc: 1_000_000n, composer: A4, maxFeeUsdc: 40_000n, minFinalityThreshold: 1000, hookData: hook})).toThrow(/3% cap/);
+    expect(() => buildBaseCctpBurnCalldata({amountUsdc: 1_000_000n, composer: A4, maxFeeUsdc: 1_000n, minFinalityThreshold: 2000, hookData: hook})).toThrow(/zero/);
+    expect(() => buildBaseCctpBurnCalldata({amountUsdc: 1_000_000n, composer: A4, maxFeeUsdc: 0n, minFinalityThreshold: 1000, hookData: hook})).toThrow(/positive/);
+    expect(() => buildBaseCctpBurnCalldata({amountUsdc: 1_000_000n, composer: A4, maxFeeUsdc: 0n, minFinalityThreshold: 2000, hookData: "0x1234"})).toThrow(/hookData/);
+  });
+});
+
+describe("baseBridge Curve StableSwap-NG quote, swap and rate adapter health", () => {
+  it("evaluates SUSDfrCurveRateAdapter health states accurately", () => {
+    expect(evaluateCurveRateHealth({price: 0n, ethTimestamp: 0n, receivedAt: 0n, ok: false, guardianFrozen: false}, 1_000_000n).status).toBe("uninitialised");
+    expect(evaluateCurveRateHealth({price: 104n * 10n ** 16n, ethTimestamp: 1_000_000n, receivedAt: 1_000_010n, ok: true, guardianFrozen: true}, 1_000_100n).status).toBe("guardian-frozen");
+    expect(evaluateCurveRateHealth({price: 104n * 10n ** 16n, ethTimestamp: 1_000_000n, receivedAt: 1_000_010n, ok: false, guardianFrozen: false}, 1_000_100n).status).toBe("source-frozen");
+    expect(evaluateCurveRateHealth({price: 104n * 10n ** 16n, ethTimestamp: 1_000_000n, receivedAt: 1_000_010n, ok: true, guardianFrozen: false}, 1_000_000n + 129_601n).status).toBe("stale");
+    const live = evaluateCurveRateHealth({price: 104n * 10n ** 16n, ethTimestamp: 1_000_000n, receivedAt: 1_000_010n, ok: true, guardianFrozen: false}, 1_000_000n + 129_600n);
+    expect(live.status).toBe("live");
+  });
+
+  it("encodes Curve exchange with strict slippage floor and coin index bounds", () => {
+    const minDy = curveMinOut(96n * 10n ** 18n, 50n);
+    expect(minDy).toBe((96n * 10n ** 18n * 9950n) / 10_000n);
+    expect(() => curveMinOut(96n * 10n ** 18n, 4n)).toThrow();
+    expect(() => curveMinOut(96n * 10n ** 18n, 301n)).toThrow();
+    const tx = buildCurveSwapCalldata({pool: A5, i: 0, j: 1, dx: 100_000_000n, minDy, receiver: USER});
+    expect(tx.to).toBe(A5);
+    const decoded = decodeFunctionData({abi: CURVE_STABLESWAP_NG_ABI, data: tx.data});
+    expect(decoded.functionName).toBe("exchange");
+    expect(decoded.args).toEqual([0n, 1n, 100_000_000n, minDy, USER]);
+    expect(() => buildCurveSwapCalldata({pool: A5, i: 0, j: 0, dx: 100n, minDy: 1n, receiver: USER})).toThrow();
+    expect(() => buildCurveSwapCalldata({pool: A5, i: 2 as 0, j: 1, dx: 100n, minDy: 1n, receiver: USER})).toThrow();
+  });
+
+  it("parses valid Base bridge bindings and rejects canonical overlaps, block zero, checksum/empty-code/duplicate/unpinned errors, or invalid indices", () => {
+    const valid = {
+      adapter: A1, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
+      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
+      codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+    };
+    const parsed = parseBaseBindings(valid);
+    expect(parsed.curvePool).toBe(A5);
+    expect(parsed.adapter).toBe(BASE_BRIDGE.ethereumShareAdapter);
+    expect(() => parseBaseBindings({...valid, adapter: OTHER_ADDR})).toThrow(/pinned/);
+    expect(() => parseBaseBindings({...valid, curvePool: A1})).toThrow(/overlap/);
+    expect(() => parseBaseBindings({...valid, oft: "0x9022d706d15273865dbf3deaa34d0ddc465524ab"})).toThrow(/checksummed/);
+    expect(() => parseBaseBindings({...valid, codeHashes: {...valid.codeHashes, oft: EMPTY_CODE_HASH}})).toThrow(/empty code/i);
+    expect(() => parseBaseBindings({...valid, codeHashes: {...valid.codeHashes, curveAdapter: H1}})).toThrow(/distinct/);
+    expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.baseUsdc as Address})).toThrow(/overlap/);
+    expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.usdfr as Address})).toThrow(/overlap/);
+    expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.morphoBlue as Address})).toThrow(/overlap/);
+    expect(() => parseBaseBindings({...valid, usdcIndex: 1, susdfrIndex: 1})).toThrow(/indices/);
+    expect(() => parseBaseBindings({...valid, ethereumStartBlock: "0"})).toThrow(/greater than zero/);
+    expect(() => parseBaseBindings({...valid, baseStartBlock: "0"})).toThrow(/greater than zero/);
+    expect(() => assertBaseSafePlainRecipient(A3, [A3, A4])).toThrow(/compose flow/);
+    expect(() => assertBaseSafePlainRecipient(USER, [A3, A4])).not.toThrow();
+  });
+});

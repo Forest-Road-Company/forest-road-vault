@@ -1,7 +1,7 @@
 import type {Metadata} from "next";
 import {PageShell} from "@/components/site/PageShell";
 import {ProtocolScene} from "@/components/site/ProtocolScene";
-import {MorphoMarketSurface} from "@/components/app/MorphoMarketSurface";
+import {MarketsSurface} from "@/components/app/MarketsSurface";
 import {pageMetadata} from "@/lib/shareCards";
 
 export const metadata: Metadata = pageMetadata({
@@ -15,6 +15,6 @@ export default function MarketsPage() {
   return <PageShell section="Borrow & lend" title="Put your capital to work."
     lede="Lend USDC to the market, or use sUSDfr as collateral to borrow USDC. Manage your position directly on Morpho, with variable rates and Ethereum settlement."
     visual={<ProtocolScene scene="markets" />}>
-    <MorphoMarketSurface />
+    <MarketsSurface />
   </PageShell>;
 }

@@ -1,0 +1,491 @@
+/**
+ * Exact Base bridge, Circle CCTP V2 composer, and Curve StableSwap-NG calldata and switches.
+ * No wallet, transport, or deployment side effects. Every build switch defaults OFF (`=== "true"` only).
+ */
+import {encodeAbiParameters, encodeFunctionData, getAddress, isAddress, keccak256, pad, parseAbi, zeroAddress, type Address, type Hex} from "viem";
+
+export const BASE_BRIDGE = {
+  ethereumChain: 1,
+  baseChain: 8453,
+  ethereumEid: 30101,
+  baseEid: 30184,
+  ethereumCctpDomain: 0,
+  baseCctpDomain: 6,
+  cctpFastFinality: 1000,
+  cctpStandardFinality: 2000,
+  maxCctpFeeBps: 300n,
+  ethereumShareDecimals: 24,
+  baseShareDecimals: 18,
+  sharedDecimals: 6,
+  usdcDecimals: 6,
+  /** OFT share dust on Ethereum (24 - 6 = 18 decimals) and Base (18 - 6 = 12 decimals). */
+  ethereumShareDust: 10n ** 18n,
+  baseShareDust: 10n ** 12n,
+  curveRateMaxStaleness: 129_600n,
+  quoteLifetimeMs: 30_000,
+  ethereumUsdc: getAddress("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
+  baseUsdc: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+  usdfr: getAddress("0xcC07e7c4E5E35AFFD47b351E420A22C667D7f83d"),
+  vault: getAddress("0xAF559d1D59B33ca4b950AB2091372Af8a773E234"),
+  controller: getAddress("0x50aC018eb6400F247ffe0fa7F1D4e0e900CdB47C"),
+  redemptionQueue: getAddress("0xa3a91Cf083B76bCc1a963C81A2977c8F7350d1f8"),
+  exitValueOracle: getAddress("0xa60a8c2824A2696D9D3ff05870cfa3c01BF9C4Eb"),
+  ethereumTimelock: getAddress("0x28B36b6a48eD3f7409464c811A9eD538A824120E"),
+  opsAdmin: getAddress("0x297e88C997c2e0EDF70A5F817AAdcA2858Aa6c04"),
+  treasurySafe: getAddress("0x0687a13c490B2573d4666fb3a7c21826a621215E"),
+  v4PoolManager: getAddress("0x000000000004444c5dc75cB358380D2e3dE08A90"),
+  ethereumShareAdapter: getAddress("0x9022D706D15273865DbF3deAa34d0DdC465524aB"),
+  compliance: getAddress("0x1f9491817a039A0Cc9781994F7B9E507ebAee062"),
+  endpoint: getAddress("0x1a44076050125825900e736c501f859c50fE728c"),
+  tokenMessengerV2: getAddress("0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d"),
+  messageTransmitterV2: getAddress("0x81D40F21F12A8F0E3252Bccb954D722d4c464B64"),
+  curveFactoryNg: getAddress("0xd2002373543Ce3527023C75e7518C274A51ce712"),
+  morphoBlue: getAddress("0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"),
+  baseAdaptiveCurveIrm: getAddress("0x46415998764C29aB2a25CbeA6254146D50D22687"),
+  irisApiUrl: "https://iris-api.circle.com",
+  ethereumExplorer: "https://etherscan.io",
+  baseExplorer: "https://basescan.org",
+} as const;
+
+export const BASE_CANONICAL_ADDRESSES: readonly Address[] = [
+  BASE_BRIDGE.ethereumUsdc,
+  BASE_BRIDGE.baseUsdc,
+  BASE_BRIDGE.usdfr,
+  BASE_BRIDGE.vault,
+  BASE_BRIDGE.controller,
+  BASE_BRIDGE.redemptionQueue,
+  BASE_BRIDGE.exitValueOracle,
+  BASE_BRIDGE.ethereumTimelock,
+  BASE_BRIDGE.opsAdmin,
+  BASE_BRIDGE.treasurySafe,
+  BASE_BRIDGE.v4PoolManager,
+  BASE_BRIDGE.compliance,
+  BASE_BRIDGE.endpoint,
+  BASE_BRIDGE.tokenMessengerV2,
+  BASE_BRIDGE.messageTransmitterV2,
+  BASE_BRIDGE.curveFactoryNg,
+  BASE_BRIDGE.morphoBlue,
+  BASE_BRIDGE.baseAdaptiveCurveIrm,
+];
+
+/** keccak256("") runtime code hash of an EOA/undeployed address (must be rejected for every contract binding). */
+export const EMPTY_CODE_HASH: Hex = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+
+export type BaseBuyRoute = "curve" | "stake" | "mint";
+
+/** Phase-1 core bindings required for Base redemption and Morpho before the Phase-2 Curve pool exists (`WEB-E01`). */
+export type BaseCoreBindings = {
+  adapter: Address;
+  oft: Address;
+  ethereumStartBlock: string;
+  baseStartBlock: string;
+  codeHashes: Record<"adapter" | "oft", Hex>;
+  buyComposer?: Address;
+  depositComposer?: Address;
+  curvePool?: Address;
+  curveAdapter?: Address;
+};
+
+export type BaseBridgeBindings = BaseCoreBindings & {
+  buyComposer: Address;
+  depositComposer: Address;
+  curvePool: Address;
+  curveAdapter: Address;
+  usdcIndex: 0 | 1;
+  susdfrIndex: 0 | 1;
+  stakeRouteId: string;
+  codeHashes: Record<"adapter" | "oft" | "buyComposer" | "depositComposer" | "curvePool" | "curveAdapter", Hex>;
+};
+
+export const CCTP_TOKEN_MESSENGER_V2_ABI = parseAbi([
+  "function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)",
+  "function depositForBurn(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold)",
+  "function localMessageTransmitter() view returns (address)",
+]);
+
+export const CCTP_MESSAGE_TRANSMITTER_V2_ABI = parseAbi([
+  "function receiveMessage(bytes message, bytes attestation) returns (bool success)",
+  "function usedNonces(bytes32 nonce) view returns (uint256)",
+  "function localDomain() view returns (uint32)",
+]);
+
+export const CURVE_STABLESWAP_NG_ABI = parseAbi([
+  "function coins(uint256 i) view returns (address)",
+  "function balances(uint256 i) view returns (uint256)",
+  "function stored_rates() view returns (uint256[])",
+  "function get_dy(int128 i, int128 j, uint256 dx) view returns (uint256)",
+  "function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy, address receiver) returns (uint256)",
+  "function fee() view returns (uint256)",
+  "function A() view returns (uint256)",
+]);
+
+export const CURVE_RATE_ADAPTER_ABI = parseAbi([
+  "function getRate() view returns (uint256)",
+  "function feed() view returns (address)",
+  "function maxStaleness() view returns (uint256)",
+  "function rateStatus() view returns (uint256 price, uint64 ethTimestamp, uint64 receivedAt, bool ok, bool guardianFrozen)",
+  "error RateAdapter_ZeroAddress()",
+  "error RateAdapter_NoCode(address feed)",
+  "error RateAdapter_InvalidStaleness(uint256 maxStaleness)",
+  "error RateAdapter_GuardianFrozen()",
+  "error RateAdapter_Uninitialised()",
+  "error RateAdapter_SourceFrozen(uint64 ethTimestamp)",
+  "error RateAdapter_Stale(uint256 staleness, uint256 maxStaleness)",
+]);
+
+/** Read-only views on `BaseCctpDepositComposer` and `BaseCctpBuyComposer`. */
+export const BASE_COMPOSER_VIEW_ABI = parseAbi([
+  "function paused() view returns (bool)",
+  "function senderAllowed(address sender) view returns (bool)",
+  "function routes(uint256 routeId) view returns (address target, bool enabled, uint16 minNavBps)",
+]);
+
+/** State-changing entrypoints on `BaseCctpDepositComposer` and `BaseCctpBuyComposer`. */
+export const BASE_COMPOSER_WRITE_ABI = parseAbi([
+  "function execute(bytes message, bytes attestation) payable",
+  "function recoverViaCctp(bytes message, bytes attestation)",
+]);
+
+/**
+ * Base secondary buy & Curve swap UI (build switch, strictly default OFF).
+ * Reads `process.env.NEXT_PUBLIC_*` statically when `env` is omitted so Next.js Webpack DefinePlugin inlines them.
+ */
+export function baseBuyBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  const buy = env ? env.NEXT_PUBLIC_BASE_BUY : process.env.NEXT_PUBLIC_BASE_BUY;
+  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
+  return buy === "true" && chain === String(BASE_BRIDGE.ethereumChain);
+}
+
+/** Base institutional 1:1 primary mint via BaseCctpDepositComposer (build switch, strictly default OFF). */
+export function basePrimaryMintBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  const mint = env ? env.NEXT_PUBLIC_BASE_PRIMARY_MINT : process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT;
+  return baseBuyBuildEnabled(env) && mint === "true";
+}
+
+/** Base redemption UI via BaseRedeemComposer + CCTP V2 (build switch, strictly default OFF). */
+export function baseRedeemBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  const redeem = env ? env.NEXT_PUBLIC_BASE_REDEEM : process.env.NEXT_PUBLIC_BASE_REDEEM;
+  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
+  return redeem === "true" && chain === String(BASE_BRIDGE.ethereumChain);
+}
+
+/** Base Morpho Blue sUSDfr/USDC market UI (build switch, strictly default OFF). */
+export function baseMorphoBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  const morpho = env ? env.NEXT_PUBLIC_BASE_MORPHO : process.env.NEXT_PUBLIC_BASE_MORPHO;
+  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
+  return morpho === "true" && chain === String(BASE_BRIDGE.ethereumChain);
+}
+
+/** True if ANY Base UI surface is enabled in this build (default false). */
+export function baseBridgeBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
+  return baseBuyBuildEnabled(env) || baseRedeemBuildEnabled(env) || baseMorphoBuildEnabled(env);
+}
+
+/** Requires strict EIP-55 checksummed non-zero EVM address (`BS-FE-04`). */
+export function baseAddress(value: unknown, name = "address"): Address {
+  if (typeof value !== "string" || !isAddress(value) || getAddress(value) !== value || value.toLowerCase() === zeroAddress) {
+    throw new Error(`Invalid or unchecksummed Base ${name}.`);
+  }
+  return getAddress(value);
+}
+
+export function baseHash(value: unknown, name = "hash"): Hex {
+  if (typeof value !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(value) || /^0x0{64}$/.test(value)) {
+    throw new Error(`Invalid Base ${name}.`);
+  }
+  const lower = value.toLowerCase() as Hex;
+  if (lower === EMPTY_CODE_HASH) throw new Error(`Invalid Base ${name}: empty code hash.`);
+  return lower;
+}
+
+/** Guard against stranding sUSDfr via plain OFT transfers targeting any redemption composer (BS-RD-05). */
+export function assertBaseSafePlainRecipient(recipient: Address, blockedComposers: readonly Address[]): void {
+  const target = baseAddress(recipient, "recipient").toLowerCase();
+  for (const composer of blockedComposers) {
+    if (baseAddress(composer, "composer").toLowerCase() === target) {
+      throw new Error("Refused plain OFT transfer targeting a redemption composer (use compose flow instead).");
+    }
+  }
+}
+
+export function baseUint(value: unknown, name: string, bits = 256): bigint {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,77})$/.test(value)) throw new Error(`Invalid Base ${name}.`);
+  const n = BigInt(value);
+  if (n >= 1n << BigInt(bits)) throw new Error(`Invalid Base ${name}.`);
+  return n;
+}
+
+export function baseRecipientWord(value: Address): Hex {
+  return pad(baseAddress(value, "recipient").toLowerCase() as Hex, {size: 32});
+}
+
+export function baseRoundedEthereumShares(shares24: bigint): bigint {
+  if (shares24 <= 0n) throw new Error("No shares were quoted.");
+  return (shares24 / BASE_BRIDGE.ethereumShareDust) * BASE_BRIDGE.ethereumShareDust;
+}
+
+export function baseMinimumShares(shares24: bigint, slippageBps: bigint): bigint {
+  if (slippageBps < 5n || slippageBps > 300n) throw new Error("Slippage must be between 0.05% and 3%.");
+  const numerator = baseRoundedEthereumShares(shares24) * (10_000n - slippageBps);
+  const denom = 10_000n * BASE_BRIDGE.ethereumShareDust;
+  const minimum = (numerator / denom) * BASE_BRIDGE.ethereumShareDust;
+  if (minimum === 0n) throw new Error("Amount is below bridge precision.");
+  return minimum;
+}
+
+export function baseSharesFromEthereum(shares24: bigint): bigint {
+  if (shares24 < 0n || shares24 % BASE_BRIDGE.ethereumShareDust !== 0n) throw new Error("Shares contain unbridgeable dust.");
+  return shares24 / 10n ** 6n;
+}
+
+/** 96-byte hookData for `BaseCctpDepositComposer`: abi.encode(bytes32 recipient, uint256 minShares, uint256 deadline). */
+export function baseDepositHookData(recipient: Address, minShares24: bigint, deadline: bigint): Hex {
+  if (minShares24 <= 0n || minShares24 >= 1n << 256n || deadline <= 0n || deadline >= 1n << 256n) {
+    throw new Error("Invalid Base deposit bounds.");
+  }
+  return encodeAbiParameters(
+    [{type: "bytes32"}, {type: "uint256"}, {type: "uint256"}],
+    [baseRecipientWord(recipient), minShares24, deadline],
+  );
+}
+
+/** 128-byte hookData for `BaseCctpBuyComposer`: abi.encode(uint256 routeId, bytes32 recipient, uint256 minShares, uint256 deadline). */
+export function baseBuyHookData(routeId: bigint, recipient: Address, minShares24: bigint, deadline: bigint): Hex {
+  if (
+    routeId < 0n || routeId >= 1n << 256n ||
+    minShares24 <= 0n || minShares24 >= 1n << 256n ||
+    deadline <= 0n || deadline >= 1n << 256n
+  ) {
+    throw new Error("Invalid Base buy bounds.");
+  }
+  return encodeAbiParameters(
+    [{type: "uint256"}, {type: "bytes32"}, {type: "uint256"}, {type: "uint256"}],
+    [routeId, baseRecipientWord(recipient), minShares24, deadline],
+  );
+}
+
+export type CctpBurnRequest = {
+  amountUsdc: bigint;
+  composer: Address;
+  maxFeeUsdc: bigint;
+  minFinalityThreshold: 1000 | 2000;
+  hookData: Hex;
+};
+
+/**
+ * Builds `TokenMessengerV2.depositForBurnWithHook` calldata on Base targeting an Ethereum composer.
+ * Strictly pins `destinationDomain = 0` (Ethereum), `burnToken = BASE_BRIDGE.baseUsdc`,
+ * `mintRecipient = bytes32(composer)`, AND `destinationCaller = bytes32(composer)` so no external caller
+ * can front-run `receiveMessage` on Ethereum.
+ */
+export function buildBaseCctpBurnCalldata(req: CctpBurnRequest): {to: Address; data: Hex} {
+  const composer = baseAddress(req.composer, "composer");
+  if (req.amountUsdc <= 0n || req.amountUsdc >= 1n << 256n) throw new Error("USDC amount must be greater than zero.");
+  if (req.minFinalityThreshold !== BASE_BRIDGE.cctpFastFinality && req.minFinalityThreshold !== BASE_BRIDGE.cctpStandardFinality) {
+    throw new Error("Unsupported CCTP finality threshold.");
+  }
+  if (req.maxFeeUsdc < 0n || req.maxFeeUsdc >= req.amountUsdc) {
+    throw new Error("CCTP maxFee must be strictly below the USDC amount.");
+  }
+  const maxAllowedFee = (req.amountUsdc * BASE_BRIDGE.maxCctpFeeBps) / 10_000n;
+  if (req.maxFeeUsdc > maxAllowedFee) throw new Error("CCTP maxFee exceeds 3% cap.");
+  if (req.minFinalityThreshold === BASE_BRIDGE.cctpStandardFinality && req.maxFeeUsdc !== 0n) {
+    throw new Error("Standard finality CCTP burns must set maxFee to zero.");
+  }
+  if (req.minFinalityThreshold === BASE_BRIDGE.cctpFastFinality && req.maxFeeUsdc === 0n) {
+    throw new Error("Fast finality CCTP burns must set a positive maxFee.");
+  }
+  if (
+    typeof req.hookData !== "string" ||
+    !/^0x[0-9a-fA-F]+$/.test(req.hookData) ||
+    (req.hookData.length !== 2 + 96 * 2 && req.hookData.length !== 2 + 128 * 2)
+  ) {
+    throw new Error("Unexpected CCTP hookData length.");
+  }
+  const composerWord = baseRecipientWord(composer);
+  const data = encodeFunctionData({
+    abi: CCTP_TOKEN_MESSENGER_V2_ABI,
+    functionName: "depositForBurnWithHook",
+    args: [
+      req.amountUsdc,
+      BASE_BRIDGE.ethereumCctpDomain,
+      composerWord,
+      BASE_BRIDGE.baseUsdc,
+      composerWord,
+      req.maxFeeUsdc,
+      req.minFinalityThreshold,
+      req.hookData,
+    ],
+  });
+  return {to: BASE_BRIDGE.tokenMessengerV2, data};
+}
+
+export type CurveRateHealth =
+  | {status: "live"; price: bigint; ethTimestamp: bigint; receivedAt: bigint}
+  | {status: "uninitialised"}
+  | {status: "guardian-frozen"; price: bigint; ethTimestamp: bigint}
+  | {status: "source-frozen"; price: bigint; ethTimestamp: bigint}
+  | {status: "stale"; price: bigint; ethTimestamp: bigint; staleness: bigint};
+
+/** Evaluates `SUSDfrCurveRateAdapter.rateStatus()` so the Base Curve UI warns or gates swaps when rate is frozen/stale. */
+export function evaluateCurveRateHealth(
+  status: {price: bigint; ethTimestamp: bigint; receivedAt: bigint; ok: boolean; guardianFrozen: boolean},
+  blockTimestamp: bigint,
+  maxStaleness: bigint = BASE_BRIDGE.curveRateMaxStaleness,
+): CurveRateHealth {
+  if (status.guardianFrozen) return {status: "guardian-frozen", price: status.price, ethTimestamp: status.ethTimestamp};
+  if (!status.ok) return status.ethTimestamp === 0n ? {status: "uninitialised"} : {status: "source-frozen", price: status.price, ethTimestamp: status.ethTimestamp};
+  if (status.price === 0n || status.receivedAt === 0n) return {status: "uninitialised"};
+  const staleness = blockTimestamp > status.ethTimestamp ? blockTimestamp - status.ethTimestamp : 0n;
+  if (staleness > maxStaleness) return {status: "stale", price: status.price, ethTimestamp: status.ethTimestamp, staleness};
+  return {status: "live", price: status.price, ethTimestamp: status.ethTimestamp, receivedAt: status.receivedAt};
+}
+
+/** Computes Curve StableSwap-NG `min_dy` with bounded slippage (5..300 bps, never zero). */
+export function curveMinOut(quotedOut: bigint, slippageBps: bigint): bigint {
+  if (quotedOut <= 0n) throw new Error("No Curve output was quoted.");
+  if (slippageBps < 5n || slippageBps > 300n) throw new Error("Slippage must be between 0.05% and 3%.");
+  const minOut = (quotedOut * (10_000n - slippageBps)) / 10_000n;
+  if (minOut <= 0n) throw new Error("Curve output after slippage is zero.");
+  return minOut;
+}
+
+/** Builds Curve StableSwap-NG `exchange(i, j, dx, min_dy, receiver)` calldata on Base. */
+export function buildCurveSwapCalldata(params: {
+  pool: Address;
+  i: 0 | 1;
+  j: 0 | 1;
+  dx: bigint;
+  minDy: bigint;
+  receiver: Address;
+}): {to: Address; data: Hex} {
+  const pool = baseAddress(params.pool, "curvePool");
+  const receiver = baseAddress(params.receiver, "receiver");
+  if ((params.i !== 0 && params.i !== 1) || (params.j !== 0 && params.j !== 1) || params.i === params.j) {
+    throw new Error("Curve swap coin indices must differ and be 0 or 1.");
+  }
+  if (params.dx <= 0n || params.dx >= 1n << 256n || params.minDy <= 0n || params.minDy >= 1n << 256n) {
+    throw new Error("Curve swap amounts must be positive uint256 values.");
+  }
+  const data = encodeFunctionData({
+    abi: CURVE_STABLESWAP_NG_ABI,
+    functionName: "exchange",
+    args: [BigInt(params.i), BigInt(params.j), params.dx, params.minDy, receiver],
+  });
+  return {to: pool, data};
+}
+
+export function baseBindingId(bindings: BaseBridgeBindings): Hex {
+  return keccak256(new TextEncoder().encode(JSON.stringify(bindings)));
+}
+
+/**
+ * Parses Phase-1 core Base bindings (`adapter`, `oft`, start blocks, and code hashes) without requiring
+ * Phase-2 Curve pool or buy/deposit composer addresses (`WEB-E01`). Also validates full Phase-2 payloads cleanly.
+ */
+export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Base bridge deployment bindings are unavailable.");
+  }
+  const v = value as Record<string, unknown>;
+  const adapter = baseAddress(v.adapter, "adapter");
+  const oft = baseAddress(v.oft, "oft");
+  if (adapter.toLowerCase() !== BASE_BRIDGE.ethereumShareAdapter.toLowerCase()) {
+    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_BRIDGE.ethereumShareAdapter}.`);
+  }
+  const optionalNames = ["buyComposer", "depositComposer", "curvePool", "curveAdapter"] as const;
+  const optional: Partial<Record<typeof optionalNames[number], Address>> = {};
+  for (const k of optionalNames) {
+    if (v[k] !== undefined && v[k] !== null) optional[k] = baseAddress(v[k], k);
+  }
+  const canonical = new Set(BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()));
+  const all = [adapter, oft, ...Object.values(optional)].map((a) => a.toLowerCase());
+  if (new Set(all).size !== all.length || all.some((a) => canonical.has(a))) {
+    throw new Error("Base bridge deployment addresses overlap.");
+  }
+  if (!v.codeHashes || typeof v.codeHashes !== "object" || Array.isArray(v.codeHashes)) {
+    throw new Error("Base runtime code bindings are missing.");
+  }
+  const rawHashes = v.codeHashes as Record<string, unknown>;
+  const adapterHash = baseHash(rawHashes.adapter, "adapter code hash");
+  const oftHash = baseHash(rawHashes.oft, "oft code hash");
+  if (adapterHash === oftHash) {
+    throw new Error("Base runtime code hashes must be distinct per contract.");
+  }
+  const ethStart = baseUint(v.ethereumStartBlock, "Ethereum start block", 64);
+  const baseStart = baseUint(v.baseStartBlock, "Base start block", 64);
+  if (ethStart === 0n || baseStart === 0n) throw new Error("Base bridge start blocks must be greater than zero.");
+  return {
+    adapter,
+    oft,
+    ...optional,
+    codeHashes: {adapter: adapterHash, oft: oftHash},
+    ethereumStartBlock: ethStart.toString(),
+    baseStartBlock: baseStart.toString(),
+  };
+}
+
+/** Parses and validates Base bridge + Curve deployment JSON. Refuses missing, unpinned adapter, overlapping, or duplicate codeHash entries. */
+export function parseBaseBindings(value: unknown): BaseBridgeBindings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Base bridge deployment bindings are unavailable.");
+  }
+  const v = value as Record<string, unknown>;
+  const names = ["adapter", "oft", "buyComposer", "depositComposer", "curvePool", "curveAdapter"] as const;
+  const addresses = Object.fromEntries(names.map((k) => [k, baseAddress(v[k], k)])) as Pick<BaseBridgeBindings, typeof names[number]>;
+  if (addresses.adapter.toLowerCase() !== BASE_BRIDGE.ethereumShareAdapter.toLowerCase()) {
+    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_BRIDGE.ethereumShareAdapter}.`);
+  }
+  const canonical = new Set(BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()));
+  const all = Object.values(addresses).map((a) => a.toLowerCase());
+  if (new Set(all).size !== names.length || all.some((a) => canonical.has(a))) {
+    throw new Error("Base bridge deployment addresses overlap.");
+  }
+  if (!v.codeHashes || typeof v.codeHashes !== "object" || Array.isArray(v.codeHashes)) {
+    throw new Error("Base runtime code bindings are missing.");
+  }
+  const codeHashes = Object.fromEntries(
+    names.map((k) => [k, baseHash((v.codeHashes as Record<string, unknown>)[k], `${k} code hash`)]),
+  ) as BaseBridgeBindings["codeHashes"];
+  if (new Set(Object.values(codeHashes)).size !== names.length) {
+    throw new Error("Base runtime code hashes must be distinct per contract.");
+  }
+  if ((v.usdcIndex !== 0 && v.usdcIndex !== 1) || (v.susdfrIndex !== 0 && v.susdfrIndex !== 1) || v.usdcIndex === v.susdfrIndex) {
+    throw new Error("Base Curve coin indices are invalid.");
+  }
+  const stakeRouteId = baseUint(v.stakeRouteId, "stake route").toString();
+  const ethStart = baseUint(v.ethereumStartBlock, "Ethereum start block", 64);
+  const baseStart = baseUint(v.baseStartBlock, "Base start block", 64);
+  if (ethStart === 0n || baseStart === 0n) throw new Error("Base bridge start blocks must be greater than zero.");
+  return {
+    ...addresses,
+    codeHashes,
+    usdcIndex: v.usdcIndex,
+    susdfrIndex: v.susdfrIndex,
+    stakeRouteId,
+    ethereumStartBlock: ethStart.toString(),
+    baseStartBlock: baseStart.toString(),
+  };
+}
+
+/** Returns true if `composer` collides with any Base canonical address or configured deployment binding. */
+export function baseRedeemComposerOverlaps(composer: Address, bindings: BaseCoreBindings): boolean {
+  const taken = new Set(
+    [
+      ...BASE_CANONICAL_ADDRESSES,
+      bindings.adapter,
+      bindings.oft,
+      ...(bindings.buyComposer ? [bindings.buyComposer] : []),
+      ...(bindings.depositComposer ? [bindings.depositComposer] : []),
+      ...(bindings.curvePool ? [bindings.curvePool] : []),
+      ...(bindings.curveAdapter ? [bindings.curveAdapter] : []),
+    ].map((a) => a.toLowerCase()),
+  );
+  return taken.has(composer.toLowerCase());
+}
+
+/** Extracts a trimmed non-empty error string from a failed JSON response payload. */
+export function baseApiErrorMessage(json: unknown, fallback: string): string {
+  const raw = json && typeof json === "object" ? (json as {message?: unknown}).message : undefined;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : fallback;
+}

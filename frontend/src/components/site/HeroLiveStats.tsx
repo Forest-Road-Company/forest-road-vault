@@ -26,8 +26,10 @@ import {
 } from "@/config/contracts";
 import { BRIDGE_ABI, CONTROLLER_ABI, ERC20_ABI, RESERVES_ABI } from "@/lib/abi";
 import { fmtAmount } from "@/lib/format";
+import { formatYieldPercent } from "@/lib/liveYield";
 import { SECTORS } from "@/lib/verticals";
 import { formatPollCadence, PROTOCOL_POLL } from "@/lib/polling";
+import { useLiveYield } from "@/components/site/useLiveYield";
 
 const receivable = SECTORS.filter(
   (v) => v.collateralModel === "receivable",
@@ -41,6 +43,7 @@ const STRUCTURE = [
 ];
 
 export function HeroLiveStats() {
+  const liveYield = useLiveYield();
   const { data } = useReadContracts({
     allowFailure: true,
     batchSize: 65_536,
@@ -87,8 +90,14 @@ export function HeroLiveStats() {
         ? val(1)
         : undefined;
   const facilities = val(2);
+  const netApyValue =
+    liveYield.phase === "ready" ? formatYieldPercent(liveYield.data.netApyBps) : "–";
 
   const live = [
+    {
+      label: "sUSDfr net APY",
+      value: netApyValue,
+    },
     {
       label: "supply",
       value: supply !== undefined ? `${fmtAmount(supply, 18, 0)} USDfr` : "–",
@@ -110,6 +119,18 @@ export function HeroLiveStats() {
         {/* A div in a dl must hold its dt before its dd, so the term leads in
             the DOM and the figure is ordered above it visually. Emitting the
             value first would announce a figure with no term in front of it. */}
+        <div className="flex flex-col">
+          <dt className="running-head order-2 mt-2.5">
+            Current net APY <span className="font-normal opacity-75">(variable)</span>
+          </dt>
+          <dd
+            data-figure
+            className="display order-1 text-[32px] leading-none text-on-navy md:text-[38px]"
+            title="Current indicative net sUSDfr APY derived from live performing credit facilities after protocol and vault fees; variable, not guaranteed."
+          >
+            {netApyValue}
+          </dd>
+        </div>
         {STRUCTURE.map((s) => (
           <div key={s.label} className="flex flex-col">
             <dt className="running-head order-2 mt-2.5">{s.label}</dt>

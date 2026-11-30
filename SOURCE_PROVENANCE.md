@@ -4,6 +4,16 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 30 November 2026 Frontend & Build-Gate Refresh
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Exact allowlisted export (parked KYC routes excluded). Withholds `frontend/src/lib/bscDeploymentManifest.test.ts` because it imports withheld manifest fixtures and `bsc-bridge/deployments/bsc-mainnet.json`. Includes BSC/Base switch-gated UI/API surfaces (all switches OFF in production), RPC polling efficiency fixes, continuous live `/api/yield` APY display, and 4-round-audited website tester UX/wallet/gas-scoping fixes. |
+| `tools/frontend-env-from-manifest.mjs`, `tools/lib/bsc-deployment-manifest-lib.mjs`, `tools/lib/bsc-manifest-pin.mjs` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Build-gate dependencies required by `frontend/package.json` `prebuild` (no secrets, deployer addresses, or private infrastructure identifiers). |
+| `contracts/deployments/fixtures/morpho-collateral-points-parity.json` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Synthetic mathematical points-parity test fixture required by published `frontend/src/lib/morphoPoints.test.ts`. |
+
+Standalone verification inside this public repository tree (`5b16034e`): `tsc --noEmit` (`0`), `eslint` (`0`), `audit-logic-test.mts` (`ALL PASS`, 3 partial-checkout skips), Vitest **`157/157` runnable files (`2,456/2,456` runnable tests PASS**; `baseAbiSync.test.ts` and `bscAbiSync.test.ts` cleanly skip when withheld `base-bridge/out` and `bsc-bridge/out` are absent), `prebuild` manifest gate PASS, production webpack build (`62/62` static pages) + `check-bundle-rpc-secrets --expect-proxy` (`0` matches), and **`42/42` server route integration tests** PASS. Secret/allowlist scan: `0` leaks.
+
 ## 25 November 2026 Documentation & Frontend Refresh
 
 | Surface | Private Source Commit | Scope & Transformation |

@@ -1,0 +1,74 @@
+/** Server-only switches and deployment inputs for the BNB Chain redemption and Morpho features.
+ *  Every switch defaults OFF; a missing or malformed input disables the feature rather than guessing. */
+import type {Address, Hex} from "viem";
+import {address, hash, uint, type BridgeBindings} from "./bscBridge";
+import {BridgeUnavailable, loadBscBridgeBase, loadBscBuyTrackingConfig} from "./bscBuy.server";
+import {bridgeNetworkFor} from "./bscNetworks";
+import {bscMarketLaunch, bscMorphoReadTargets, parseBscMorphoConfig, type BscMarketLaunch, type BscMorphoConfig} from "./bscMorphoMarket";
+import {BSC_USDT, BSC_USDT_POOL} from "./bscRedeem";
+
+type Env = Readonly<Record<string, string | undefined>>;
+export type RedeemDeployment = {composer: Address; composerCodeHash: Hex; ethereumStartBlock: bigint};
+export type BscRedeemConfig = ReturnType<typeof loadBscBridgeBase> & {redeem: RedeemDeployment};
+export type BscMorphoServerConfig = ReturnType<typeof loadBscBridgeBase> & {market: BscMorphoConfig; launch: BscMarketLaunch};
+
+function mainnetProfile(env: Env) {
+  const network = bridgeNetworkFor(env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE);
+  return !network.testnet && env.NEXT_PUBLIC_CHAIN_ID === String(network.ethereumChainId);
+}
+
+export function parseRedeemDeployment(raw: unknown, bindings: BridgeBindings): RedeemDeployment {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new BridgeUnavailable("The BNB Chain redemption deployment has not been configured.");
+  const v = raw as Record<string, unknown>;
+  const composer = address(v.composer, "composer");
+  const taken = [bindings.adapter, bindings.oft, bindings.buyComposer, bindings.depositComposer, bindings.directRoute, bindings.stakeRoute, bindings.usdtSwapper, bindings.v3Quoter];
+  if (taken.some(a => a.toLowerCase() === composer.toLowerCase())) throw new BridgeUnavailable("The redemption composer overlaps another bridge contract.");
+  return {composer, composerCodeHash: hash(v.composerCodeHash), ethereumStartBlock: uint(v.ethereumStartBlock, "Ethereum start block", 64)};
+}
+
+/** The redemption's identity and status (owner decision W-D4 (1), BP-W2-10): NEXT_PUBLIC_BSC_REDEEM (build), the mainnet
+ *  profile and the deployment, but not BSC_REDEEM_ENABLED, which gates new quotes only. An owner can always see a sent
+ *  request and recover it. Do not turn the build switch off while redemptions are in flight. */
+export function loadBscRedeemTrackingConfig(env: Env = process.env): BscRedeemConfig {
+  if (env.NEXT_PUBLIC_BSC_REDEEM !== "true" || !mainnetProfile(env)) throw new BridgeUnavailable("BNB Chain redemption is not enabled.");
+  const base = loadBscBridgeBase(env);
+  const raw = env.BSC_REDEEM_DEPLOYMENT_JSON;
+  if (!raw || raw.length > 4096) throw new BridgeUnavailable("The BNB Chain redemption deployment has not been configured.");
+  return {...base, redeem: parseRedeemDeployment(JSON.parse(raw), base.bindings)};
+}
+
+/** BSC_REDEEM_ENABLED (server) and NEXT_PUBLIC_BSC_REDEEM (build) must both be "true", on the mainnet profile. */
+export function loadBscRedeemConfig(env: Env = process.env): BscRedeemConfig {
+  if (env.BSC_REDEEM_ENABLED !== "true" || env.NEXT_PUBLIC_BSC_REDEEM !== "true" || !mainnetProfile(env)) {
+    throw new BridgeUnavailable("BNB Chain redemption is not enabled.");
+  }
+  const base = loadBscBridgeBase(env);
+  const raw = env.BSC_REDEEM_DEPLOYMENT_JSON;
+  if (!raw || raw.length > 4096) throw new BridgeUnavailable("The BNB Chain redemption deployment has not been configured.");
+  return {...base, redeem: parseRedeemDeployment(JSON.parse(raw), base.bindings)};
+}
+
+/** NEXT_PUBLIC_BSC_MORPHO (build) and a configured market. The two entry switches only open new positions. */
+export function loadBscMorphoConfig(env: Env = process.env): BscMorphoServerConfig {
+  if (env.NEXT_PUBLIC_BSC_MORPHO !== "true" || !mainnetProfile(env)) throw new BridgeUnavailable("The BNB Chain market is not enabled.");
+  const base = loadBscBridgeBase(env);
+  const raw = env.BSC_MORPHO_MARKET_JSON;
+  if (!raw || raw.length > 4096) throw new BridgeUnavailable("The BNB Chain market has not been configured.");
+  let market: BscMorphoConfig;
+  try {market = parseBscMorphoConfig(JSON.parse(raw));} catch {throw new BridgeUnavailable("The BNB Chain market configuration is invalid.");}
+  if (market.oracle.toLowerCase() === base.bindings.oft.toLowerCase()) throw new BridgeUnavailable("The BNB Chain market configuration is invalid.");
+  return {...base, market, launch: bscMarketLaunch(env)};
+}
+
+/** The browser's BNB Chain read proxy: available while any BNB Chain feature is enabled, and only for the
+ *  contracts those features read. */
+export function loadBscReadAccess(env: Env = process.env): {config: ReturnType<typeof loadBscBridgeBase>; targets: Address[]} {
+  const targets: Address[] = [];
+  let config: ReturnType<typeof loadBscBridgeBase> | null = null;
+  // Tracking configurations (AE-W-03): recovery of a saved transfer reads through here while new purchases are closed.
+  try {config = loadBscBuyTrackingConfig(env);} catch {/* The buy build switch may be off while another feature is on. */}
+  try {const redeem = loadBscRedeemTrackingConfig(env); config ??= redeem; targets.push(BSC_USDT, BSC_USDT_POOL);} catch {/* Off or unconfigured. */}
+  try {const morpho = loadBscMorphoConfig(env); config ??= morpho; targets.push(...bscMorphoReadTargets(morpho.market));} catch {/* Off or unconfigured. */}
+  if (!config) throw new BridgeUnavailable("BSC reads are unavailable.");
+  return {config, targets};
+}

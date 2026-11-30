@@ -8,7 +8,7 @@
  * `onShowBuy` points addresses that are not KYC-verified back to that route.
  */
 
-import {useState} from "react";
+import {useId, useState} from "react";
 import {parseUnits} from "viem";
 import {useAccount, useReadContract} from "wagmi";
 import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
@@ -22,7 +22,17 @@ const STABLE_DECIMALS = 6;
 const FAUCET_AMOUNT = parseUnits("10000", STABLE_DECIMALS);
 const POLL = ACCOUNT_POLL;
 
-export function MintCard({writesEnabled, chainOk}: {writesEnabled: boolean; chainOk: boolean}) {
+export function MintCard({
+  writesEnabled,
+  chainOk,
+  chainBlockReason,
+  onRecheckRpc,
+}: {
+  writesEnabled: boolean;
+  chainOk: boolean;
+  chainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
+}) {
   return (
     <div className="panel flex h-full flex-col p-6">
       <div className="flex items-baseline justify-between">
@@ -31,7 +41,12 @@ export function MintCard({writesEnabled, chainOk}: {writesEnabled: boolean; chai
           {STABLE_SYMBOL} → USDfr
         </p>
       </div>
-      <MintForm writesEnabled={writesEnabled} chainOk={chainOk} />
+      <MintForm
+        writesEnabled={writesEnabled}
+        chainOk={chainOk}
+        chainBlockReason={chainBlockReason}
+        onRecheckRpc={onRecheckRpc}
+      />
     </div>
   );
 }
@@ -39,15 +54,26 @@ export function MintCard({writesEnabled, chainOk}: {writesEnabled: boolean; chai
 export function MintForm({
   writesEnabled,
   chainOk,
+  chainBlockReason,
+  onRecheckRpc,
   onShowBuy,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
+  chainBlockReason?: string | null;
+  onRecheckRpc?: () => void;
   /** Selects the Buy tab, the route for addresses the mint gate turns away. */
   onShowBuy?: () => void;
 }) {
   const {address} = useAccount();
+  const chainBlockId = useId();
   const [amount, setAmount] = useState("");
+  const [approvalConfirmed, setApprovalConfirmed] = useState(false);
+  const [stepOwner, setStepOwner] = useState(address);
+  if (stepOwner !== address) {
+    setStepOwner(address);
+    setApprovalConfirmed(false);
+  }
   const flow = useWriteFlow();
   const faucet = useWriteFlow();
 
@@ -82,14 +108,21 @@ export function MintForm({
   const canSubmit =
     writesEnabled && parsed !== null && parsed > 0n && allowance !== undefined && !flow.busy;
 
+  const changeAmount = (value: string) => {
+    setAmount(value);
+    setApprovalConfirmed(false);
+  };
+
   const act = () => {
     if (parsed === null) return;
+    setApprovalConfirmed(false);
     if (needsApproval) {
       flow.run({
         address: stable,
         abi: ERC20_ABI,
         functionName: "approve",
         args: [controller, parsed],
+        onSuccess: () => setApprovalConfirmed(true),
       });
     } else {
       flow.run({
@@ -101,6 +134,8 @@ export function MintForm({
       });
     }
   };
+  const showApprovalConfirmed =
+    approvalConfirmed && flow.status.phase === "success" && writesEnabled && parsed !== null && parsed > 0n;
 
   return (
     <>
@@ -141,16 +176,36 @@ export function MintForm({
 
       <AmountInput
         value={amount}
-        onChange={setAmount}
+        onChange={changeAmount}
         symbol={STABLE_SYMBOL}
         maxDecimals={STABLE_DECIMALS}
         disabled={!writesEnabled || flow.busy}
+        ariaDescribedBy={!chainOk && chainBlockReason ? chainBlockId : undefined}
         onMax={
           balance !== undefined && balance > 0n
-            ? () => setAmount(fmtAmount(balance, STABLE_DECIMALS, STABLE_DECIMALS).replace(/,/g, ""))
+            ? () => changeAmount(fmtAmount(balance, STABLE_DECIMALS, STABLE_DECIMALS).replace(/,/g, ""))
             : undefined
         }
       />
+
+      {!chainOk && chainBlockReason ? (
+        <p id={chainBlockId} role={onRecheckRpc ? "status" : undefined} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-snug text-ink-muted">
+          <span>{chainBlockReason}</span>
+          {onRecheckRpc ? (
+            <button type="button" onClick={onRecheckRpc} className="u-link text-accent">
+              Check again
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+
+      {needsApproval && !showApprovalConfirmed ? (
+        <p className="mt-3 text-[12px] leading-snug text-ink-muted">
+          Two-step action: <span className="font-medium text-ink">Step 1 of 2</span> approves{" "}
+          {STABLE_SYMBOL}; then click <span className="font-medium text-ink">Mint USDfr</span> to
+          complete.
+        </p>
+      ) : null}
 
       <ActionButton
         label={needsApproval ? `Approve ${STABLE_SYMBOL}` : "Mint USDfr"}
@@ -160,6 +215,25 @@ export function MintForm({
         onClick={act}
       />
       <StatusLine status={flow.status} />
+      {showApprovalConfirmed ? (
+        needsApproval ? (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-[12.5px] leading-snug text-ink-muted"
+          >
+            Step 1 of 2 confirmed — refreshing your updated {STABLE_SYMBOL} allowance…
+          </p>
+        ) : (
+          <p
+            role="status"
+            className="mt-2 rounded-card border border-accent/40 bg-accent-faint px-3.5 py-2.5 text-[12.5px] leading-snug text-ink"
+          >
+            <span className="font-semibold">Step 1 of 2 complete (approval confirmed).</span> No USDfr
+            has been minted yet — click <span className="font-semibold">Mint USDfr</span> above to
+            finish.
+          </p>
+        )
+      ) : null}
 
       {IS_TESTNET ? (
         <div className="mt-auto border-t border-line pt-4">

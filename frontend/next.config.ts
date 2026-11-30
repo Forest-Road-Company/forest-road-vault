@@ -210,6 +210,12 @@ export default function createNextConfig(phase: string): NextConfig {
 
   return {
     poweredByHeader: false,
+    env: {
+      NEXT_PUBLIC_BASE_BUY: process.env.NEXT_PUBLIC_BASE_BUY === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_PRIMARY_MINT: process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_REDEEM: process.env.NEXT_PUBLIC_BASE_REDEEM === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_MORPHO: process.env.NEXT_PUBLIC_BASE_MORPHO === "true" ? "true" : "false",
+    },
     turbopack: {
       root: process.cwd(),
     },

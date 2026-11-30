@@ -1,0 +1,89 @@
+{
+  "schema": "morpho-collateral-points-parity-v1",
+  "note": "PointsModule share points measured on a pinned mainnet fork (contracts/test/fork/MorphoCollateralPointsParityFork.t.sol) and replayed as Morpho collateral events by frontend/src/lib/morphoPoints.test.ts. Action kinds: 0 supply (holder receives), 1 withdraw (holder sends), 2 liquidate (holder sends; a real Morpho liquidation in the Morpho-mirrored schedule), 3 setRate(value), 4 setUSDfrMultiplier(value) (a multiplier-only epoch for shares), 5 read (value = expected pointsOfWallet). `at` is seconds after t0; actions run in array order.",
+  "forkBlock": 26073916,
+  "t0": 1790573999,
+  "genesisEpochStart": 1789764191,
+  "genesisRate": "1000000000000000000",
+  "wholeShares": {
+    "morphoMirrored": true,
+    "at": [
+      0,
+      864000,
+      4320000,
+      5184000,
+      6912000,
+      41472000,
+      41472000,
+      44064000,
+      45792000
+    ],
+    "kind": [
+      0,
+      0,
+      1,
+      3,
+      2,
+      5,
+      1,
+      0,
+      5
+    ],
+    "value": [
+      "1000000000000000000000000000",
+      "500000000000000000000000000",
+      "700000000000000000000000000",
+      "2000000000000000000",
+      "300000000000000000000000000",
+      "807612633181126331811261",
+      "500000000000000000000000000",
+      "200000000000000000000000000",
+      "815831811263318112633178"
+    ]
+  },
+  "oddAmounts": {
+    "morphoMirrored": false,
+    "at": [
+      17,
+      259207,
+      259207,
+      864003,
+      864003,
+      864003,
+      1728001,
+      3888011,
+      3888011,
+      34560001,
+      34560001,
+      43200005
+    ],
+    "kind": [
+      0,
+      0,
+      1,
+      3,
+      0,
+      3,
+      4,
+      0,
+      5,
+      1,
+      5,
+      5
+    ],
+    "value": [
+      "1234567891234567891234567891",
+      "987654321098765432109876543",
+      "111111111111111111111111111",
+      "1500000000000000007",
+      "13",
+      "1250000000000000003",
+      "40000",
+      "0",
+      "117688318298635085707488",
+      "555555555555555555555555555",
+      "1618040201855446020553264",
+      "2006929268313263804483201"
+    ]
+  }
+}

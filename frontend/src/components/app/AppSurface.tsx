@@ -24,6 +24,9 @@ import {YieldPositionPanel} from "@/components/app/YieldPositionPanel";
 import {ACCOUNT_POLL, RPC_ALIGNMENT_POLL_MS} from "@/lib/polling";
 
 const POLL = ACCOUNT_POLL;
+/** Quick auto-retry delay when the initial wallet RPC probe hits a transient error or tip lag. */
+const RPC_ALIGNMENT_FAST_RETRY_MS = 5_000;
+const RPC_ALIGNMENT_MAX_FAST_RETRIES = 2;
 
 /**
  * What to do when the wallet reports the right chain but its own RPC fails or disagrees. A
@@ -53,8 +56,20 @@ export function AppSurface() {
 
   useEffect(() => {
     let cancelled = false;
+    let probeSeq = 0;
+    let fastRetryTimer: number | null = null;
+    let fastRetriesUsed = 0;
+
+    const clearFastRetry = () => {
+      if (fastRetryTimer !== null) {
+        window.clearTimeout(fastRetryTimer);
+        fastRetryTimer = null;
+      }
+    };
 
     async function checkRpcAlignment(showChecking: boolean) {
+      const seq = ++probeSeq;
+      clearFastRetry();
       if (!isConnected || !rightNetwork || !publicClient || !walletClient) {
         setRpcAlignment({phase: "idle"});
         return;
@@ -70,29 +85,53 @@ export function AppSurface() {
           requireExactTip: IS_LOCAL_FORK,
         },
       );
-      if (cancelled) return;
+      if (cancelled || seq !== probeSeq) return;
+      if (result.aligned) {
+        fastRetriesUsed = 0;
+        setRpcAlignment({phase: "aligned"});
+        return;
+      }
       setRpcAlignment(
-        result.aligned
-          ? {phase: "aligned"}
-          : result.reason === "wallet-chain"
-            ? {
-                phase: "mismatch",
-                reason: result.reason,
-                message: result.message,
-                walletChainId: result.walletChainId,
-              }
-            : {phase: "mismatch", reason: result.reason, message: result.message},
+        result.reason === "wallet-chain"
+          ? {
+              phase: "mismatch",
+              reason: result.reason,
+              message: result.message,
+              walletChainId: result.walletChainId,
+            }
+          : {phase: "mismatch", reason: result.reason, message: result.message},
       );
+      // Recover quickly from transient wallet/app RPC hiccups on initial connect instead of waiting 60s.
+      if (result.reason !== "wallet-chain" && fastRetriesUsed < RPC_ALIGNMENT_MAX_FAST_RETRIES) {
+        fastRetryTimer = window.setTimeout(() => {
+          fastRetryTimer = null;
+          if (!cancelled && seq === probeSeq && (typeof document === "undefined" || !document.hidden)) {
+            fastRetriesUsed += 1;
+            void checkRpcAlignment(false);
+          }
+        }, RPC_ALIGNMENT_FAST_RETRY_MS);
+      }
     }
 
     void checkRpcAlignment(true);
     const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void checkRpcAlignment(false);
     }, RPC_ALIGNMENT_POLL_MS);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void checkRpcAlignment(false);
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
+      clearFastRetry();
       window.clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [isConnected, publicClient, rightNetwork, walletClient, recheckRequest]);
 
@@ -112,6 +151,48 @@ export function AppSurface() {
   /** KYC-gated actions (mint, instant redeem only), mirrors the on-chain primary gate.
    *  Staking (vault deposit) is permissionless on-chain, so it uses chainOk, not this. */
   const writesEnabled = chainOk && kycAllowed === true;
+
+  /** Cause-accurate inline explanation for RPC mismatches (never blames the wallet when the app RPC failed). */
+  const rpcMismatchBlockReason =
+    rpcAlignment.phase !== "mismatch"
+      ? null
+      : rpcAlignment.reason === "app"
+        ? "App RPC check failed — writes are temporarily disabled."
+        : rpcAlignment.reason === "state"
+          ? "Wallet and app RPC disagree on chain state — writes are temporarily disabled."
+          : "Wallet RPC check failed — writes are temporarily disabled.";
+
+  /** Inline explanation passed down to write cards whose amount field is disabled until chainOk. */
+  const chainBlockReason = !isConnected
+    ? "Connect a wallet above to enter an amount."
+    : !rightNetwork || (rpcAlignment.phase === "mismatch" && rpcAlignment.reason === "wallet-chain")
+      ? `Switch your wallet to ${NETWORK_NAME} to enter an amount.`
+      : rpcMismatchBlockReason
+        ? rpcMismatchBlockReason
+        : !rpcReady
+          ? rpcAlignment.phase === "checking"
+            ? "Checking wallet RPC alignment…"
+            : "Initializing wallet connection…"
+          : null;
+
+  /** Inline explanation for BuyUsdfrPanel, where the amount field stays open for quoting even when !chainOk. */
+  const buyChainBlockReason = !isConnected
+    ? "Connect a wallet above to buy USDfr."
+    : !rightNetwork || (rpcAlignment.phase === "mismatch" && rpcAlignment.reason === "wallet-chain")
+      ? `Switch your wallet to ${NETWORK_NAME} to buy USDfr.`
+      : rpcMismatchBlockReason
+        ? rpcMismatchBlockReason
+        : !rpcReady
+          ? rpcAlignment.phase === "checking"
+            ? "Checking wallet RPC alignment…"
+            : "Initializing wallet connection…"
+          : null;
+
+  const canRecheckRpcInline =
+    isConnected &&
+    rightNetwork &&
+    rpcAlignment.phase === "mismatch" &&
+    rpcAlignment.reason !== "wallet-chain";
 
   return (
     /* `operate` puts this subtree in product-UI mode: one type family (no serif
@@ -135,7 +216,11 @@ export function AppSurface() {
         {isConnected ? (
           rightNetwork && !rpcReady ? (
             <span className="rounded-pill border border-line-strong px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
-              {rpcAlignment.phase === "checking" ? "checking RPC…" : "RPC check required"}
+              {rpcAlignment.phase === "checking"
+                ? "checking RPC…"
+                : rpcAlignment.phase === "idle"
+                  ? "initializing wallet…"
+                  : "RPC check required"}
             </span>
           ) : (
           kycLoading ? (
@@ -168,6 +253,7 @@ export function AppSurface() {
       {/* A wallet proved to be on another chain gets the switch banner, not a mismatch: it
           is the one cause the page can repair. */}
       <NetworkBanner
+        bscBuyContext
         walletChainId={rpcAlignment.phase === "mismatch" ? rpcAlignment.walletChainId : undefined}
         onSwitched={recheckRpc}
       />
@@ -252,10 +338,25 @@ export function AppSurface() {
           <div className="app-action-grid mt-8 grid gap-5">
             {/* Mainnet: Buy through the Uniswap pool (any address, the default tab) or Mint 1:1
                 (KYC-verified). A testnet has no pool and shows the mint card alone. */}
-            <GetUsdfrCard writesEnabled={writesEnabled} chainOk={chainOk} />
+            <GetUsdfrCard
+              writesEnabled={writesEnabled}
+              chainOk={chainOk}
+              chainBlockReason={chainBlockReason}
+              buyChainBlockReason={buyChainBlockReason}
+              onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+            />
             {/* Staking is permissionless on-chain (2026-07-14), gate on network only, not KYC. */}
-            <StakeCard writesEnabled={chainOk} />
-            <RedeemCard writesEnabled={writesEnabled} chainOk={chainOk} />
+            <StakeCard
+              writesEnabled={chainOk}
+              chainBlockReason={chainBlockReason}
+              onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+            />
+            <RedeemCard
+              writesEnabled={writesEnabled}
+              chainOk={chainOk}
+              chainBlockReason={chainBlockReason}
+              onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+            />
           </div>
         </section>
       </div>

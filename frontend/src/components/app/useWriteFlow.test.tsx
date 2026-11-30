@@ -66,6 +66,22 @@ describe("Morpho quote guard at the actual wallet handoff", () => {
     expect(harness.write).toHaveBeenCalledWith(expect.objectContaining({gas: 800_000n}));
   });
 
+  it("omits cold relief rebuild headroom when skipReliefGasHeadroom is true, keeping the +300k points margin", async () => {
+    harness.wait.mockResolvedValue({status: "success", transactionHash: HASH});
+    const {result} = renderHook(() => useWriteFlow());
+    await act(async () => {await result.current.run({...INPUT, skipReliefGasHeadroom: true});});
+    expect(harness.write).toHaveBeenCalledWith(expect.objectContaining({gas: 800_000n}));
+  });
+
+  it("honors minimumGas and value when provided", async () => {
+    harness.wait.mockResolvedValue({status: "success", transactionHash: HASH});
+    const {result} = renderHook(() => useWriteFlow());
+    await act(async () => {await result.current.run({...INPUT, value: 123n, minimumGas: 4_000_000n});});
+    expect(harness.simulate).toHaveBeenCalledWith(expect.objectContaining({value: 123n}));
+    expect(harness.estimate).toHaveBeenCalledWith(expect.objectContaining({value: 123n}));
+    expect(harness.write).toHaveBeenCalledWith(expect.objectContaining({gas: 4_000_000n}));
+  });
+
   it.each(["simulation", "gas estimation"])("does not open the wallet when the quote expires during %s", async stage => {
     vi.useFakeTimers({toFake: ["Date"]});vi.setSystemTime(1_000);
     const quote = {issuedAt: 1_000, expiresAt: 301_000};
@@ -152,6 +168,118 @@ describe("the real write-flow hook after a Buy broadcast", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); await running; });
     expect(harness.wait).toHaveBeenCalledTimes(1);
     expect(result.current.busy, "another Buy remains locked while the original hash is unresolved").toBe(true);
+  });
+
+  it("surfaces the delayed pending hint after 30s and lets unlockStopped transition a stopped tx to unknown", async () => {
+    let deliver!: (receipt: {status: "success"; transactionHash: `0x${string}`}) => void;
+    harness.wait.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+    const onSuccess = vi.fn();
+    vi.useFakeTimers();
+    const {result} = renderHook(() => useWriteFlow());
+    let running!: Promise<void>;
+    act(() => { running = result.current.run({...INPUT, onSuccess}); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.status).toEqual({phase: "pending", hash: HASH});
+
+    // Cannot unlock before stopWaiting.
+    act(() => result.current.unlockStopped());
+    expect(result.current.status).toEqual({phase: "pending", hash: HASH});
+
+    // After 30s, delayed becomes true so the user sees the explorer link + Stop checking control.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.status).toEqual({phase: "pending", hash: HASH, delayed: true});
+
+    act(() => result.current.stopWaiting());
+    expect(result.current.status).toEqual({phase: "pending", hash: HASH, delayed: true, stopped: true});
+    expect(result.current.busy).toBe(true);
+
+    // Explicit second confirmation unlocks to unknown (preserving hash) and refreshes queries once even on double-click.
+    act(() => {
+      result.current.unlockStopped();
+      result.current.unlockStopped();
+    });
+    expect(result.current.status).toEqual({phase: "unknown", hash: HASH});
+    expect(result.current.busy).toBe(false);
+    expect(harness.invalidate).toHaveBeenCalledTimes(1);
+
+    // A late receipt arriving after unlockStopped must not clobber status or fire onSuccess.
+    await act(async () => { deliver({status: "success", transactionHash: HASH}); await running; });
+    expect(result.current.status).toEqual({phase: "unknown", hash: HASH});
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("clears the 30s delayed hint timer immediately on unmount and ignores stopWaiting once a receipt is finalizing", async () => {
+    vi.useFakeTimers();
+    // 1. Unmount while pending clears the delayed-hint timer (no leaked timer).
+    harness.wait.mockImplementation(() => new Promise(() => undefined));
+    const first = renderHook(() => useWriteFlow());
+    act(() => { void first.result.current.run(INPUT); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(vi.getTimerCount()).toBe(1);
+    first.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 2. Receipt resolves after 30s, then stopWaiting is clicked during invalidateQueries -> receipt still completes.
+    let deliver!: (receipt: {status: "success"; transactionHash: `0x${string}`}) => void;
+    let finishInvalidate!: () => void;
+    harness.wait.mockImplementation(() => new Promise((resolve) => { deliver = resolve; }));
+    harness.invalidate.mockImplementation(() => new Promise<void>((resolve) => { finishInvalidate = resolve; }));
+    const onSuccess = vi.fn();
+    const second = renderHook(() => useWriteFlow());
+    let running!: Promise<void>;
+    act(() => { running = second.result.current.run({...INPUT, onSuccess}); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(second.result.current.status).toEqual({phase: "pending", hash: HASH, delayed: true});
+    await act(async () => { deliver({status: "success", transactionHash: HASH}); await vi.advanceTimersByTimeAsync(0); });
+    act(() => second.result.current.stopWaiting());
+    await act(async () => { finishInvalidate(); await running; });
+    expect(second.result.current.status).toEqual({phase: "success", hash: HASH});
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Corrovera BSC phase 2 review (19 Nov 2026), BP-W1-09, combined with LMV HV-09 (2,150,000 relief rebuild headroom):
+// every Ethereum write on the site goes through this hook, so what the wallet receives is asserted on the real hook.
+describe("what the wallet receives from the shared Ethereum write flow (Corrovera BP-W1-09)", () => {
+  // viem's simulateContract returns the request it simulated, value included only when one was given.
+  const echoSimulation = () => harness.simulate.mockImplementation(async (p: Record<string, unknown>) => ({
+    request: {address: p.address, abi: p.abi, functionName: p.functionName, args: p.args, account: p.account,
+      ...("value" in p ? {value: p.value} : {})},
+  }));
+  const handed = () => harness.write.mock.calls[0]![0] as Record<string, unknown>;
+
+  it("gas is the estimate plus 300,000, raised to a caller's minimum only when that is higher, on the build's chain", async () => {
+    echoSimulation();
+    harness.wait.mockResolvedValue({status: "success", transactionHash: HASH});
+    harness.estimate.mockResolvedValue(512_345n);
+    const {result} = renderHook(() => useWriteFlow());
+    // 512,345 estimate + 300,000 points hook headroom + 2,150,000 LMV cold relief rebuild headroom = 2,962,345.
+    await act(async () => { await result.current.run(INPUT); });
+    expect(harness.write).toHaveBeenCalledTimes(1);
+    expect(handed().gas).toBe(2_962_345n);
+    expect(handed().chainId).toBe(11155111);
+    expect(handed()).toMatchObject({address: ASSET_ADDRESS, functionName: "transfer", args: [OWNER, 1n]});
+    harness.write.mockClear();
+    await act(async () => { await result.current.run({...INPUT, minimumGas: 2_962_344n}); });
+    expect(handed().gas, "a minimum below the sized gas changes nothing").toBe(2_962_345n);
+    harness.write.mockClear();
+    await act(async () => { await result.current.run({...INPUT, minimumGas: 4_000_000n}); });
+    expect(handed().gas, "a higher minimum is what the wallet gets").toBe(4_000_000n);
+  });
+
+  it("a value reaches the simulation, the estimate and the wallet only when one is given, and is never invented", async () => {
+    echoSimulation();
+    harness.wait.mockResolvedValue({status: "success", transactionHash: HASH});
+    const {result} = renderHook(() => useWriteFlow());
+    await act(async () => { await result.current.run(INPUT); });
+    expect("value" in (harness.simulate.mock.calls[0]![0] as object), "no value simulated").toBe(false);
+    expect("value" in (harness.estimate.mock.calls[0]![0] as object), "no value estimated").toBe(false);
+    expect("value" in handed(), "no value handed to the wallet").toBe(false);
+    for (const call of [harness.simulate, harness.estimate, harness.write]) call.mockClear();
+    await act(async () => { await result.current.run({...INPUT, value: 7n}); });
+    expect((harness.simulate.mock.calls[0]![0] as {value?: bigint}).value).toBe(7n);
+    expect((harness.estimate.mock.calls[0]![0] as {value?: bigint}).value).toBe(7n);
+    expect(handed().value).toBe(7n);
   });
 });
 
