@@ -8,7 +8,7 @@ repository.
 
 | Surface | Private Source Commit | Scope & Transformation |
 |---|---|---|
-| `frontend/` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Exact allowlisted export (parked KYC routes excluded). Withholds `frontend/src/lib/bscDeploymentManifest.test.ts` because it imports withheld manifest fixtures and `bsc-bridge/deployments/bsc-mainnet.json`. Includes BSC/Base switch-gated UI/API surfaces (all switches OFF in production), RPC polling efficiency fixes, continuous live `/api/yield` APY display, and 4-round-audited website tester UX/wallet/gas-scoping fixes. |
+| `frontend/` | `87d29636b4d933318fda61d30578e6aeae0671a7` | Exact allowlisted export (parked KYC routes excluded). Withholds `frontend/src/lib/bscDeploymentManifest.test.ts` because it imports withheld manifest fixtures and `bsc-bridge/deployments/bsc-mainnet.json`. Includes BSC/Base switch-gated UI/API surfaces (all switches OFF in production), RPC polling efficiency fixes, continuous live `/api/yield` APY display, 4-round-audited website tester UX/wallet/gas-scoping fixes (`5b16034e`), and the 30 Nov `/docs/status` refresh (`87d29636`, Facility #16, executed Stage 1/`FRV-010`/`FRV-BASE-01`, and submitted Stage 2 proposal `0x9392…3c1a`). |
 | `tools/frontend-env-from-manifest.mjs`, `tools/lib/bsc-deployment-manifest-lib.mjs`, `tools/lib/bsc-manifest-pin.mjs` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Build-gate dependencies required by `frontend/package.json` `prebuild` (no secrets, deployer addresses, or private infrastructure identifiers). |
 | `contracts/deployments/fixtures/morpho-collateral-points-parity.json` | `5b16034eec7d3c3364c4c9cea4ffbbb8dbd7c0a3` | Synthetic mathematical points-parity test fixture required by published `frontend/src/lib/morphoPoints.test.ts`. |
 
