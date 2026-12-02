@@ -12,7 +12,8 @@ function BscPosition(){
   const network=getBridgeNetwork();
   const {address:owner}=useAccount();
   const [value,setValue]=useState<{owner:string;balance:bigint;value:bigint;ethereumBlock:bigint;bscBlock:bigint}|null>(null);
-  const [error,setError]=useState(false);
+  const [errorOwner,setErrorOwner]=useState<string|null>(null);
+  const error=Boolean(owner && errorOwner===owner.toLowerCase());
   useEffect(()=>{
     if(!owner)return;const controller=new AbortController();let running=false;
     const read=async()=>{
@@ -22,8 +23,8 @@ function BscPosition(){
         if(address(raw.account).toLowerCase()!==owner.toLowerCase())throw new Error("Position wallet changed");
         const e=raw.ethereumBlock as Record<string,unknown>,s=raw.bscBlock as Record<string,unknown>;
         const next={owner,balance:uint(raw.balance,"BSC balance"),value:uint(raw.value,"position value"),ethereumBlock:uint(e?.number,"Ethereum block",64),bscBlock:uint(s?.number,"BSC block",64)};
-        if(!controller.signal.aborted){setValue(next);setError(false);}
-      }catch{if(!controller.signal.aborted)setError(true);}finally{running=false;}
+        if(!controller.signal.aborted){setValue(next);setErrorOwner(null);}
+      }catch{if(!controller.signal.aborted)setErrorOwner(owner.toLowerCase());}finally{running=false;}
     };
     const onVisibility=()=>{if(!document.hidden)void read();};
     if(typeof document!=="undefined")document.addEventListener("visibilitychange",onVisibility);

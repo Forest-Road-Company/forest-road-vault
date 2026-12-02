@@ -261,16 +261,17 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       nonce: `0x${"00".repeat(31)}01`,
       finalityThresholdExecuted: 1000,
       expirationBlock: "0",
+      composer: A7,
     });
 
-    // WEB-E04: Expired Fast Transfer attestation (expirationBlock <= currentSourceBlock) is never reported as "complete".
+    // WEB-E04: Expired Fast Transfer attestation (expirationBlock <= currentDestinationBlock) is never reported as "complete".
     const expiringFastMsg = buildCctpV2Message(A7, 0, 6, A1, {finalityExecuted: 1000, expirationBlock: 25_000_000n});
     const expired = await fetchBaseIrisStatus(
       "https://iris-api.circle.com",
       0,
       txHash,
       async () => new Response(JSON.stringify({messages: [{status: "complete", message: expiringFastMsg, attestation: VALID_ATT}]}), {status: 200}),
-      {composer: A7, currentSourceBlock: 25_000_000n},
+      {composer: A7, currentDestinationBlock: 25_000_000n},
     );
     expect(expired).toEqual({status: "expired", expirationBlock: "25000000"});
     const stdReattested = buildCctpV2Message(A7, 0, 6, A1, {finalityExecuted: 2000, expirationBlock: 25_000_000n});
@@ -279,7 +280,7 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       0,
       txHash,
       async () => new Response(JSON.stringify({messages: [{status: "complete", message: stdReattested, attestation: VALID_ATT}]}), {status: 200}),
-      {composer: A7, currentSourceBlock: 26_000_000n},
+      {composer: A7, currentDestinationBlock: 26_000_000n},
     );
     expect(stdOk.status).toBe("complete");
 
@@ -325,6 +326,7 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       nonce: `0x${"00".repeat(31)}01`,
       finalityThresholdExecuted: 1000,
       expirationBlock: "0",
+      composer: A7,
     });
 
     // Normalizes response stream faults to BridgeUnavailable and enforces burn header fields.
@@ -372,6 +374,7 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       nonce: `0x${"00".repeat(31)}01`,
       finalityThresholdExecuted: 1000,
       expirationBlock: "0",
+      composer: A7,
     });
 
     // Rejects unexpected hookData or malformed burn bounds when composer filter is supplied on Ethereum domain 0 (R3C-03).

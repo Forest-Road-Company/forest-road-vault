@@ -98,11 +98,19 @@ export default async function AuditReportPage({
             </>
           )}{" "}
           It reviews the source at the baseline below, which is not necessarily identical to
-          the code deployed on any network. Forest Road Vault is live on Ethereum mainnet; its
-          Solana curator vault remains on devnet and BSC has its own deployment status. An open
-          finding applies only to the product, version and deployment state named by this review.
-          Each review&apos;s scope bounds what its clean result is worth. Nothing here is a
-          securities-law representation; token characterization is a matter for counsel.
+          the code deployed on any network. Forest Road Vault is live on Ethereum mainnet; BNB
+          Chain Phase 1 OFT is live while Phase 2 and market surfaces remain staged behind
+          governance and launch gates; Base OFT, rate feed, Curve pool, and Morpho market are
+          live on-chain while website switches remain off pending post-Stage-2 activation;
+          Solana Day-0 native bridge contracts are deployed paused ahead of timelocked governance
+          FRV-SOL-01; and the Solana curator vault remains on devnet. See{" "}
+          <Link href="/docs/status" className="u-link text-accent">
+            Live deployment status
+          </Link>{" "}
+          for current state. An open finding applies only to the product, version and deployment
+          state named by this review. Each review&apos;s scope bounds what its clean result is
+          worth. Nothing here is a securities-law representation; token characterization is a
+          matter for counsel.
         </p>
       </div>
 

@@ -2,7 +2,16 @@
  * Exact Base bridge, Circle CCTP V2 composer, and Curve StableSwap-NG calldata and switches.
  * No wallet, transport, or deployment side effects. Every build switch defaults OFF (`=== "true"` only).
  */
-import {encodeAbiParameters, encodeFunctionData, getAddress, isAddress, keccak256, pad, parseAbi, zeroAddress, type Address, type Hex} from "viem";
+import {decodeAbiParameters, decodeErrorResult, encodeAbiParameters, encodeFunctionData, getAddress, isAddress, keccak256, pad, parseAbi, zeroAddress, type Abi, type Address, type Hex} from "viem";
+import {PROTOCOL_ERRORS} from "./abi";
+import {ERROR_MESSAGES} from "./errors";
+export {
+  baseBuyBuildEnabled,
+  basePrimaryMintBuildEnabled,
+  baseRedeemBuildEnabled,
+  baseMorphoBuildEnabled,
+  baseBridgeBuildEnabled,
+} from "./multichainFlags";
 
 export const BASE_BRIDGE = {
   ethereumChain: 1,
@@ -22,6 +31,7 @@ export const BASE_BRIDGE = {
   ethereumShareDust: 10n ** 18n,
   baseShareDust: 10n ** 12n,
   curveRateMaxStaleness: 129_600n,
+  cctpDeadlineSeconds: 3_600n,
   quoteLifetimeMs: 30_000,
   ethereumUsdc: getAddress("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
   baseUsdc: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
@@ -140,45 +150,158 @@ export const BASE_COMPOSER_VIEW_ABI = parseAbi([
   "function routes(uint256 routeId) view returns (address target, bool enabled, uint16 minNavBps)",
 ]);
 
-/** State-changing entrypoints on `BaseCctpDepositComposer` and `BaseCctpBuyComposer`. */
+/** State-changing entrypoints and custom errors on `BaseCctpDepositComposer` and `BaseCctpBuyComposer`. */
 export const BASE_COMPOSER_WRITE_ABI = parseAbi([
   "function execute(bytes message, bytes attestation) payable",
   "function recoverViaCctp(bytes message, bytes attestation)",
+  "function refundToBase(bytes message, bytes attestation)",
+  "error AdapterPaused()",
+  "error WrongSourceDomain(uint32 actual, uint32 expected)",
+  "error WrongDestinationDomain(uint32 actual, uint32 expected)",
+  "error WrongCctpSender(bytes32 actual, bytes32 expected)",
+  "error WrongCctpRecipient(bytes32 actual, bytes32 expected)",
+  "error WrongDestinationCaller(bytes32 actual, bytes32 expected)",
+  "error WrongBurnToken(bytes32 actual, bytes32 expected)",
+  "error WrongMintRecipient(bytes32 actual, bytes32 expected)",
+  "error ZeroNonce()",
+  "error InvalidBurnAmount(uint256 amount, uint256 feeExecuted)",
+  "error CctpReceiveFailed()",
+  "error CctpDeliveryMismatch(uint256 expected, uint256 received)",
+  "error BadPayload(uint256 length)",
+  "error ZeroAddress()",
+  "error ZeroMinShares()",
+  "error NonCanonicalAddress(bytes32 value)",
+  "error NotMessageSender(address caller, address expected)",
+  "error SanctionedParty()",
+  "error FrozenHoldExists(bytes32 nonce)",
+  "error InsufficientReturnFee(uint256 required, uint256 available)",
+  "error ShareSendMismatch(uint256 expected, uint256 moved)",
+  "error ZeroSharesSent()",
+  "error OrderExpired(uint256 currentTimestamp, uint256 deadline)",
+  "error OrderStillActive()",
+  "error RefundBurnMismatch(uint256 expected, uint256 burned)",
+  "error SenderNotAllowed(address sender)",
+  "error SenderKycNotAllowed(address sender)",
+  "error MintNotAtPar(uint256 expected, uint256 received)",
+  "error StakeMismatch(uint256 reported, uint256 received)",
+  "error RouteUnavailable(uint256 routeId)",
+  "error RouteSpendMismatch(uint256 expected, uint256 spent)",
+  "error SharesBelowMinimum(uint256 received, uint256 minimum)",
+  "error BadRouteConfig()",
 ]);
 
-/**
- * Base secondary buy & Curve swap UI (build switch, strictly default OFF).
- * Reads `process.env.NEXT_PUBLIC_*` statically when `env` is omitted so Next.js Webpack DefinePlugin inlines them.
- */
-export function baseBuyBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const buy = env ? env.NEXT_PUBLIC_BASE_BUY : process.env.NEXT_PUBLIC_BASE_BUY;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return buy === "true" && chain === String(BASE_BRIDGE.ethereumChain);
+export type DecodedBaseCctpHookData = {
+  route: "mint" | "stake";
+  routeId?: bigint;
+  recipient: Address;
+  minShares24: bigint;
+  deadline: bigint;
+};
+
+/** Decodes 96-byte deposit (`mint`) or 128-byte buy (`stake`) CCTP V2 hookData returned by Circle Iris. */
+export function decodeBaseCctpHookData(hookData: Hex): DecodedBaseCctpHookData | null {
+  if (!/^0x[0-9a-fA-F]+$/.test(hookData)) return null;
+  const byteLen = (hookData.length - 2) / 2;
+  try {
+    const parseWordAddress = (word: Hex): Address | null => {
+      if (!/^0x0{24}[0-9a-fA-F]{40}$/.test(word)) return null;
+      const candidate = getAddress(`0x${word.slice(26)}`);
+      return candidate.toLowerCase() === zeroAddress ? null : candidate;
+    };
+    if (byteLen === 96) {
+      const [recipientWord, minShares24, deadline] = decodeAbiParameters(
+        [{type: "bytes32"}, {type: "uint256"}, {type: "uint256"}],
+        hookData,
+      );
+      const recipient = parseWordAddress(recipientWord);
+      if (!recipient) return null;
+      return {route: "mint", recipient, minShares24, deadline};
+    }
+    if (byteLen === 128) {
+      const [routeId, recipientWord, minShares24, deadline] = decodeAbiParameters(
+        [{type: "uint256"}, {type: "bytes32"}, {type: "uint256"}, {type: "uint256"}],
+        hookData,
+      );
+      const recipient = parseWordAddress(recipientWord);
+      if (!recipient) return null;
+      return {route: "stake", routeId, recipient, minShares24, deadline};
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
-/** Base institutional 1:1 primary mint via BaseCctpDepositComposer (build switch, strictly default OFF). */
-export function basePrimaryMintBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const mint = env ? env.NEXT_PUBLIC_BASE_PRIMARY_MINT : process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT;
-  return baseBuyBuildEnabled(env) && mint === "true";
-}
+const BASE_COMPOSER_EXTRA_ERRORS = parseAbi([
+  "error AddressBlocked(address account)",
+  "error RateLimitExceeded(uint32 eid, bool inbound, uint256 amountSD, uint256 availableSD)",
+  "error SlippageExceeded(uint256 amountLD, uint256 minAmountLD)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
+  "error EnforcedPause()",
+]);
 
-/** Base redemption UI via BaseRedeemComposer + CCTP V2 (build switch, strictly default OFF). */
-export function baseRedeemBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const redeem = env ? env.NEXT_PUBLIC_BASE_REDEEM : process.env.NEXT_PUBLIC_BASE_REDEEM;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return redeem === "true" && chain === String(BASE_BRIDGE.ethereumChain);
-}
+const BASE_COMPOSER_DECODE_ABI = [
+  ...BASE_COMPOSER_WRITE_ABI,
+  ...BASE_COMPOSER_EXTRA_ERRORS,
+  ...PROTOCOL_ERRORS,
+] as unknown as Abi;
 
-/** Base Morpho Blue sUSDfr/USDC market UI (build switch, strictly default OFF). */
-export function baseMorphoBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const morpho = env ? env.NEXT_PUBLIC_BASE_MORPHO : process.env.NEXT_PUBLIC_BASE_MORPHO;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return morpho === "true" && chain === String(BASE_BRIDGE.ethereumChain);
-}
+const COMPOSER_ERROR_COPY: Record<string, string> = {
+  OrderStillActive: "This order is still active before its 1-hour deadline. Complete it on Ethereum now, or wait until the deadline passes to refund or recover.",
+  OrderExpired: "This order's 1-hour execution deadline has passed. Use Refund USDC to Base (Standard CCTP) or Claim USDC on Ethereum instead.",
+  InsufficientReturnFee: "LayerZero's return gas fee rose slightly. Refresh status and try again (any excess ETH is refunded automatically).",
+  SharesBelowMinimum: "Market price moved below your minimum sUSDfr slippage guard. Wait for execution or refund your USDC once the deadline passes.",
+  AdapterPaused: "The Ethereum share bridge adapter is temporarily paused. You can refund your USDC back to Base via Standard CCTP.",
+  SenderNotAllowed: "This wallet is not allowlisted on the Base 1:1 deposit composer. Refund your USDC back to Base via Standard CCTP.",
+  SenderKycNotAllowed: "This wallet is not KYC-verified on Ethereum for 1:1 primary minting. Refund your USDC back to Base via Standard CCTP.",
+  RouteUnavailable: "The Ethereum market buy route is currently disabled. Refund your USDC back to Base via Standard CCTP.",
+  NotMessageSender: "Only the original Base sender address can claim USDC directly on Ethereum. Use Refund USDC to Base (Standard CCTP), which any wallet can trigger.",
+  SanctionedParty: "This address is subject to a compliance hold.",
+  CctpReceiveFailed: "Circle CCTP receiveMessage failed (attestation may already be used or expired).",
+  AddressBlocked: "This address is subject to a compliance hold.",
+  RateLimitExceeded: "The bridge has insufficient rate-limit capacity right now. Wait for capacity to refill or refund your USDC to Base.",
+  SlippageExceeded: "The share bridge return fell below its minimum deliverable amount. Refresh status and retry.",
+  ERC20InsufficientBalance: "Insufficient token balance for this transaction.",
+  ERC20InsufficientAllowance: "Insufficient token allowance for this transaction.",
+  EnforcedPause: "The Ethereum contract path is currently paused. You can refund your USDC back to Base via Standard CCTP.",
+};
 
-/** True if ANY Base UI surface is enabled in this build (default false). */
-export function baseBridgeBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  return baseBuyBuildEnabled(env) || baseRedeemBuildEnabled(env) || baseMorphoBuildEnabled(env);
+/** Decodes a Base CCTP composer or downstream Ethereum protocol revert payload into a concise user-facing message, or null if unrelated. */
+export function decodeBaseComposerError(error: unknown): string | null {
+  const findRevertHex = (err: unknown, depth = 0): Hex | null => {
+    if (!err || depth > 8) return null;
+    if (typeof err === "string" && /^0x[0-9a-fA-F]{8,}$/.test(err)) return err as Hex;
+    if (typeof err === "object") {
+      const o = err as Record<string, unknown>;
+      for (const k of ["data", "raw", "revert", "cause", "error", "originalError"]) {
+        const hit = findRevertHex(o[k], depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  const hex = findRevertHex(error);
+  if (!hex) return null;
+  try {
+    const decoded = decodeErrorResult({abi: BASE_COMPOSER_DECODE_ABI, data: hex}) as {
+      errorName: string;
+      args?: readonly unknown[];
+    };
+    if (decoded.errorName === "Error" && typeof decoded.args?.[0] === "string" && decoded.args[0].trim()) {
+      return decoded.args[0].replace(/https?:\/\/\S+/gi, "[rpc]").trim().slice(0, 260);
+    }
+    if (decoded.errorName === "Panic") {
+      return "The Ethereum contract reverted with an internal panic. Refresh and try again.";
+    }
+    return (
+      COMPOSER_ERROR_COPY[decoded.errorName] ??
+      ERROR_MESSAGES[decoded.errorName] ??
+      `Ethereum composer reverted (${decoded.errorName}).`
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** Requires strict EIP-55 checksummed non-zero EVM address (`BS-FE-04`). */
@@ -396,7 +519,7 @@ export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
   const optionalNames = ["buyComposer", "depositComposer", "curvePool", "curveAdapter"] as const;
   const optional: Partial<Record<typeof optionalNames[number], Address>> = {};
   for (const k of optionalNames) {
-    if (v[k] !== undefined && v[k] !== null) optional[k] = baseAddress(v[k], k);
+    if (v[k] !== undefined && v[k] !== null && v[k] !== "") optional[k] = baseAddress(v[k], k);
   }
   const canonical = new Set(BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()));
   const all = [adapter, oft, ...Object.values(optional)].map((a) => a.toLowerCase());
@@ -453,7 +576,8 @@ export function parseBaseBindings(value: unknown): BaseBridgeBindings {
   if ((v.usdcIndex !== 0 && v.usdcIndex !== 1) || (v.susdfrIndex !== 0 && v.susdfrIndex !== 1) || v.usdcIndex === v.susdfrIndex) {
     throw new Error("Base Curve coin indices are invalid.");
   }
-  const stakeRouteId = baseUint(v.stakeRouteId, "stake route").toString();
+  const stakeRouteId = baseUint(v.stakeRouteId, "stake route", 64);
+  if (stakeRouteId === 0n) throw new Error("Base stake route id must be greater than zero.");
   const ethStart = baseUint(v.ethereumStartBlock, "Ethereum start block", 64);
   const baseStart = baseUint(v.baseStartBlock, "Base start block", 64);
   if (ethStart === 0n || baseStart === 0n) throw new Error("Base bridge start blocks must be greater than zero.");
@@ -462,7 +586,7 @@ export function parseBaseBindings(value: unknown): BaseBridgeBindings {
     codeHashes,
     usdcIndex: v.usdcIndex,
     susdfrIndex: v.susdfrIndex,
-    stakeRouteId,
+    stakeRouteId: stakeRouteId.toString(),
     ethereumStartBlock: ethStart.toString(),
     baseStartBlock: baseStart.toString(),
   };

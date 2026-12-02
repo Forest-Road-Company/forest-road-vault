@@ -24,7 +24,9 @@ export function parseRedeemDeployment(raw: unknown, bindings: BridgeBindings): R
   const composer = address(v.composer, "composer");
   const taken = [bindings.adapter, bindings.oft, bindings.buyComposer, bindings.depositComposer, bindings.directRoute, bindings.stakeRoute, bindings.usdtSwapper, bindings.v3Quoter];
   if (taken.some(a => a.toLowerCase() === composer.toLowerCase())) throw new BridgeUnavailable("The redemption composer overlaps another bridge contract.");
-  return {composer, composerCodeHash: hash(v.composerCodeHash), ethereumStartBlock: uint(v.ethereumStartBlock, "Ethereum start block", 64)};
+  const ethereumStartBlock = uint(v.ethereumStartBlock, "Ethereum start block", 64);
+  if (ethereumStartBlock === 0n) throw new BridgeUnavailable("The BNB Chain redemption start block must be positive.");
+  return {composer, composerCodeHash: hash(v.composerCodeHash), ethereumStartBlock};
 }
 
 /** The redemption's identity and status (owner decision W-D4 (1), BP-W2-10): NEXT_PUBLIC_BSC_REDEEM (build), the mainnet
@@ -70,11 +72,32 @@ export function loadBscCurvePoolConfig(
   const raw = env.BSC_CURVE_POOL_JSON?.trim();
   if (!raw) return null;
   if (raw.length > 4096) throw new BridgeUnavailable("The BSC Curve pool configuration is invalid.");
+  let parsed: BscCurvePoolConfig;
   try {
-    return parseBscCurvePoolConfig(JSON.parse(raw), bindings);
+    parsed = parseBscCurvePoolConfig(JSON.parse(raw), bindings);
   } catch {
     throw new BridgeUnavailable("The BSC Curve pool configuration is invalid.");
   }
+  const extraForbidden = new Set<string>();
+  const rawRedeem = env.BSC_REDEEM_DEPLOYMENT_JSON?.trim();
+  if (rawRedeem && rawRedeem.length <= 4096) {
+    try {
+      const r = JSON.parse(rawRedeem) as Record<string, unknown>;
+      if (typeof r?.composer === "string") extraForbidden.add(r.composer.toLowerCase());
+    } catch {/* Handled by redeem config loader */}
+  }
+  const rawMorpho = env.BSC_MORPHO_MARKET_JSON?.trim();
+  if (rawMorpho && rawMorpho.length <= 4096) {
+    try {
+      const m = JSON.parse(rawMorpho) as Record<string, unknown>;
+      if (typeof m?.oracle === "string") extraForbidden.add(m.oracle.toLowerCase());
+      if (typeof m?.rateFeed === "string") extraForbidden.add(m.rateFeed.toLowerCase());
+    } catch {/* Handled by morpho config loader */}
+  }
+  if (extraForbidden.has(parsed.pool.toLowerCase()) || extraForbidden.has(parsed.adapter.toLowerCase())) {
+    throw new BridgeUnavailable("The BSC Curve pool configuration overlaps another BSC deployment contract.");
+  }
+  return parsed;
 }
 
 /** The browser's BNB Chain read proxy: available while any BNB Chain feature is enabled, and only for the

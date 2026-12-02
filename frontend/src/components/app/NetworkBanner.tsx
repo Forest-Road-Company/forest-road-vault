@@ -6,9 +6,16 @@ import {useAccount, useSwitchChain} from "wagmi";
 import {NETWORK_NAME} from "@/config/contracts";
 import {EXPECTED_CHAIN} from "@/lib/wagmi";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
-import {bscBuyBuildEnabled, bscRedeemBuildEnabled} from "@/lib/bscBridge";
-import {primaryMintBuildEnabled} from "@/lib/bscPrimaryPolicy";
-import {BASE_BRIDGE, baseBuyBuildEnabled, basePrimaryMintBuildEnabled, baseRedeemBuildEnabled} from "@/lib/baseBridge";
+import {
+  baseBuyBuildEnabled,
+  basePrimaryMintBuildEnabled,
+  baseRedeemBuildEnabled,
+  bscBuyBuildEnabled,
+  bscPrimaryMintBuildEnabled,
+  bscRedeemBuildEnabled,
+} from "@/lib/multichainFlags";
+
+const BASE_CHAIN_ID = 8453n;
 
 export function NetworkBanner({
   walletChainId,
@@ -31,7 +38,7 @@ export function NetworkBanner({
   const network = getBridgeNetwork();
   const bscFlows = bscBuyBuildEnabled() || bscRedeemBuildEnabled();
   const bscFlowNames = [
-    bscBuyBuildEnabled() ? (primaryMintBuildEnabled() ? "Buy or Mint 1:1 flow" : "purchase route") : null,
+    bscBuyBuildEnabled() ? (bscPrimaryMintBuildEnabled() ? "Buy or Mint 1:1 flow" : "purchase route") : null,
     bscRedeemBuildEnabled() ? "redemption" : null,
   ].filter(Boolean).join(" and ");
   const baseFlows = baseBuyBuildEnabled() || baseRedeemBuildEnabled();
@@ -45,7 +52,7 @@ export function NetworkBanner({
   }
 
   const isBscContext = bscBuyContext && bscFlows && reportedChain === BigInt(network.bscChainId);
-  const isBaseContext = bscBuyContext && baseFlows && reportedChain === BigInt(BASE_BRIDGE.baseChain);
+  const isBaseContext = bscBuyContext && baseFlows && reportedChain === BASE_CHAIN_ID;
 
   return (
     <div className="mt-6 rounded-card border border-warn/40 bg-warn/10 px-5 py-3.5">

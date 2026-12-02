@@ -99,9 +99,10 @@ export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: Bri
   const asset = sourceAsset(input.asset);
   const target = input.route === "direct" ? b.directRoute : b.stakeRoute;
   const routeId = BigInt(input.route === "direct" ? b.directRouteId : b.stakeRouteId);
-  const [composerPaused,adapterPaused,oftPaused,sourceAllowed,route,depositAsset,sourceToken,sourceApproval,sourceDecimals,sourceShared,
+  const [composerPaused,adapterPaused,oftPaused,vaultPaused,usdfrPaused,sourceAllowed,route,depositAsset,sourceToken,sourceApproval,sourceDecimals,sourceShared,
     adapterPeer,oftPeer,adapterToken,oftDecimals,oftShared,vaultDecimals,adapterShared,inboundCapacity,blockedEth,blockedBsc,composerKyc,routeKyc,key,manager,vault,tokenOut,stake] = await Promise.all([
     ev<boolean>(b.buyComposer,"paused"),ev<boolean>(b.adapter,"paused"),sv<boolean>(b.oft,"paused"),
+    ev<boolean>(bridge.vault,"paused"),ev<boolean>(bridge.usdfr,"paused"),
     ev<boolean>(b.buyComposer,"sourceAllowed",[bridge.bscEid]),
     ev<readonly [Address,boolean,number]>(b.buyComposer,"routes",[routeId]),
     ev<readonly [Address,number,boolean,Address,number]>(b.buyComposer,"assets",[asset.ethereumPool]),
@@ -115,7 +116,7 @@ export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: Bri
     ev<{currency0:Address;currency1:Address;fee:number;tickSpacing:number;hooks:Address}>(target,"poolKey"),
     ev<Address>(target,"poolManager"),ev<Address>(target,"vault"),ev<Address>(target,"tokenOut"),ev<boolean>(target,"stake"),
   ]);
-  requireThat(!composerPaused && !adapterPaused && !oftPaused,"The bridge is paused. Ordinary BSC token transfers have separate sanctions controls.");
+  requireThat(!composerPaused && !adapterPaused && !oftPaused && !vaultPaused && !usdfrPaused,"The bridge is paused. Ordinary BSC token transfers have separate sanctions controls.");
   requireThat(!blockedEth && !blockedBsc,"This wallet is subject to a compliance hold; no buy was prepared.");
   requireThat(!composerKyc && !routeKyc,"The public buy route must not be on the primary mint allowlist.");
   requireThat(sourceAllowed && route[1] && same(route[0],target) && Number(route[2]) === 9500,"The registered buy route changed or is unavailable.");

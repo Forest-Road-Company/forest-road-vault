@@ -10,7 +10,7 @@
  * `contracts/deployments/`. Usage: node scripts/check-vercelignore-manifest.mjs [repository root]
  */
 import {spawnSync} from "node:child_process";
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
@@ -58,6 +58,10 @@ export function checkVercelignore(repoRoot) {
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+  if (!existsSync(join(root, ".vercelignore")) && process.env.FRV_REQUIRE_CROSS_PACKAGE !== "1") {
+    process.stdout.write(".vercelignore not present in this checkout; skipping manifest ignore check.\n");
+    process.exit(0);
+  }
   const {checked, excluded} = checkVercelignore(root);
   if (excluded.length) {
     process.stderr.write(`.vercelignore would exclude ${excluded.length} path(s) the build needs:\n${excluded.map(p => `  ${p}`).join("\n")}\n`);

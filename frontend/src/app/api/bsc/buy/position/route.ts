@@ -1,4 +1,5 @@
 import {keccak256} from "viem";
+import {baseGetMethodNotAllowed,checkBridgeRouteRateLimit} from "@/lib/baseFeatures.server";
 import {bridgeContext,BRIDGE_VIEW_ABI,address} from "@/lib/bscBridge";
 import {BRIDGE_RESPONSE_HEADERS,bridgeClients,bridgeReader,type loadBscBridgeBase} from "@/lib/bscBuy.server";
 import {loadBscReadAccess} from "@/lib/bscFeatures.server";
@@ -7,15 +8,18 @@ import {bscRouteGuard} from "@/lib/bscRouteGuard.server";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
+export const maxDuration=30;
 export async function GET(request:Request){
   let config:ReturnType<typeof loadBscBridgeBase>;
   try{config=loadBscReadAccess().config;}catch{return Response.json({ok:false,message:"BSC position reads are unavailable."},{status:503,headers:BRIDGE_RESPONSE_HEADERS});}
   const refused=bscRouteGuard(request);if(refused)return refused;
+  const limited=checkBridgeRouteRateLimit(request,"bsc-position",60);if(limited)return limited;
   let owner:ReturnType<typeof address>;
   try{owner=address(new URL(request.url).searchParams.get("account"));}catch{return Response.json({ok:false,message:"Invalid position wallet."},{status:400,headers:BRIDGE_RESPONSE_HEADERS});}
+  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(15_000)]);
   try{
     const bridge=bridgeContext(config.bindings);
-    const clients=bridgeClients(config,AbortSignal.timeout(15_000));const e=bridgeReader(clients.ethereum);const s=bridgeReader(clients.bsc);
+    const clients=bridgeClients(config,signal);const e=bridgeReader(clients.ethereum);const s=bridgeReader(clients.bsc);
     const [eh,sh]=await Promise.all([e.block(),s.block()]);
     const code=await s.code(config.bindings.oft,sh.number);if(!code || keccak256(code)!==config.bindings.codeHashes.oft)throw new Error("OFT identity changed");
     const balance=await s.read<bigint>(config.bindings.oft,BRIDGE_VIEW_ABI,"balanceOf",[owner],sh.number);
@@ -26,3 +30,8 @@ export async function GET(request:Request){
     return new Response(bridgeJson({ok:true,account:owner,balance,value,ethereumBlock:eh,bscBlock:sh}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});
   }catch{return Response.json({ok:false,message:"A fresh BSC position value could not be read."},{status:503,headers:BRIDGE_RESPONSE_HEADERS});}
 }
+export function POST():Response{return baseGetMethodNotAllowed();}
+export function OPTIONS():Response{return baseGetMethodNotAllowed();}
+export function PUT():Response{return baseGetMethodNotAllowed();}
+export function PATCH():Response{return baseGetMethodNotAllowed();}
+export function DELETE():Response{return baseGetMethodNotAllowed();}

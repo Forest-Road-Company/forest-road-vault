@@ -42,6 +42,7 @@ import {
   RPC_PROXY_MAX_BODY_BYTES,
   RPC_PROXY_UPSTREAM_TIMEOUT_MS,
 } from "@/lib/rpcProxyShared";
+import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
 
 const MORPHO_BLUE_MAINNET = "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb";
 /** Forest Road's USDC/sUSDfr Morpho Blue market ID; Morpho Blue eth_getLogs must pin topics[1] to this market. */
@@ -560,38 +561,7 @@ export function rpcProxyEntryRefusal(
 const PUBLIC_CHAINS = new Set([1, 11155111]);
 
 function isLoopbackOrPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (
-    host === "" ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "0.0.0.0"
-  ) {
-    return true;
-  }
-  if (host.includes(":")) {
-    // Allowlist only public global unicast IPv6 literals (2000::/3), rejecting documentation (2001:db8::/32),
-    // Teredo (2001::/32), 6to4 (2002::/16), loopback (::1), IPv4-compat/mapped (::/96, ::ffff:), NAT64, and fec0::/10.
-    if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
-    if (/^2001:(0?db8|0{0,4})(:|$)/.test(host) || /^2002:/.test(host)) return true;
-    return false;
-  }
-  const octets = host.split(".");
-  if (octets.length !== 4 || !octets.every((part) => /^\d{1,3}$/.test(part))) return false;
-  const parts = octets.map(Number);
-  if (parts.some((n) => n > 255)) return true;
-  const [a, b] = parts;
-  return (
-    a === 127 ||
-    a === 0 ||
-    a === 10 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
+  return isPrivateOrReservedHost(hostname);
 }
 
 /** The validated upstream URL, or null. Never logs or returns why in terms of its value. */

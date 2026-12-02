@@ -1,7 +1,7 @@
 import {SOLANA_BRIDGE} from "@/lib/solanaBridge";
 import {
+  SOLANA_IRIS_MAX_BYTES,
   SOLANA_RESPONSE_HEADERS,
-  SOLANA_UPSTREAM_MAX_BYTES,
   checkSolanaClientRateLimit,
   deriveSolanaCctpUsedNoncePda,
   forwardSolanaReadRpc,
@@ -17,10 +17,12 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const ETH_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 const ZERO_HASH_RE = /^0x0{64}$/;
-const MAX_VERIFIED_MESSAGES = 8;
+const MAX_VERIFIED_MESSAGES = 128;
+const MULTI_ACCOUNT_BATCH_SIZE = 100;
 
 function resolveOptionalSolanaRpcUrl(): string | null {
   const rawUrl = process.env.SOLANA_RPC_URL?.trim();
@@ -32,12 +34,6 @@ function resolveOptionalSolanaRpcUrl(): string | null {
   }
 }
 
-/**
- * Reads the current confirmed Solana slot via the genesis-pinned `SOLANA_RPC_URL` helper so
- * Fast Transfer `expirationBlock` (Solana destination slot per Circle CCTP V2, OPS-R3-H04)
- * is evaluated accurately. Returns `undefined` when Solana RPC is unset or offline (which now
- * fails CLOSED to `"pending"` for unfinalized Fast Transfers per CRV-SOL-08).
- */
 async function readOptionalSolanaSlot(
   safeUrl: string | null,
   signal: AbortSignal,
@@ -61,35 +57,49 @@ async function readOptionalSolanaSlot(
 }
 
 /**
- * Checks whether Circle's Solana `used_nonce` PDA exists on-chain for an event nonce so
- * already-delivered Fast Transfers stay `"complete"` even after `expirationBlock` passes (CRV-SOL-08).
+ * Batch-checks Circle's Solana `used_nonce` PDAs across all non-zero event nonces via
+ * `getMultipleAccounts` (1-2 RPC calls for up to 128 chunks) so both already-delivered
+ * Fast Transfers AND Standard Transfers report accurate on-chain `solanaDelivered` state.
  */
-async function checkSolanaUsedNonceDelivered(
+async function checkSolanaUsedNoncesBatch(
   safeUrl: string | null,
-  eventNonceHex: string,
+  eventNonces: readonly string[],
   signal: AbortSignal,
-): Promise<boolean> {
-  if (!safeUrl) return false;
+): Promise<Map<string, boolean>> {
+  const deliveredMap = new Map<string, boolean>();
+  if (!safeUrl || eventNonces.length === 0) return deliveredMap;
+  const uniqueNonces = [...new Set(eventNonces.filter((n) => !ZERO_HASH_RE.test(n)))];
+  if (uniqueNonces.length === 0) return deliveredMap;
   try {
-    const pda = deriveSolanaCctpUsedNoncePda(eventNonceHex);
-    const info = await forwardSolanaReadRpc(
-      safeUrl,
-      "getAccountInfo",
-      [pda, {encoding: "base64", commitment: "confirmed"}],
-      undefined,
-      signal,
-    );
-    // CRV-SOL-08-DUST: Require Circle MessageTransmitterV2 ownership and >= 8B data so
-    // 1-lamport SystemProgram dust on an unused PDA cannot falsely report "complete".
-    return isValidSolanaUsedNonceAccount(info);
+    for (let i = 0; i < uniqueNonces.length; i += MULTI_ACCOUNT_BATCH_SIZE) {
+      const slice = uniqueNonces.slice(i, i + MULTI_ACCOUNT_BATCH_SIZE);
+      const pdas = slice.map((n) => deriveSolanaCctpUsedNoncePda(n));
+      const res = await forwardSolanaReadRpc(
+        safeUrl,
+        "getMultipleAccounts",
+        [pdas, {encoding: "base64", commitment: "confirmed"}],
+        undefined,
+        signal,
+      );
+      const values = res && typeof res === "object" && Array.isArray((res as {value?: unknown}).value)
+        ? (res as {value: unknown[]}).value
+        : null;
+      if (!values || values.length !== slice.length) {
+        return new Map();
+      }
+      for (let j = 0; j < slice.length; j += 1) {
+        deliveredMap.set(slice[j]!, isValidSolanaUsedNonceAccount(values[j]));
+      }
+    }
   } catch {
-    return false;
+    return new Map();
   }
+  return deliveredMap;
 }
 
 /**
- * Authenticated, bounded, rate-limited Circle Iris V2 attestation status proxy for Ethereum -> Solana
- * CCTP V2 redemption payouts (OPS-R1-H06, R2-H05, W-D4(1) tracking stays open when new redemptions pause).
+ * Authenticated, bounded, rate-limited Circle Iris V2 attestation & Solana delivery status proxy
+ * for Ethereum -> Solana CCTP V2 redemption payouts (OPS-R1-H06, R2-H05, CRV-SOL-08, W-D4(1)).
  */
 export async function GET(request: Request) {
   let cfg: ReturnType<typeof loadSolanaRedeemTrackingConfig>;
@@ -116,14 +126,14 @@ export async function GET(request: Request) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
+  const timer = setTimeout(() => controller.abort(), 15_000);
   const onClientAbort = () => controller.abort();
   request.signal.addEventListener("abort", onClientAbort, {once: true});
   const safeSolanaRpcUrl = resolveOptionalSolanaRpcUrl();
   try {
     const [res, currentSolanaSlot] = await Promise.all([
       fetch(
-        `${cfg.irisApiUrl}/v2/messages/${SOLANA_BRIDGE.ethereumCctpDomain}?transactionHash=${encodeURIComponent(ethTxHash)}`,
+        `${cfg.irisApiUrl}/v2/messages/${SOLANA_BRIDGE.ethereumCctpDomain}?transactionHash=${encodeURIComponent(ethTxHash.toLowerCase())}`,
         {
           headers: {accept: "application/json"},
           redirect: "error",
@@ -134,66 +144,86 @@ export async function GET(request: Request) {
       readOptionalSolanaSlot(safeSolanaRpcUrl, controller.signal),
     ]);
     if (res.status === 404) {
+      await res.body?.cancel().catch(() => {});
       return Response.json(
-        {ok: true, status: "pending", truncated: false, messages: []},
+        {ok: true, status: "pending", truncated: false, rpcVerified: currentSolanaSlot !== undefined, messages: []},
         {headers: SOLANA_RESPONSE_HEADERS},
       );
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       return Response.json(
         {ok: false, message: "Circle Iris attestation status unavailable."},
         {status: 502, headers: SOLANA_RESPONSE_HEADERS},
       );
     }
-    const text = await readBoundedText(res, SOLANA_UPSTREAM_MAX_BYTES);
-    const body = JSON.parse(text) as {messages?: unknown};
-    const rawAll = Array.isArray(body.messages) ? body.messages : [];
+    const text = await readBoundedText(res, SOLANA_IRIS_MAX_BYTES);
+    const body = JSON.parse(text) as {messages?: unknown} | null;
+    if (!body || typeof body !== "object" || !Array.isArray(body.messages)) {
+      return Response.json(
+        {ok: false, message: "Circle Iris returned an invalid attestation payload."},
+        {status: 502, headers: SOLANA_RESPONSE_HEADERS},
+      );
+    }
+    const rawAll = body.messages;
     const truncated = rawAll.length > MAX_VERIFIED_MESSAGES;
     const rawList = rawAll.slice(0, MAX_VERIFIED_MESSAGES);
-    const verified: VerifiedSolanaIrisEntry[] = [];
+
+    // First pass: validate static BurnMessageV2 envelope (including pending_confirmations chunks).
+    // Track any unindexed pending item whose `message` bytes are not yet populated by Circle Iris
+    // so multi-chunk settlements never falsely report terminal `"complete"` and stop UI polling.
+    const prelimPairs: {raw: unknown; entry: VerifiedSolanaIrisEntry}[] = [];
+    let pendingUnindexed = false;
     for (const item of rawList) {
       const prelim = parseAndVerifySolanaIrisMessage(
         item,
         cfg.bindings.ethereumRedeemComposer,
         currentSolanaSlot,
       );
-      if (!prelim) continue;
-      // CRV-SOL-08: For unfinalized Fast Transfers, verify on-chain Solana `used_nonce` PDA so
-      // already-delivered payouts stay "complete" permanently even past `expirationBlock`.
-      if (
-        prelim.finalityThresholdExecuted < SOLANA_BRIDGE.cctpStandardFinality &&
-        prelim.status !== "complete" &&
-        safeSolanaRpcUrl
-      ) {
-        const delivered = await checkSolanaUsedNonceDelivered(
-          safeSolanaRpcUrl,
-          prelim.eventNonce,
-          controller.signal,
+      if (prelim) {
+        prelimPairs.push({raw: item, entry: prelim});
+      } else if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        const msgMissing = rec.message === null || rec.message === undefined || rec.message === "";
+        if (rec.status !== "complete" && msgMissing) pendingUnindexed = true;
+      }
+    }
+
+    // Second pass: batch-check Solana `used_nonce` PDAs for ALL chunks with non-zero eventNonce
+    // so both `solanaDelivered` and CRV-SOL-08 Fast-Transfer terminal delivery are accurate in 1-2 RPC calls.
+    const noncesToCheck = prelimPairs.map((p) => p.entry.eventNonce);
+    const deliveredMap = await checkSolanaUsedNoncesBatch(safeSolanaRpcUrl, noncesToCheck, controller.signal);
+
+    const verified: VerifiedSolanaIrisEntry[] = [];
+    for (const pair of prelimPairs) {
+      const delivered = deliveredMap.has(pair.entry.eventNonce)
+        ? deliveredMap.get(pair.entry.eventNonce)
+        : undefined;
+      if (delivered !== undefined) {
+        const finalized = parseAndVerifySolanaIrisMessage(
+          pair.raw,
+          cfg.bindings.ethereumRedeemComposer,
+          currentSolanaSlot,
+          delivered,
         );
-        if (delivered) {
-          const confirmed = parseAndVerifySolanaIrisMessage(
-            item,
-            cfg.bindings.ethereumRedeemComposer,
-            currentSolanaSlot,
-            true,
-          );
-          if (confirmed) {
-            verified.push(confirmed);
-            continue;
-          }
+        if (finalized) {
+          verified.push(finalized);
+          continue;
         }
       }
-      verified.push(prelim);
+      verified.push(pair.entry);
     }
-    // R2-H05: require ALL verified burn chunks complete (and not truncated) before reporting "complete".
+
+    const rpcVerified = currentSolanaSlot !== undefined && (noncesToCheck.every((n) => ZERO_HASH_RE.test(n)) || deliveredMap.size > 0);
+    // R2-H05: require ALL verified burn chunks complete (and neither truncated nor pending unindexed) before reporting "complete".
     const overall =
-      verified.length > 0 && !truncated && verified.every((m) => m.status === "complete")
+      verified.length > 0 && !truncated && !pendingUnindexed && verified.every((m) => m.status === "complete")
         ? "complete"
         : verified.some((m) => m.status === "expired")
           ? "expired"
           : "pending";
     return Response.json(
-      {ok: true, status: overall, truncated, messages: verified},
+      {ok: true, status: overall, truncated, pendingUnindexed, rpcVerified, messages: verified},
       {headers: SOLANA_RESPONSE_HEADERS},
     );
   } catch {
@@ -203,6 +233,7 @@ export async function GET(request: Request) {
     );
   } finally {
     clearTimeout(timer);
+    controller.abort();
     request.signal.removeEventListener("abort", onClientAbort);
   }
 }

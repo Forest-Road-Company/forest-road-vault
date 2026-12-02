@@ -48,8 +48,34 @@ const literals = [
   {label: "sentinel host", needle: "sentinel-upstream.invalid"},
   {label: "an Alchemy keyed path", needle: "alchemy.com/v2/"},
 ];
-const SUBDOMAIN_KEY_SUFFIXES = [".quiknode.pro", ".g.alchemy.com", ".infura.io", ".helius-rpc.com"];
-for (const envName of ["RPC_PROXY_UPSTREAM_URL", "ETHEREUM_ARCHIVE_RPC_URL"]) {
+// Only QuickNode encodes a tenant identifier in the leftmost subdomain; Alchemy, Infura, and
+// Helius use public network slugs (`eth-mainnet`, `base-mainnet`, `solana-mainnet`, etc.) as
+// subdomains while placing credentials in the URL path or query string (checked below).
+const SUBDOMAIN_KEY_SUFFIXES = [".quiknode.pro", ".quicknode.com"];
+const PUBLIC_NETWORK_SLUGS = new Set([
+  "eth-mainnet",
+  "ethereum-mainnet",
+  "base-mainnet",
+  "bnb-mainnet",
+  "solana-mainnet",
+  "mainnet-beta",
+  "eth-sepolia",
+  "base-sepolia",
+  "bnb-testnet",
+  "solana-devnet",
+  "mainnet",
+  "devnet",
+  "sepolia",
+]);
+for (const envName of [
+  "RPC_PROXY_UPSTREAM_URL",
+  "ETHEREUM_ARCHIVE_RPC_URL",
+  "BASE_RPC_URL",
+  "BASE_ETHEREUM_RPC_URL",
+  "BSC_BUY_ETHEREUM_RPC_URL",
+  "BSC_BUY_BSC_RPC_URL",
+  "SOLANA_RPC_URL",
+]) {
   const configured = process.env[envName]?.trim();
   if (!configured) continue;
   const whole = {label: `this build's ${envName} (value not printed)`, needle: configured};
@@ -60,7 +86,7 @@ for (const envName of ["RPC_PROXY_UPSTREAM_URL", "ETHEREUM_ARCHIVE_RPC_URL"]) {
     for (const suffix of SUBDOMAIN_KEY_SUFFIXES) {
       if (hostLower.endsWith(suffix)) {
         const sub = hostLower.slice(0, -suffix.length).split(".")[0];
-        if (sub && sub.length >= 12) {
+        if (sub && sub.length >= 12 && !PUBLIC_NETWORK_SLUGS.has(sub)) {
           secrets.push({
             label: `a subdomain token of ${envName} (value not printed)`,
             needle: sub,
@@ -70,7 +96,7 @@ for (const envName of ["RPC_PROXY_UPSTREAM_URL", "ETHEREUM_ARCHIVE_RPC_URL"]) {
       }
     }
     for (const segment of parsed.pathname.split("/")) {
-      if (segment.length >= 12) {
+      if (segment.length >= 12 && !PUBLIC_NETWORK_SLUGS.has(segment.toLowerCase())) {
         secrets.push({label: `a key-length path segment of ${envName} (value not printed)`, needle: segment});
       }
     }
@@ -92,11 +118,22 @@ for (const envName of ["RPC_PROXY_UPSTREAM_URL", "ETHEREUM_ARCHIVE_RPC_URL"]) {
   }
 }
 
+for (const secretEnv of [
+  "BLOB_READ_WRITE_TOKEN",
+  "CURATOR_INTEREST_KEY_SECRET",
+  "CRON_SECRET",
+]) {
+  const secretVal = process.env[secretEnv]?.trim();
+  if (secretVal && secretVal.length >= 12) {
+    literals.push({label: `this build's ${secretEnv} (value not printed)`, needle: secretVal});
+  }
+}
+
 /** Keyed URLs of common RPC providers, searched in what the browser can fetch. */
 export const KEYED_PROVIDER_URLS = [
   {label: "an Alchemy key", pattern: /alchemy\.com\/v2\/[A-Za-z0-9_-]{16,}/},
   {label: "an Infura key", pattern: /infura\.io\/v3\/[0-9a-fA-F]{32}/},
-  {label: "a QuickNode token", pattern: /quiknode\.pro\/[0-9a-fA-F]{20,}/},
+  {label: "a QuickNode token", pattern: /(?:quiknode\.pro|quicknode\.com)\/[A-Za-z0-9_-]{20,}/},
   {label: "a Helius or other api-key query", pattern: /[?&]api[-_]?key=[A-Za-z0-9_-]{16,}/i},
   {label: "an Ankr key", pattern: /rpc\.ankr\.com\/[a-z0-9_]+\/[0-9a-fA-F]{32,}/},
   {label: "a Chainstack key", pattern: /p2pify\.com\/[0-9a-fA-F]{32}/},

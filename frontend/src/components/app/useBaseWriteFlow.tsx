@@ -7,15 +7,19 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import type {Address, Hex} from "viem";
 import {BASE_BRIDGE} from "@/lib/baseBridge";
+import {BASE_MAX_DRIFT_BLOCKS} from "@/lib/baseMorphoMarket";
 import {
+  BASE_CHAIN_ID,
   assertBaseWallet,
   baseErrorMessage,
+  baseReadRpc,
   sendBaseCall,
   simulateBaseCall,
   waitBaseReceipt,
   type BaseCall,
   type BaseProvider,
 } from "@/lib/baseWallet";
+import {probeRpcAlignment} from "@/lib/rpcAlignment";
 
 export type BaseWriteStatus =
   | {phase: "idle"}
@@ -32,20 +36,40 @@ export type BaseRunParams = {
   provider: BaseProvider;
   label?: string;
   requireEoa?: boolean;
+  skipAlignmentCheck?: boolean;
   preflight?: () => Promise<void>;
   checkResult?: (data: Hex) => void;
   assertBeforeWallet?: () => void;
   onSubmitted?: (hash: Hex) => void;
   onSuccess?: (hash: Hex) => void;
+  onReverted?: (hash: Hex) => void;
   describeError?: (error: unknown) => string;
 };
 
-export function useBaseWriteFlow() {
+export function useBaseWriteFlow(owner?: Address) {
   const [status, setStatus] = useState<BaseWriteStatus>({phase: "idle"});
   const generation = useRef(0);
-  useEffect(() => () => { generation.current += 1; }, []);
+  const busyRef = useRef(false);
+  const lastOwner = useRef<Address | undefined>(owner);
+
+  useEffect(() => () => {
+    generation.current += 1;
+    busyRef.current = false;
+  }, []);
+
+  // Invalidate any stale in-flight flow state when the connected wallet account changes.
+  useEffect(() => {
+    if (lastOwner.current?.toLowerCase() !== owner?.toLowerCase()) {
+      lastOwner.current = owner;
+      generation.current += 1;
+      busyRef.current = false;
+      setStatus({phase: "idle"});
+    }
+  }, [owner]);
 
   const run = useCallback(async (p: BaseRunParams): Promise<Hex | null> => {
+    if (busyRef.current) return null;
+    busyRef.current = true;
     const mine = ++generation.current;
     const set = (next: BaseWriteStatus) => {
       if (generation.current === mine) setStatus(next);
@@ -56,7 +80,23 @@ export function useBaseWriteFlow() {
       await p.preflight?.();
       if (generation.current !== mine) return null;
       await assertBaseWallet(p.provider, p.account, {requireEoa: p.requireEoa});
-      const data = await simulateBaseCall(p.provider, p.account, p.call);
+      if (!p.skipAlignmentCheck) {
+        const alignment = await probeRpcAlignment(baseReadRpc, p.provider.request.bind(p.provider), {
+          expectedChainId: BASE_CHAIN_ID,
+          requireExactTip: false,
+          maxDriftBlocks: BASE_MAX_DRIFT_BLOCKS,
+        });
+        if (!alignment.aligned) {
+          if (alignment.reason === "wallet-chain") {
+            throw new Error("Switch your wallet to Base (8453) first.");
+          }
+          if (alignment.reason === "state") {
+            throw new Error("Your wallet's Base RPC disagrees with canonical Base state. Check your wallet RPC settings.");
+          }
+          throw new Error(alignment.message);
+        }
+      }
+      const data = await simulateBaseCall(p.account, p.call);
       p.checkResult?.(data);
       if (generation.current !== mine) return null;
       set({phase: "signing", label: p.label});
@@ -72,11 +112,15 @@ export function useBaseWriteFlow() {
       const outcome = await waitBaseReceipt(p.provider, submitted);
       if (outcome !== "success") {
         set({phase: "error", message: "The transaction reverted on Base.", hash: submitted});
+        p.onReverted?.(submitted);
         return null;
       }
       set({phase: "success", hash: submitted, label: p.label});
-      if (generation.current === mine) p.onSuccess?.(submitted);
-      return submitted;
+      if (generation.current === mine) {
+        p.onSuccess?.(submitted);
+        return submitted;
+      }
+      return null;
     } catch (error) {
       if (submitted) {
         set({phase: "pending", hash: submitted, unresolved: true, label: p.label});
@@ -84,6 +128,8 @@ export function useBaseWriteFlow() {
         set({phase: "error", message: (p.describeError ?? baseErrorMessage)(error)});
       }
       return null;
+    } finally {
+      if (generation.current === mine) busyRef.current = false;
     }
   }, []);
 

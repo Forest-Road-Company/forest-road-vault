@@ -1,6 +1,7 @@
 "use client";
 
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import dynamic from "next/dynamic";
+import {Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from "react";
 import {zeroAddress, type Address} from "viem";
 import {useAccount, useBlockNumber, usePublicClient, useReadContracts} from "wagmi";
 import {
@@ -38,8 +39,21 @@ import {
   formatYieldPercent,
 } from "@/lib/liveYield";
 import {useLiveYield} from "@/components/site/useLiveYield";
-import {BscPositionPanel} from "@/components/app/BscPositionPanel";
-import {BasePositionPanel} from "@/components/app/BasePositionPanel";
+import {
+  baseBuyBuildEnabled,
+  baseRedeemBuildEnabled,
+  bscBuyBuildEnabled,
+  bscRedeemBuildEnabled,
+} from "@/lib/multichainFlags";
+
+const BscPositionPanel = dynamic(
+  () => import("@/components/app/BscPositionPanel").then((m) => m.BscPositionPanel),
+  {ssr: false},
+);
+const BasePositionPanel = dynamic(
+  () => import("@/components/app/BasePositionPanel").then((m) => m.BasePositionPanel),
+  {ssr: false},
+);
 
 const NON_DEPOSITOR_ESTIMATE_PRESETS = [1_000, 10_000, 50_000, 100_000] as const;
 
@@ -801,8 +815,12 @@ export function YieldPositionPanel() {
           )}
         </div>
       </div>
-      <BscPositionPanel />
-      <BasePositionPanel />
+      {bscBuyBuildEnabled() || bscRedeemBuildEnabled() ? (
+        <RemotePositionBoundary label="BNB Chain"><BscPositionPanel /></RemotePositionBoundary>
+      ) : null}
+      {baseBuyBuildEnabled() || baseRedeemBuildEnabled() ? (
+        <RemotePositionBoundary label="Base"><BasePositionPanel /></RemotePositionBoundary>
+      ) : null}
       {protocolHistory.phase === "error" || walletHistory.phase === "error" ? (
         <p className="border-t border-warn/30 bg-warn/10 px-7 py-3 text-[13px] text-on-navy/65">
           Historical event reads are unavailable from the configured RPC. Historical income,
@@ -812,6 +830,22 @@ export function YieldPositionPanel() {
       ) : null}
     </section>
   );
+}
+
+class RemotePositionBoundary extends Component<{label: string; children: ReactNode}, {failed: boolean}> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  componentDidCatch() {/* Keep Ethereum /app cards isolated from remote-chain render failures. */}
+  render() {
+    if (this.state.failed) {
+      return (
+        <p className="border-t border-white/10 px-7 py-3 text-[12px] text-on-navy/60">
+          {this.props.label} balance readout unavailable.
+        </p>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function DarkMetric({label, value, note}: {label: string; value: string; note: string}) {

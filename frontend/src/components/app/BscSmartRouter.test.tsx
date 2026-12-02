@@ -39,7 +39,7 @@ vi.mock("./BscRedeemRequest", () => ({
 vi.mock("@/lib/bscBuyClient", () => ({
   bridgeRequest: vi.fn(),
   readBscTokenBalance: vi.fn().mockResolvedValue(1_000n * 10n ** 18n),
-  bscReadClient: () => ({readContract: async () => h.allowance}),
+  bscReadClient: () => ({readContract: async () => h.allowance, getBalance: async () => 10n ** 18n}),
   bscWalletPort: () => ({
     nonce: vi.fn().mockResolvedValue(7n),
     assertAccountAndChain: vi.fn().mockResolvedValue(undefined),

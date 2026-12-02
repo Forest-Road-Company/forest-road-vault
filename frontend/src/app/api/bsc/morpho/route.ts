@@ -1,3 +1,4 @@
+import {baseGetMethodNotAllowed} from "@/lib/baseFeatures.server";
 import {BRIDGE_RESPONSE_HEADERS} from "@/lib/bscBuy.server";
 import {loadBscMorphoConfig} from "@/lib/bscFeatures.server";
 import {bridgeJson} from "@/lib/bscBuyQuote";
@@ -15,3 +16,8 @@ export async function GET(request:Request){
     return new Response(bridgeJson({ok:true,market:c.market,launch:c.launch}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});
   }catch{return Response.json({ok:false,message:"The BNB Chain market is not open on this site yet."},{status:503,headers:BRIDGE_RESPONSE_HEADERS});}
 }
+export function POST():Response{return baseGetMethodNotAllowed();}
+export function OPTIONS():Response{return baseGetMethodNotAllowed();}
+export function PUT():Response{return baseGetMethodNotAllowed();}
+export function PATCH():Response{return baseGetMethodNotAllowed();}
+export function DELETE():Response{return baseGetMethodNotAllowed();}

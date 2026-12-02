@@ -16,8 +16,7 @@ import {CHAIN_ID, IS_LOCAL_FORK, RPC_URL} from "@/config/contracts";
 import {appTransport} from "@/lib/appRpc";
 import {EXPECTED_CHAIN, LOCAL_SEPOLIA_FORK} from "@/lib/chain";
 import {walletMetadata} from "@/lib/walletMetadata";
-import {bscBridgeBuildEnabled} from "@/lib/bscBridge";
-import {baseBridgeBuildEnabled} from "@/lib/baseBridge";
+import {baseBridgeBuildEnabled, bscBridgeBuildEnabled} from "@/lib/multichainFlags";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {withBaseWalletSession, withBscWalletSession} from "@/lib/bscWalletConnector";
 import {base, mainnet, sepolia} from "wagmi/chains";
@@ -45,13 +44,20 @@ export const WALLETCONNECT_CONFIGURED = Boolean(walletConnectProjectId);
  * and on reload rebuilds the session's read connection from that saved copy; a later configuration
  * does not replace it. The RPC proxy cutover changes that URL (from the provider's keyed URL to this
  * site's `/api/rpc`), so sessions saved under the old namespace (`forest-road-vault`) would keep
- * reading through the old key, and break once it is deleted. A new namespace means no pre-cutover
- * session is ever restored here, and an older deployment (a rollback) never restores a session made
- * on this one. The cost: each WalletConnect user reconnects once. Change it again whenever the read
- * URL changes, including the BNB Chain session's read URL (`/api/bsc/rpc`, `bscWalletConnector.ts`),
- * which is added only in a build with a BNB Chain switch on.
+ * reading through the old key, and break once it is deleted. When Base or BNB Chain switches are
+ * enabled in a build, appending the chain capability suffix ensures returning WalletConnect users
+ * negotiate a session covering the newly added optional chain and read RPC without invalidating
+ * existing Ethereum-only sessions while switches remain off.
  */
-export const WALLETCONNECT_STORAGE_PREFIX = "forest-road-vault-rpc-proxy-2026-11";
+export function walletConnectStoragePrefix(
+  bscEnabled = bscBridgeBuildEnabled(),
+  baseEnabled = baseBridgeBuildEnabled(),
+): string {
+  const suffix = `${baseEnabled ? "-base" : ""}${bscEnabled ? "-bsc" : ""}`;
+  return `forest-road-vault-rpc-proxy-2026-11${suffix}`;
+}
+
+export const WALLETCONNECT_STORAGE_PREFIX = walletConnectStoragePrefix();
 
 function productionConnectors() {
   return [

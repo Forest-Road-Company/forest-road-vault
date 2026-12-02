@@ -58,18 +58,33 @@ export async function sendBscCall(provider: BscProvider, account: Address, call:
   return hash(await provider.request({method: "eth_sendTransaction", params: [{chainId: toHex(BSC_CHAIN_ID), from: account, to: call.to, data: call.data, value: toHex(call.value)}]}));
 }
 
+/** Hard receipt integrity failure (wrong chain, mismatched tx hash) that must never be retried. */
+class ReceiptIntegrityError extends Error {}
+
 /** Poll the read proxy until the receipt is canonical and `confirmations` deep. Never resubmits. */
 export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "getTransactionReceipt" | "getBlockNumber" | "getBlock">, tx: Hex,
-  {confirmations = 3n, timeoutMs = 120_000, pollMs = 2_000, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))} = {}): Promise<"success" | "reverted"> {
+  {confirmations = 3n, timeoutMs = 120_000, pollMs = 2_000, maxTransientErrors = 3, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))} = {}): Promise<"success" | "reverted"> {
   const until = Date.now() + timeoutMs;
+  let consecutiveErrors = 0;
   while (Date.now() < until) {
     try {
-      if (await read.getChainId() !== BSC_CHAIN_ID) throw new Error("The receipt read network changed.");
+      if (await read.getChainId() !== BSC_CHAIN_ID) throw new ReceiptIntegrityError("The receipt read network changed.");
       const receipt = await read.getTransactionReceipt({hash: tx});
-      if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("The receipt does not match the requested transaction.");
+      if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new ReceiptIntegrityError("The receipt does not match the requested transaction.");
       const [head, block] = await Promise.all([read.getBlockNumber({cacheTime: 0}), read.getBlock({blockNumber: receipt.blockNumber})]);
+      consecutiveErrors = 0;
       if (block.hash === receipt.blockHash && head + 1n >= receipt.blockNumber + confirmations) return receipt.status;
-    } catch (error) {if (!(error instanceof TransactionReceiptNotFoundError)) throw error;}
+    } catch (error) {
+      if (error instanceof ReceiptIntegrityError) throw error;
+      if (error instanceof TransactionReceiptNotFoundError) {
+        consecutiveErrors = 0;
+      } else {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= maxTransientErrors) throw error;
+        await sleep(Math.min(pollMs, 400 * consecutiveErrors));
+        continue;
+      }
+    }
     await sleep(pollMs);
   }
   throw new Error("The transaction receipt is not available yet. It may still confirm; check its hash before trying again.");

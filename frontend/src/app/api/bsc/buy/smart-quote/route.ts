@@ -4,7 +4,8 @@
  * Stargate -> Ethereum Uniswap v4 Direct (`direct`) vs Stargate -> ETH USDfr + Stake (`stake`)
  * vs optional 1:1 Primary Mint (`mint`) in parallel and ranks by net USD efficiency after bridge fees.
  */
-import {BRIDGE, BRIDGE_VIEW_ABI, address, sourceAmountStep, sourceAsset, uint, type BscAsset} from "@/lib/bscBridge";
+import {basePostMethodNotAllowed, checkBridgeRouteRateLimit} from "@/lib/baseFeatures.server";
+import {BRIDGE_VIEW_ABI, address, bridgeContext, sourceAmountStep, sourceAsset, uint, type BscAsset} from "@/lib/bscBridge";
 import {bridgePurchaseAvailability} from "@/lib/bscBridgeAvailability";
 import {BRIDGE_RESPONSE_HEADERS, bridgeClients, bridgeReader, loadBscBuyConfig, readBridgeBody} from "@/lib/bscBuy.server";
 import {bridgeJson, prepareBscBuy, type BscBuyQuote} from "@/lib/bscBuyQuote";
@@ -24,10 +25,10 @@ import {
 } from "@/lib/chainSmartRouter";
 import {CurveQuoteUnavailable, prepareCurveSwapQuote, type CurvePoolDescriptor, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {deduplicateBridgeReader} from "@/lib/dedupBridgeReader.server";
-import {rpcProxyMethodNotAllowed} from "@/lib/rpcProxy.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function POST(request: Request) {
   let config: ReturnType<typeof loadBscBuyConfig>;
@@ -39,12 +40,14 @@ export async function POST(request: Request) {
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
-  const refused = bscRouteGuard(request);
-  if (refused) return refused;
   const availability = bridgePurchaseAvailability(config.bindings.profile);
   if (!availability.available) {
     return Response.json({ok: false, message: availability.message}, {status: 503, headers: BRIDGE_RESPONSE_HEADERS});
   }
+  const refused = bscRouteGuard(request);
+  if (refused) return refused;
+  const limited = checkBridgeRouteRateLimit(request, "bsc-buy-smart-quote", 30);
+  if (limited) return limited;
 
   let account: ReturnType<typeof address>;
   let asset: BscAsset;
@@ -71,7 +74,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const clients = bridgeClients(config, AbortSignal.timeout(25_000));
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+  const clients = bridgeClients(config, signal);
   const ethReader = deduplicateBridgeReader(bridgeReader(clients.ethereum));
   const bscReader = deduplicateBridgeReader(bridgeReader(clients.bsc));
 
@@ -127,7 +131,7 @@ export async function POST(request: Request) {
     const refBlock = directQuote?.ethereumBlock.number ?? stakeQuote?.ethereumBlock.number ?? mintQuote?.ethereumBlock.number;
     if (refBlock !== undefined) {
       try {
-        refSharePrice18 = await ethReader.read<bigint>(BRIDGE.vault, BRIDGE_VIEW_ABI, "convertToAssets", [10n ** 24n], refBlock);
+        refSharePrice18 = await ethReader.read<bigint>(bridgeContext(config.bindings).vault, BRIDGE_VIEW_ABI, "convertToAssets", [10n ** 24n], refBlock);
       } catch {
         refSharePrice18 = 10n ** 18n;
       }
@@ -288,8 +292,9 @@ export async function POST(request: Request) {
   );
 }
 
-export function GET(): Response { return rpcProxyMethodNotAllowed(); }
-export function OPTIONS(): Response { return rpcProxyMethodNotAllowed(); }
-export function PUT(): Response { return rpcProxyMethodNotAllowed(); }
-export function PATCH(): Response { return rpcProxyMethodNotAllowed(); }
-export function DELETE(): Response { return rpcProxyMethodNotAllowed(); }
+export function GET(): Response { return basePostMethodNotAllowed(); }
+export function HEAD(): Response { return basePostMethodNotAllowed(); }
+export function OPTIONS(): Response { return basePostMethodNotAllowed(); }
+export function PUT(): Response { return basePostMethodNotAllowed(); }
+export function PATCH(): Response { return basePostMethodNotAllowed(); }
+export function DELETE(): Response { return basePostMethodNotAllowed(); }

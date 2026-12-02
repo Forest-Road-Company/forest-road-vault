@@ -8,13 +8,28 @@
 
 import {useEffect, useState} from "react";
 
-export function useNowSeconds(intervalMs = 30_000): number | null {
+export function useNowSeconds(intervalMs = 30_000, enabled = true): number | null {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     const update = () => setNow(Math.floor(Date.now() / 1000));
     update();
-    const id = setInterval(update, intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      update();
+    }, intervalMs);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) update();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [intervalMs, enabled]);
   return now;
 }

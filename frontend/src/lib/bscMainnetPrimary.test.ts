@@ -33,6 +33,7 @@ describe('explicit mainnet primary preparation',()=>{
  it.each(PRIMARY_CORE_ROLES)('fails closed if %s proxy identity changes',async role=>{const x=mainnetPrimaryFixture();vi.spyOn(x.e,'code').mockImplementation(async at=>at.toLowerCase()===x.policy.core[role].address.toLowerCase()?'0x6000':'0x6001600055');await expect(quote(x)).rejects.toThrow(/implementation/);});
  it.each([
   ['backing deficit',(x:Fixture)=>x.e.set(x.policy.core.controller.address,'backingDeficit',1n)],
+  ['custody shortfall',(x:Fixture)=>x.e.set(x.policy.core.reserves.address,'idleCustodyShortfall',1n)],
   ['controller pause',(x:Fixture)=>x.e.set(x.policy.core.controller.address,'paused',true)],
   ['missing sender permission',(x:Fixture)=>x.e.set(x.b.depositComposer,'senderAllowed',false)],
   ['wallet KYC',(x:Fixture)=>x.e.set(x.ctx.compliance,'isAllowed',false)],

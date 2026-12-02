@@ -11,7 +11,8 @@
  * Below the form: this wallet's queue positions with live fill/claim state.
  */
 
-import {useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
+import dynamic from "next/dynamic";
+import {useCallback, useEffect, useId, useMemo, useRef, useState} from "react";
 import {parseUnits, zeroAddress, type Address} from "viem";
 import {useAccount, usePublicClient, useReadContract, useReadContracts} from "wagmi";
 import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
@@ -26,13 +27,25 @@ import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/
 import {RedeemRouteVisual} from "@/components/app/ActionRouteVisuals";
 import {RestartingEventWatcher} from "@/components/app/RestartingEventWatcher";
 import {ACCOUNT_POLL, EVENT_WATCH_POLL_MS, QUEUE_POLL} from "@/lib/polling";
-import {bscRedeemBuildEnabled} from "@/lib/bscBridge";
-import {BscRedeemPanel} from "@/components/app/BscRedeemPanel";
-import {baseRedeemBuildEnabled} from "@/lib/baseBridge";
-import {BaseRedeemPanel} from "@/components/app/BaseRedeemPanel";
-import {solanaRedeemBuildEnabled} from "@/lib/solanaBridge";
-import {SolanaRedeemPanel} from "@/components/app/SolanaRedeemPanel";
+import {
+  baseRedeemBuildEnabled,
+  bscRedeemBuildEnabled,
+  solanaRedeemBuildEnabled,
+} from "@/lib/multichainFlags";
 import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
+
+const BscRedeemPanel = dynamic(
+  () => import("@/components/app/BscRedeemPanel").then((m) => m.BscRedeemPanel),
+  {ssr: false},
+);
+const BaseRedeemPanel = dynamic(
+  () => import("@/components/app/BaseRedeemPanel").then((m) => m.BaseRedeemPanel),
+  {ssr: false},
+);
+const SolanaRedeemPanel = dynamic(
+  () => import("@/components/app/SolanaRedeemPanel").then((m) => m.SolanaRedeemPanel),
+  {ssr: false},
+);
 
 /** How many trailing queue requests to scan for this wallet's positions. One
  *  multicall regardless of size; on this testnet totalRequests stays far below
@@ -68,6 +81,7 @@ export function RedeemCard({
   onRecheckRpc?: () => void;
 }) {
   const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
+  const [visited, setVisited] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -76,26 +90,35 @@ export function RedeemCard({
   const showBsc = bscRedeemBuildEnabled();
   const showBase = baseRedeemBuildEnabled();
   const showSolana = solanaRedeemBuildEnabled();
-  if (!showBsc && !showBase && !showSolana) {
+  const anyRemote = showBsc || showBase || showSolana;
+  const selectNetwork = (n: "ethereum" | "bsc" | "base" | "solana") => {
+    setNetwork(n);
+    if (n !== "ethereum") setVisited((v) => (v[n] ? v : {...v, [n]: true}));
+  };
+  if (!anyRemote) {
     return (
-      <EthereumRedeemCard
-        writesEnabled={writesEnabled}
-        chainOk={chainOk}
-        chainBlockReason={chainBlockReason}
-        onRecheckRpc={onRecheckRpc}
-      />
+      <div id="redeem-card" className="panel app-action-card app-action-card--redeem flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
+        <EthereumRedeemCard
+          writesEnabled={writesEnabled}
+          chainOk={chainOk}
+          chainBlockReason={chainBlockReason}
+          onRecheckRpc={onRecheckRpc}
+          active
+        />
+      </div>
     );
   }
   const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : []), ...(showSolana ? ["solana"] : [])]) as readonly ("ethereum" | "bsc" | "base" | "solana")[];
   // Corrovera BP-W3-02: the tabs are disabled while any card under them has a transaction in flight.
-  const toggle = (
-    <>
+  return (
+    <div id="redeem-card" className="panel app-action-card app-action-card--redeem flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
+      <h3 className="font-display text-[16px] font-semibold tracking-tight">Redeem</h3>
       <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Redemption network">
         {networks.map((n) => (
           <button
             key={n}
             type="button"
-            aria-pressed={network === n} disabled={busy} onClick={() => setNetwork(n)}
+            aria-pressed={network === n} disabled={busy} onClick={() => selectNetwork(n)}
             className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-50 ${
               network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
             }`}
@@ -105,28 +128,21 @@ export function RedeemCard({
         ))}
       </div>
       {busy ? <p role="status" className="mt-2 text-[12px] text-ink-muted">{NETWORK_TABS_BUSY_HINT}</p> : null}
-    </>
-  );
-  return (
-    <>
-      <div hidden={network !== "ethereum"}>
+      <div hidden={network !== "ethereum"} className={network === "ethereum" ? "flex flex-1 flex-col" : undefined}>
         <EthereumRedeemCard
           writesEnabled={writesEnabled}
           chainOk={chainOk}
           chainBlockReason={chainBlockReason}
           onRecheckRpc={onRecheckRpc}
-          networkSwitch={network === "ethereum" ? toggle : null}
+          active={network === "ethereum"}
+          hideHeading
           onBusyChange={setEthBusy}
         />
       </div>
-      <div hidden={network === "ethereum"} className="panel app-action-card app-action-card--redeem flex flex-col p-6" data-viewport-replay="">
-        <h3 className="font-display text-[16px] font-semibold tracking-tight">Redeem</h3>
-        {network !== "ethereum" ? toggle : null}
-        {showBsc && (network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></div> : null}
-        {showBase && (network === "base" || baseBusy) ? <div hidden={network !== "base"}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></div> : null}
-        {showSolana && (network === "solana" || solanaBusy) ? <div hidden={network !== "solana"}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></div> : null}
-      </div>
-    </>
+      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"} className={network === "bsc" ? "flex flex-1 flex-col" : undefined}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></div> : null}
+      {showBase && (visited.base || network === "base" || baseBusy) ? <div hidden={network !== "base"} className={network === "base" ? "flex flex-1 flex-col" : undefined}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></div> : null}
+      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? <div hidden={network !== "solana"} className={network === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></div> : null}
+    </div>
   );
 }
 
@@ -135,14 +151,16 @@ function EthereumRedeemCard({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
-  networkSwitch,
+  active = true,
+  hideHeading = false,
   onBusyChange,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
-  networkSwitch?: ReactNode;
+  active?: boolean;
+  hideHeading?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }) {
   const {address} = useAccount();
@@ -187,31 +205,31 @@ function EthereumRedeemCard({
   // ── Reads ────────────────────────────────────────────────────────────
   const {data: usdfrBalance, isLoading: usdfrBalanceLoading} = useReadContract({
     address: usdfr, abi: ERC20_ABI, functionName: "balanceOf",
-    args: address ? [address] : undefined, query: {enabled: Boolean(address), ...POLL},
+    args: address ? [address] : undefined, query: {enabled: Boolean(address) && active, ...POLL},
   });
   const {data: shareBalance, isLoading: shareBalanceLoading} = useReadContract({
     address: vault, abi: ERC20_ABI, functionName: "balanceOf",
-    args: address ? [address] : undefined, query: {enabled: Boolean(address), ...POLL},
+    args: address ? [address] : undefined, query: {enabled: Boolean(address) && active, ...POLL},
   });
   const {data: shareAllowance} = useReadContract({
     address: vault, abi: ERC20_ABI, functionName: "allowance",
-    args: address ? [address, queue] : undefined, query: {enabled: Boolean(address), ...POLL},
+    args: address ? [address, queue] : undefined, query: {enabled: Boolean(address) && active, ...POLL},
   });
   // Queue state changes without user action (epoch boundary, keeper closes), // poll it so the countdown and settle badge don't freeze at page-load.
   const {data: epochEndsAt, refetch: refetchEpochEndsAt} = useReadContract({
-    address: queue, abi: QUEUE_ABI, functionName: "epochEndsAt", query: QUEUE_POLL,
+    address: queue, abi: QUEUE_ABI, functionName: "epochEndsAt", query: {enabled: active, ...QUEUE_POLL},
   });
   const {data: isSettling, refetch: refetchIsSettling} = useReadContract({
-    address: queue, abi: QUEUE_ABI, functionName: "isSettling", query: QUEUE_POLL,
+    address: queue, abi: QUEUE_ABI, functionName: "isSettling", query: {enabled: active, ...QUEUE_POLL},
   });
   const {data: totalRequests, refetch: refetchTotalRequests} = useReadContract({
-    address: queue, abi: QUEUE_ABI, functionName: "totalRequests", query: QUEUE_POLL,
+    address: queue, abi: QUEUE_ABI, functionName: "totalRequests", query: {enabled: active, ...QUEUE_POLL},
   });
   const {data: redeemCooldown, refetch: refetchRedeemCooldown} = useReadContract({
-    address: queue, abi: QUEUE_ABI, functionName: "redeemCooldown", query: QUEUE_POLL,
+    address: queue, abi: QUEUE_ABI, functionName: "redeemCooldown", query: {enabled: active, ...QUEUE_POLL},
   });
   const {data: impairmentSourceAddress} = useReadContract({
-    address: vault, abi: VAULT_ABI, functionName: "impairmentSource", query: QUEUE_POLL,
+    address: vault, abi: VAULT_ABI, functionName: "impairmentSource", query: {enabled: active, ...QUEUE_POLL},
   });
   const hasImpairmentSource = Boolean(
     impairmentSourceAddress && impairmentSourceAddress !== zeroAddress,
@@ -220,17 +238,17 @@ function EthereumRedeemCard({
     address: (impairmentSourceAddress ?? zeroAddress) as Address,
     abi: IMPAIRMENT_SOURCE_ABI,
     functionName: "pendingSeniorImpairment",
-    query: {enabled: hasImpairmentSource, ...QUEUE_POLL},
+    query: {enabled: active && hasImpairmentSource, ...QUEUE_POLL},
   });
   // JO-04 + WEB-D02: fail-closed settlement freeze reads. `useVaultExitFreeze` returns 0n only
   // on a confirmed zero exposure or the reviewed pre-freeze implementation (never on a failed RPC),
   // and `reserveLossExitsLocked` clears cached data on any refetch failure.
-  const unresolvedPastDueExposure = exitFreezeExposure(useVaultExitFreeze(vault, QUEUE_POLL));
+  const unresolvedPastDueExposure = exitFreezeExposure(useVaultExitFreeze(vault, QUEUE_POLL, active));
   const reserveLossRead = useReadContract({
     address: CONTRACTS.ReserveManager!,
     abi: RESERVES_ABI,
     functionName: "reserveLossExitsLocked",
-    query: QUEUE_POLL,
+    query: {enabled: active, ...QUEUE_POLL},
   });
   const reserveLossExitsLocked =
     (reserveLossRead.failureReason ?? reserveLossRead.error)
@@ -260,7 +278,7 @@ function EthereumRedeemCard({
     abi: CONTROLLER_ABI,
     functionName: "previewRedeem",
     args: parsed !== null && parsed > 0n ? [parsed] : undefined,
-    query: {enabled: mode === "instant" && parsed !== null && parsed > 0n, ...POLL},
+    query: {enabled: active && mode === "instant" && parsed !== null && parsed > 0n, ...POLL},
   });
   const instantQuote =
     Array.isArray(instantPreviewRaw) &&
@@ -291,14 +309,14 @@ function EthereumRedeemCard({
   const {data: previewAssets} = useReadContract({
     address: vault, abi: VAULT_ABI, functionName: "previewRedeem",
     args: parsed !== null && parsed > 0n ? [parsed] : undefined,
-    query: {enabled: mode === "queue" && parsed !== null && parsed > 0n, ...POLL},
+    query: {enabled: active && mode === "queue" && parsed !== null && parsed > 0n, ...POLL},
   });
 
   // The deposit-price figure, read only so the UI can DISCLOSE a gap rather than hide it.
   const {data: depositPriceAssets} = useReadContract({
     address: vault, abi: VAULT_ABI, functionName: "convertToAssets",
     args: parsed !== null && parsed > 0n ? [parsed] : undefined,
-    query: {enabled: mode === "queue" && parsed !== null && parsed > 0n, ...POLL},
+    query: {enabled: active && mode === "queue" && parsed !== null && parsed > 0n, ...POLL},
   });
 
   // ── This wallet's queue positions (bounded trailing scan) ────────────
@@ -315,7 +333,7 @@ function EthereumRedeemCard({
       address: queue, abi: QUEUE_ABI, functionName: "request", args: [id] as const,
     })),
     query: {
-      enabled: scanIds.length > 0 && Boolean(address),
+      enabled: active && scanIds.length > 0 && Boolean(address),
       // Fallback for transports that cannot maintain an event watcher.
       ...QUEUE_POLL,
     },
@@ -333,7 +351,7 @@ function EthereumRedeemCard({
     abi: QUEUE_ABI,
     functionName: "request",
     args: lookupId !== undefined ? [lookupId] : undefined,
-    query: {enabled: lookupId !== undefined && Boolean(address), ...POLL},
+    query: {enabled: active && lookupId !== undefined && Boolean(address), ...POLL},
   });
 
   // Keeper settlement happens outside this browser, so the app's write-flow
@@ -495,7 +513,7 @@ function EthereumRedeemCard({
   const showQueueApprovalConfirmed =
     mode === "queue" && queueApprovalConfirmed && flow.status.phase === "success" && chainOk && parsed !== null && parsed > 0n;
 
-  const now = useNowSeconds();
+  const now = useNowSeconds(30_000, active);
   // A lapsed heartbeat is left in the past on purpose: when nothing is eligible the keeper's
   // close abandons without advancing it, so the next request settles as soon as its hold ends.
   // Counting down to a time already gone would read "ends in now" for as long as that lasts.
@@ -512,16 +530,16 @@ function EthereumRedeemCard({
   const completedRequests = myRequests.filter((r) => r.sharesRemaining === 0n && r.assetsClaimable === 0n);
 
   return (
-    <div id="redeem-card" className="panel app-action-card app-action-card--redeem flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
+    <>
       <RestartingEventWatcher
         label="redeem.queue_watcher"
-        address={mode === "queue" || activeRequests.length > 0 ? queue : undefined}
+        address={active && (mode === "queue" || activeRequests.length > 0) ? queue : undefined}
         abi={QUEUE_ABI}
         pollingInterval={EVENT_WATCH_POLL_MS}
         onLogs={onQueueLogs}
       />
-      <div className="flex items-baseline justify-between">
-        <h3 className="font-display text-[16px] font-semibold tracking-tight">Redeem</h3>
+      <div className={hideHeading ? "mt-3 flex items-baseline justify-end" : "flex items-baseline justify-between"}>
+        {hideHeading ? null : <h3 className="font-display text-[16px] font-semibold tracking-tight">Redeem</h3>}
         <div
           className="flex gap-1 rounded-pill border border-line bg-surface p-0.5"
           role="group"
@@ -556,8 +574,6 @@ function EthereumRedeemCard({
           ))}
         </div>
       </div>
-
-      {networkSwitch}
 
       <p className="mt-2 text-[13px] leading-relaxed text-ink-muted">
         {mode === "instant"
@@ -931,6 +947,6 @@ function EthereumRedeemCard({
         )}
         <StatusLine status={claimFlow.status} />
       </div>
-    </div>
+    </>
   );
 }

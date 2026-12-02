@@ -57,6 +57,14 @@ const protocolRisks = [
     label: "Assessed redemption value",
     body: "When a defaulted loan must be priced for redemptions, the queue uses a published, evidence-backed recovery assessment; without one it assumes zero recovery, the conservative default. Any assessment can change or be withdrawn before settlement. No recovery top-up is deployed or promised on mainnet; any future top-up would require separate approval and funding.",
   },
+  {
+    label: "Third-party lending markets (Morpho Blue, Kamino, Jupiter)",
+    body: "Borrowers posting sUSDfr as collateral on Morpho Blue (Ethereum, BNB Chain, or Base) or planned Solana lending venues face liquidation if debt exceeds the market's liquidation LTV as interest accrues or sUSDfr exit value falls. Lenders face withdrawal illiquidity when utilization is high and bad-debt loss if collateral cannot be liquidated in time. On remote chains, relayed sUSDfr price feeds freeze or expire if cross-chain updates halt.",
+  },
+  {
+    label: "Cross-chain bridge, oracle-relay, and pool risk",
+    body: "Bridging sUSDfr or stablecoins across Ethereum, BNB Chain, Base, and Solana depends on third-party messaging protocols (LayerZero V2 DVNs and Circle CCTP), remote rate-feed relayers, and secondary liquidity venues (Uniswap, Curve, Meteora). Message delays, relayer downtime, pool depegs, slippage, or smart-contract failures on any linked chain can delay settlement or cause loss.",
+  },
 ];
 
 const classRisks = [
@@ -65,8 +73,8 @@ const classRisks = [
     body: "Media receivables carry payment-timing, audit/clawback, obligor-counterparty, and secondary-price risk. Renewables carry construction/completion risk.",
   },
   {
-    title: "Related-party exposure (Digital Assets sector)",
-    body: `The digital-assets sector lends to Forest Road's own trading subsidiary. Forest Road is simultaneously originator, servicer, and borrower-affiliate for that sector, a structural conflict of interest. It is mitigated by arm's-length terms, on-chain concentration caps, conservative dynamic LTV with margin-call/liquidation mechanics, and plain disclosure. ${IS_MAINNET ? "Its launch approval does not eliminate the conflict; it remains subject to ongoing review." : "It must be expressly considered in the launch economic review."}`,
+    title: "Related-party exposure (Digital Assets & Renewables facility 16)",
+    body: `The digital-assets sector lends to Forest Road's own trading subsidiary, and Renewables facility 16 (USD 500,000 mixed cash+PIK, funded 30 November 2026) is also a related-party facility. Forest Road is simultaneously originator, servicer, and borrower-affiliate for those exposures, a structural conflict of interest. It is mitigated by arm's-length terms, on-chain concentration caps, conservative collateral and dynamic LTV rules, and plain disclosure. ${IS_MAINNET ? "Their approval does not eliminate the conflict; both remain subject to ongoing review." : "It must be expressly considered in the launch economic review."}`,
   },
   {
     title: "Crypto-collateral volatility (Digital Assets sector)",
@@ -115,7 +123,7 @@ export default function RiskPage() {
           title="Risks that apply across the whole book."
         />
         <NumberedRows
-          heading="Six that affect every depositor."
+          heading="Eight that affect depositors and market participants."
           aside={
             <>
               These are structural to the design rather than to any one

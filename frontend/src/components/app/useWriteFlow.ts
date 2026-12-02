@@ -16,7 +16,7 @@ import {
 } from "wagmi";
 import {getConnection} from "wagmi/actions";
 import {useQueryClient} from "@tanstack/react-query";
-import {createPublicClient, custom, type Abi, type Address, type WaitForTransactionReceiptParameters} from "viem";
+import {createPublicClient, custom, type Abi, type Address, type Hex, type WaitForTransactionReceiptParameters} from "viem";
 import {IS_LOCAL_FORK} from "@/config/contracts";
 import {decodeWriteError, type DecodedError} from "@/lib/errors";
 import {probeRpcAlignment, type RpcRequest} from "@/lib/rpcAlignment";
@@ -132,6 +132,8 @@ export function useWriteFlow() {
       abi: Abi;
       functionName: string;
       args: readonly unknown[];
+      /** Invoked immediately after the wallet broadcasts the tx hash (before receipt confirmation). */
+      onSubmitted?: (hash: Hex) => void;
       onSuccess?: () => void;
       /** Revert copy for a call whose errors the protocol copy does not cover. The Uniswap buy
        *  route passes one: its reverts arrive wrapped by the router, Permit2 or the PoolManager. */
@@ -241,6 +243,7 @@ export function useWriteFlow() {
           gas: params.minimumGas !== undefined && params.minimumGas > sizedGas ? params.minimumGas : sizedGas,
           chainId: EXPECTED_CHAIN.id,
         });
+        params.onSubmitted?.(hash);
         setCurrentStatus({phase: "pending", hash});
         const replacement: {reason?: "cancelled" | "replaced" | "repriced"} = {};
         const receiptStartedAt = Date.now();

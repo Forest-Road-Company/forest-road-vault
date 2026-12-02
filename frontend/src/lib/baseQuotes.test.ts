@@ -112,9 +112,19 @@ function makeReaders(opts: {
       if (name === "isAllowed") {
         const who = (args[0] as Address).toLowerCase();
         if (who === ALICE.toLowerCase()) return (opts.kycAlice ?? true) as unknown as T;
-        if (who === REDEEM_COMPOSER.toLowerCase()) return true as unknown as T;
+        if (who === REDEEM_COMPOSER.toLowerCase() || who === DEPOSIT_COMPOSER.toLowerCase()) return true as unknown as T;
         return false as unknown as T;
       }
+      if (name === "modules") {
+        return [
+          BASE_BRIDGE.usdfr,
+          BASE_BRIDGE.compliance,
+          getAddress("0x8317736611B542DDb4A820fE344b621A904BdD48"),
+        ] as unknown as T;
+      }
+      if (name === "backingDeficit") return 0n as unknown as T;
+      if (name === "idleCustodyShortfall") return 0n as unknown as T;
+      if (name === "requireAccrualFresh") return undefined as unknown as T;
       if (name === "senderAllowed") return (opts.senderAllowed ?? true) as unknown as T;
       if (name === "peers") return baseRecipientWord(OFT) as unknown as T;
       if (name === "token") return BASE_BRIDGE.vault as unknown as T;

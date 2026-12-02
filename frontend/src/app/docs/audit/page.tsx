@@ -81,7 +81,7 @@ export default function AuditRegisterPage() {
             {
               value: openCount,
               label: "Open (all historical rounds)",
-              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09 and LMV-18 also remain open on live proxies until Stage 2 executes — see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
+              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09 and LMV-18 also remain open on live proxies until Stage 2 executes, see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
             },
           ]}
         />
@@ -185,7 +185,7 @@ export default function AuditRegisterPage() {
               <span className="display-accent">not a launch event.</span>
             </>
           }
-          lede="Forest Road maintains an ongoing adversarial-testing programme. We fork the deployed Ethereum contracts and current pre-deployment integrations together with real mainnet state, then deliberately try to break accounting, authorization, loan lifecycles, liquidity and redemption boundaries—without touching live assets."
+          lede="Forest Road maintains an ongoing adversarial-testing programme. We fork the deployed Ethereum contracts and current pre-deployment integrations together with real mainnet state, then deliberately try to break accounting, authorization, loan lifecycles, liquidity and redemption boundaries without touching live assets."
           note={
             "Attack-ledger snapshot through " +
             ADVERSARIAL_PROGRAM.asOf +
@@ -227,7 +227,7 @@ export default function AuditRegisterPage() {
             challenged again. That continuing scrutiny gives depositors stronger
             grounds for confidence in the controls protecting the platform.
           </HighlightBox>
-          <HighlightBox title="What the evidence does—and does not—say">
+          <HighlightBox title="What the evidence does, and does not, say">
             No audit or attack campaign can prove that a protocol is risk-free.
             Round 59 initially appeared to confirm High/Open LMV-17, but
             control review showed that the comparison skipped the remaining
@@ -248,9 +248,10 @@ export default function AuditRegisterPage() {
             material permanent loss to an unrelated queued depositor and stayed
             gross-positive across the tested credit outcomes, so the finding
             remains open on live proxies (the fix in audited commit ee9b228a
-            passed Corrovera re-audit on 24 November 2026 and awaits Stage 2
-            governance execution following live Stage 1 proposal 0xd14e…2ce1
-            (submitted in tx 0x83a8…f698)). Likewise, LMV-18 (consumed junior
+            passed Corrovera re-audit on 24 November 2026; Stage 1 executed on
+            29 November in tx 0x8344…6b3e, and Stage 2 proposal 0x9392…3c1a was
+            voted FOR on 1 December in tx 0x3783…284a with earliest execution
+            5 December 2026 at 20:30 UTC). Likewise, LMV-18 (consumed junior
             protection inflating performance-fee profit during realizeLoss) remains
             open on live pre-Stage-2 proxies until Stage 2 executes, and FRV-NEW-02
             (the ee9b228a liquidation-bot rollout, deployed and live-verified on
@@ -266,7 +267,7 @@ export default function AuditRegisterPage() {
 
         <details className="mt-6 rounded-card border border-line bg-raised/70 p-6">
           <summary className="min-h-[24px] cursor-pointer py-0.5 text-[14px] font-semibold text-ink">
-            Read the full September 2026 round-by-round attack chronicle (Rounds 34–130)
+            Read the full September 2026 round-by-round attack chronicle (Rounds 34 to 130)
           </summary>
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
             Preserved verbatim from the September 2026 fork-campaign ledger through Round 130 (29
@@ -523,7 +524,7 @@ export default function AuditRegisterPage() {
             different market composition. Transaction-local settlement in the
             deployed USDfr market could finance the exact primary conversion
             owed back to that market, but captured only its tiny pre-existing
-            price difference—about three cents at the best tested size—and
+            price difference (about three cents at the best tested size), and
             larger sizes eliminated it. The reserve received full value for
             every USDfr issued, supply and backing moved together, and sUSDfr
             depositor value was unchanged. No finding opened.

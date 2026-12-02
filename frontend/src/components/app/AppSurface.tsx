@@ -22,6 +22,8 @@ import {StakeCard} from "@/components/app/StakeCard";
 import {RedeemCard} from "@/components/app/RedeemCard";
 import {YieldPositionPanel} from "@/components/app/YieldPositionPanel";
 import {ACCOUNT_POLL, RPC_ALIGNMENT_POLL_MS} from "@/lib/polling";
+import {baseBridgeBuildEnabled, bscBridgeBuildEnabled} from "@/lib/multichainFlags";
+import {getBridgeNetwork} from "@/lib/bscNetworks";
 
 const POLL = ACCOUNT_POLL;
 /** Quick auto-retry delay when the initial wallet RPC probe hits a transient error or tip lag. */
@@ -214,7 +216,17 @@ export function AppSurface() {
       <div className="op-toolbar flex flex-wrap items-center justify-between gap-4 px-5 py-4">
         <ConnectControl />
         {isConnected ? (
-          rightNetwork && !rpcReady ? (
+          !rightNetwork ? (
+            <span className="rounded-pill border border-line-strong px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
+              {chainId === 8453 && baseBridgeBuildEnabled()
+                ? "Base (8453)"
+                : chainId === getBridgeNetwork().bscChainId && bscBridgeBuildEnabled()
+                  ? `${getBridgeNetwork().bscLabel} (${chainId})`
+                  : chainId !== undefined
+                    ? `Chain ${chainId}`
+                    : "Other network"}
+            </span>
+          ) : !rpcReady ? (
             <span className="rounded-pill border border-line-strong px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
               {rpcAlignment.phase === "checking"
                 ? "checking RPC…"

@@ -1,6 +1,11 @@
-import {BRIDGE_RESPONSE_HEADERS, baseRouteGuard, loadBaseRedeemConfig, optionalBaseCurveDescriptor} from "@/lib/baseFeatures.server";
+import {
+  BRIDGE_RESPONSE_HEADERS,
+  baseGetMethodNotAllowed,
+  baseRouteGuard,
+  loadBaseRedeemConfig,
+  optionalBaseCurveDescriptor,
+} from "@/lib/baseFeatures.server";
 import {bridgeJson} from "@/lib/bscBuyQuote";
-import {rpcProxyMethodNotAllowed} from "@/lib/rpcProxy.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +18,12 @@ export async function GET(request: Request) {
   } catch {
     return Response.json(
       {ok: false, message: "Base redemption is not open on this site yet."},
+      {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
+    );
+  }
+  if (!c.baseRpc || !c.ethereumRpc) {
+    return Response.json(
+      {ok: false, message: "Base quote RPC providers are not configured."},
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
@@ -33,8 +44,8 @@ export async function GET(request: Request) {
   );
 }
 
-export function POST(): Response { return rpcProxyMethodNotAllowed(); }
-export function OPTIONS(): Response { return rpcProxyMethodNotAllowed(); }
-export function PUT(): Response { return rpcProxyMethodNotAllowed(); }
-export function PATCH(): Response { return rpcProxyMethodNotAllowed(); }
-export function DELETE(): Response { return rpcProxyMethodNotAllowed(); }
+export function POST(): Response { return baseGetMethodNotAllowed(); }
+export function OPTIONS(): Response { return baseGetMethodNotAllowed(); }
+export function PUT(): Response { return baseGetMethodNotAllowed(); }
+export function PATCH(): Response { return baseGetMethodNotAllowed(); }
+export function DELETE(): Response { return baseGetMethodNotAllowed(); }

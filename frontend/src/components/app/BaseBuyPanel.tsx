@@ -6,11 +6,18 @@ import {useAccount} from "wagmi";
 import {
   BASE_BRIDGE,
   baseApiErrorMessage,
-  baseBuyBuildEnabled,
-  basePrimaryMintBuildEnabled,
   parseBaseBindings,
   type BaseBridgeBindings,
 } from "@/lib/baseBridge";
+import {baseBuyBuildEnabled, basePrimaryMintBuildEnabled} from "@/lib/multichainFlags";
+import {
+  baseBuyStorageKey,
+  loadBaseBuyRecords,
+  removeBaseBuyRecord,
+  saveBaseBuyRecord,
+  withBaseCrossTabLock,
+  type BaseBuyJournalRecord,
+} from "@/lib/baseJournal";
 import {
   assertBaseCctpBuyQuote,
   assertBaseQuoteLive,
@@ -21,9 +28,11 @@ import {
 } from "@/lib/baseQuotes";
 import {
   BASE_CHAIN_ID,
+  assertErc20ApproveResult,
   baseErrorMessage,
   buildErc20ApproveCall,
   readBaseAllowance,
+  readBaseNativeBalance,
   readBaseTokenBalance,
   switchToBase,
   type BaseProvider,
@@ -39,16 +48,19 @@ import {
   parseCurveSwapQuote,
   type CurveSwapQuote,
 } from "@/lib/curvePoolQuote";
+import {BaseBuyTracker} from "./BaseCctpTrackers";
 import {SmartRouteComparison} from "./SmartRouteComparison";
 import {BaseStatusLine, useBaseWriteFlow} from "./useBaseWriteFlow";
+import {useReportBusy} from "./useReportBusy";
 
 type BuyApiBody =
   | {status: "unavailable"; message: string}
-  | {status: "ready"; bindings: BaseBridgeBindings; primaryMintEnabled: boolean};
+  | {status: "ready"; bindings: BaseBridgeBindings; primaryMintEnabled: boolean; curveEnabled: boolean};
 
 type BuyApiResult = BuyApiBody & {key: string};
 
 type BaseSmartBuyState = {
+  account: string;
   amountUsdc: bigint;
   slippageBps: bigint;
   finality: BaseCctpFinality;
@@ -79,30 +91,117 @@ function parseBuyApiResponse(json: unknown, mode: "buy" | "mint"): BuyApiBody {
   if (mode === "mint" && !body.primaryMintEnabled) {
     return {status: "unavailable", message: "Base 1:1 primary mint is not enabled."};
   }
-  return {status: "ready", bindings, primaryMintEnabled: body.primaryMintEnabled};
+  return {
+    status: "ready",
+    bindings,
+    primaryMintEnabled: body.primaryMintEnabled,
+    curveEnabled: body.curveEnabled !== false,
+  };
 }
 
 /**
  * Base secondary buy (auto-routed between Native Base Curve StableSwap-NG pool & Circle CCTP V2 BuyComposer)
  * and institutional 1:1 primary mint (BaseCctpDepositComposer). Strictly gated behind default-OFF switches.
  */
-export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "buy" | "mint"}) {
+export function BaseBuyPanel({
+  active,
+  mode = "buy",
+  onBusyChange,
+}: {
+  active: boolean;
+  mode?: "buy" | "mint";
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const allowed = mode === "mint" ? basePrimaryMintBuildEnabled() : baseBuyBuildEnabled();
   const requestKey = allowed && active ? `${mode}:active` : null;
   const id = useId();
   const {address: owner, chainId, connector} = useAccount();
-  const flow = useBaseWriteFlow();
+  const flow = useBaseWriteFlow(owner);
+  const [trackerBusy, setTrackerBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BuyApiResult | null>(null);
   const [amount, setAmount] = useState("");
   const [slippage, setSlippage] = useState("50");
   const [finality, setFinality] = useState<BaseCctpFinality>("standard");
   const [balanceState, setBalanceState] = useState<{key: string; value: bigint} | null>(null);
+  const [balanceNonce, setBalanceNonce] = useState(0);
   const [quoting, setQuoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [smart, setSmart] = useState<BaseSmartBuyState | null>(null);
   const [selectedVenue, setSelectedVenue] = useState<SmartRouteVenue | null>(null);
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState<number | null>(null);
+  const [records, setRecords] = useState<BaseBuyJournalRecord[]>([]);
   const generation = useRef(0);
+  const quoteAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
+  const submitGenRef = useRef(0);
+  const ownerRef = useRef(owner);
+
+  const busy = flow.busy || submitting || trackerBusy;
+  useReportBusy(busy, onBusyChange);
+
+  // Clear stale quotes, in-flight quote spinner, and errors whenever wallet address, chain, or active tab changes.
+  const walletScope = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
+  const [prevOwner, setPrevOwner] = useState(owner?.toLowerCase() ?? "");
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevWalletScope !== walletScope) {
+    setPrevWalletScope(walletScope);
+    setQuoting(false);
+    setSmart(null);
+    setSelectedVenue(null);
+    setError(null);
+  }
+  if (prevOwner !== (owner?.toLowerCase() ?? "")) {
+    setPrevOwner(owner?.toLowerCase() ?? "");
+    setSubmitting(false);
+  }
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (!active) setQuoting(false);
+  }
+  useEffect(() => {
+    if (!active) {
+      generation.current++;
+      quoteAbortRef.current?.abort();
+    }
+  }, [active]);
+  useEffect(() => {
+    generation.current++;
+    quoteAbortRef.current?.abort();
+  }, [owner, chainId]);
+  useEffect(() => {
+    ownerRef.current = owner;
+    submitGenRef.current++;
+    submittingRef.current = false;
+    const loadInitial = () => {
+      setRecords(owner ? loadBaseBuyRecords(owner) : []);
+    };
+    const expectedStorageKey = owner ? baseBuyStorageKey(owner) : null;
+    const loadFromStorageEvent = (event: StorageEvent) => {
+      if (!owner || !expectedStorageKey) return;
+      if (event.key !== null && event.key !== expectedStorageKey) return;
+      setRecords(loadBaseBuyRecords(owner, {fromStorageEvent: true}));
+    };
+    const onLocalChange = (event: Event) => {
+      if (!owner) return;
+      const detail = (event as CustomEvent<{account?: string; records?: BaseBuyJournalRecord[]}>).detail;
+      if (detail && detail.account === owner.toLowerCase() && Array.isArray(detail.records)) {
+        setRecords(detail.records);
+        return;
+      }
+      loadInitial();
+    };
+    const init = window.setTimeout(loadInitial, 0);
+    window.addEventListener("storage", loadFromStorageEvent);
+    window.addEventListener("frv-base-buy-change", onLocalChange);
+    return () => {
+      window.clearTimeout(init);
+      window.removeEventListener("storage", loadFromStorageEvent);
+      window.removeEventListener("frv-base-buy-change", onLocalChange);
+    };
+  }, [owner]);
+  useEffect(() => () => { quoteAbortRef.current?.abort(); }, []);
 
   useEffect(() => {
     if (!requestKey) return;
@@ -131,26 +230,38 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
 
   useEffect(() => {
     if (!active || !smart) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNow(Date.now());
+    };
+    const init = window.setTimeout(tick, 0);
+    const timer = window.setInterval(tick, 1000);
+    const onVis = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
   }, [active, smart]);
 
-  const balanceKey = active && owner && chainId === BASE_CHAIN_ID ? `${owner.toLowerCase()}:${flow.status.phase}` : null;
+  // Read Base USDC balance via server allowlist `/api/base/read` (works identically on WalletConnect & injected wallets).
+  const balanceKey = active && owner && result?.status === "ready" ? `${owner.toLowerCase()}:${balanceNonce}` : null;
   useEffect(() => {
-    if (!balanceKey || !owner || !connector?.getProvider) return;
+    if (!balanceKey || !owner) return;
     let cancelled = false;
     void (async () => {
       try {
-        const p = (await connector.getProvider()) as BaseProvider | undefined;
-        if (!p || typeof p.request !== "function" || cancelled) return;
-        const bal = await readBaseTokenBalance(p, BASE_BRIDGE.baseUsdc, owner);
+        const bal = await readBaseTokenBalance(BASE_BRIDGE.baseUsdc, owner);
         if (!cancelled) setBalanceState({key: balanceKey, value: bal});
       } catch {
         if (!cancelled) setBalanceState(null);
       }
     })();
     return () => { cancelled = true; };
-  }, [balanceKey, owner, connector]);
+  }, [balanceKey, owner]);
 
   const balance = balanceKey && balanceState?.key === balanceKey ? balanceState.value : null;
 
@@ -159,6 +270,8 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
   const isLoading = requestKey !== null && result?.key !== requestKey;
   const current = requestKey !== null && result?.key === requestKey ? result : null;
   const bindings = current?.status === "ready" ? current.bindings : null;
+  const curveEnabled = current?.status === "ready" ? current.curveEnabled : false;
+  const ownRecords = owner ? records.filter((r) => r.account.toLowerCase() === owner.toLowerCase()) : [];
 
   let amountUsdc: bigint | null = null;
   try {
@@ -171,6 +284,8 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
 
   const edit = (fn: () => void) => {
     generation.current++;
+    quoteAbortRef.current?.abort();
+    setQuoting(false);
     setSmart(null);
     setSelectedVenue(null);
     setError(null);
@@ -187,6 +302,14 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
   const compareRoutes = async () => {
     if (!bindings || !owner || amountUsdc === null) return;
     const gen = ++generation.current;
+    quoteAbortRef.current?.abort();
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 20_000);
     const reqAmount = amountUsdc;
     const reqSlippage = slippageBps;
     const reqFinality = finality;
@@ -200,6 +323,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
         method: "POST",
         headers: {"content-type": "application/json"},
         cache: "no-store",
+        signal: controller.signal,
         body: JSON.stringify({
           account: owner,
           amountUsdc: reqAmount.toString(),
@@ -209,7 +333,11 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
         }),
       });
       const json: unknown = await res.json().catch(() => null);
-      if (gen !== generation.current) return;
+      if (timedOut && gen === generation.current) {
+        setError("Base quote request timed out. Please try again.");
+        return;
+      }
+      if (gen !== generation.current || controller.signal.aborted) return;
       if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
         setError(baseApiErrorMessage(json, "Could not compare Base purchase routes right now."));
         return;
@@ -258,118 +386,220 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
         ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
         : null;
 
-      setSmart({amountUsdc: reqAmount, slippageBps: reqSlippage, finality: reqFinality, ranking, curve, stake, mint});
+      setSmart({
+        account: owner.toLowerCase(),
+        amountUsdc: reqAmount,
+        slippageBps: reqSlippage,
+        finality: reqFinality,
+        ranking,
+        curve,
+        stake,
+        mint,
+      });
       const defaultPick =
         mode === "mint" && mint
           ? "mint"
-          : ranking.recommended ?? (curve ? "curve" : stake ? "stake" : mint ? "mint" : null);
+          : (ranking.recommended === "curve" && curve) ||
+              (ranking.recommended === "stake" && stake) ||
+              (ranking.recommended === "mint" && mint)
+            ? ranking.recommended
+            : curve
+              ? "curve"
+              : stake
+                ? "stake"
+                : mint
+                  ? "mint"
+                  : null;
       setSelectedVenue(defaultPick);
       setNow(checkedAt);
     } catch (err) {
-      if (gen === generation.current) setError(baseErrorMessage(err));
+      if (gen === generation.current) {
+        if (timedOut) setError("Base quote request timed out. Please try again.");
+        else if (!controller.signal.aborted) setError(baseErrorMessage(err));
+      }
     } finally {
-      if (gen === generation.current) setQuoting(false);
+      window.clearTimeout(timeoutId);
+      if (quoteAbortRef.current === controller) setQuoting(false);
     }
   };
 
+  const matchesOwner = Boolean(owner && smart && smart.account === owner.toLowerCase());
+  const clockMs = now ?? 0;
   const activeCurve =
-    smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && now < smart.curve.validUntil
+    matchesOwner && smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && clockMs < smart.curve.validUntil
       ? smart.curve
       : null;
   const activeCctp =
+    matchesOwner &&
     smart &&
     (selectedVenue === "stake" || selectedVenue === "mint") &&
     smart[selectedVenue] &&
     smart[selectedVenue]!.validUntil !== undefined &&
-    now < smart[selectedVenue]!.validUntil
+    clockMs < smart[selectedVenue]!.validUntil
       ? smart[selectedVenue]!
       : null;
   const liveValidUntil = activeCurve?.validUntil ?? activeCctp?.validUntil ?? null;
   const onBase = chainId === BASE_CHAIN_ID;
 
   const executeSelected = async () => {
-    if (!bindings || !owner || !smart || flow.busy || !onBase) return;
+    if (!bindings || !owner || !smart || busy || !onBase || submittingRef.current) return;
+    if (smart.account !== owner.toLowerCase()) {
+      setError("Connected wallet changed since quoting. Refresh routes first.");
+      return;
+    }
+    const account = owner;
+    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
+    const submitGen = ++submitGenRef.current;
+    submittingRef.current = true;
+    setSubmitting(true);
     setError(null);
     try {
-      const p = await getProvider();
-      if (activeCurve) {
-        const q = activeCurve;
-        const expectedCurve = {
-          chainId: BASE_BRIDGE.baseChain,
-          pool: bindings.curvePool,
-          adapter: bindings.curveAdapter,
-          stableToken: BASE_BRIDGE.baseUsdc,
-          susdfrToken: bindings.oft,
-          stableIndex: bindings.usdcIndex,
-          susdfrIndex: bindings.susdfrIndex,
-        };
-        const currentAllowance = await readBaseAllowance(p, BASE_BRIDGE.baseUsdc, owner, bindings.curvePool);
-        if (currentAllowance < q.amountIn) {
-          const approveHash = await flow.run({
-            label: "Approve USDC for Curve",
-            call: buildErc20ApproveCall(BASE_BRIDGE.baseUsdc, bindings.curvePool, q.amountIn),
-            account: owner,
-            provider: p,
+      await withBaseCrossTabLock(`base-buy:${account.toLowerCase()}`, async () => {
+        const p = await getProvider();
+        if (!isCurrentOwner()) return;
+        if (activeCurve) {
+          const q = activeCurve;
+          const expectedCurve = {
+            chainId: BASE_BRIDGE.baseChain,
+            pool: bindings.curvePool,
+            adapter: bindings.curveAdapter,
+            stableToken: BASE_BRIDGE.baseUsdc,
+            susdfrToken: bindings.oft,
+            stableIndex: bindings.usdcIndex,
+            susdfrIndex: bindings.susdfrIndex,
+          };
+          // Pre-approve guards: verify quote integrity, liveness, token balance & Base ETH gas BEFORE opening approve().
+          assertCurveSwapQuote(q, expectedCurve, {
+            account,
+            direction: "buy",
+            amountIn: smart.amountUsdc,
+            slippageBps: smart.slippageBps,
           });
-          if (!approveHash) return;
-        }
-        await flow.run({
-          label: "Curve instant swap",
-          call: {to: q.pool, data: q.calldata, value: 0n},
-          account: owner,
-          provider: p,
-          assertBeforeWallet: () => {
-            assertCurveSwapQuote(q, expectedCurve, {
-              account: owner,
-              direction: "buy",
-              amountIn: smart.amountUsdc,
-              slippageBps: smart.slippageBps,
+          assertCurveQuoteLive(q.validUntil, Date.now());
+          const [usdcBal, ethBal, currentAllowance] = await Promise.all([
+            readBaseTokenBalance(BASE_BRIDGE.baseUsdc, account),
+            readBaseNativeBalance(account),
+            readBaseAllowance(BASE_BRIDGE.baseUsdc, account, bindings.curvePool),
+          ]);
+          if (!isCurrentOwner()) return;
+          if (usdcBal < q.amountIn) throw new Error("Your Base USDC balance is below the quoted amount.");
+          if (ethBal === 0n) throw new Error("You need a small amount of Base ETH to pay gas.");
+
+          if (currentAllowance < q.amountIn) {
+            const approveHash = await flow.run({
+              label: "Approve USDC for Curve",
+              call: buildErc20ApproveCall(BASE_BRIDGE.baseUsdc, bindings.curvePool, q.amountIn),
+              account,
+              provider: p,
+              checkResult: assertErc20ApproveResult,
             });
-            assertCurveQuoteLive(q.validUntil, Date.now());
-          },
-          onSuccess: () => {
-            setSmart(null);
-            setSelectedVenue(null);
-            setAmount("");
-          },
-        });
-      } else if (activeCctp) {
-        const q = activeCctp;
-        const input: BaseCctpBuyInput = {
-          account: owner,
-          route: q.route,
-          amountUsdc: smart.amountUsdc,
-          slippageBps: smart.slippageBps,
-          finality: smart.finality,
-        };
-        const currentAllowance = await readBaseAllowance(p, BASE_BRIDGE.baseUsdc, owner, BASE_BRIDGE.tokenMessengerV2);
-        if (currentAllowance < q.amountUsdc) {
-          const approveHash = await flow.run({
-            label: "Approve USDC for CCTP V2",
-            call: buildErc20ApproveCall(BASE_BRIDGE.baseUsdc, BASE_BRIDGE.tokenMessengerV2, q.amountUsdc),
-            account: owner,
+            if (!approveHash || !isCurrentOwner()) return;
+          }
+          await flow.run({
+            label: "Curve instant swap",
+            call: {to: q.pool, data: q.calldata, value: 0n},
+            account,
             provider: p,
+            assertBeforeWallet: () => {
+              assertCurveSwapQuote(q, expectedCurve, {
+                account,
+                direction: "buy",
+                amountIn: smart.amountUsdc,
+                slippageBps: smart.slippageBps,
+              });
+              assertCurveQuoteLive(q.validUntil, Date.now());
+            },
+            onSuccess: () => {
+              if (!isCurrentOwner()) return;
+              setBalanceNonce((n) => n + 1);
+              setSmart(null);
+              setSelectedVenue(null);
+              setAmount("");
+            },
           });
-          if (!approveHash) return;
+        } else if (activeCctp) {
+          const q = activeCctp;
+          const input: BaseCctpBuyInput = {
+            account,
+            route: q.route,
+            amountUsdc: smart.amountUsdc,
+            slippageBps: smart.slippageBps,
+            finality: smart.finality,
+          };
+          // Pre-approve guards: verify quote integrity, liveness, USDC balance & Base ETH gas BEFORE approve().
+          assertBaseCctpBuyQuote(q, bindings, input);
+          assertBaseQuoteLive(q.validUntil, Date.now());
+          const [usdcBal, ethBal, currentAllowance] = await Promise.all([
+            readBaseTokenBalance(BASE_BRIDGE.baseUsdc, account),
+            readBaseNativeBalance(account),
+            readBaseAllowance(BASE_BRIDGE.baseUsdc, account, BASE_BRIDGE.tokenMessengerV2),
+          ]);
+          if (!isCurrentOwner()) return;
+          if (usdcBal < q.amountUsdc) throw new Error("Your Base USDC balance is below the quoted amount.");
+          if (ethBal === 0n) throw new Error("You need a small amount of Base ETH to pay gas.");
+
+          if (currentAllowance < q.amountUsdc) {
+            const approveHash = await flow.run({
+              label: "Approve USDC for CCTP V2",
+              call: buildErc20ApproveCall(BASE_BRIDGE.baseUsdc, BASE_BRIDGE.tokenMessengerV2, q.amountUsdc),
+              account,
+              provider: p,
+              checkResult: assertErc20ApproveResult,
+            });
+            if (!approveHash || !isCurrentOwner()) return;
+          }
+          const emitRecords = (next: BaseBuyJournalRecord[]) => {
+            if (isCurrentOwner()) setRecords(next);
+            window.dispatchEvent(
+              new CustomEvent("frv-base-buy-change", {detail: {account: account.toLowerCase(), records: next}}),
+            );
+          };
+          const persistBurn = (txHash: `0x${string}`) => {
+            const next = saveBaseBuyRecord({
+              txHash,
+              account,
+              route: q.route,
+              composer: q.composer,
+              amountUsdc: q.amountUsdc.toString(),
+              expectedBaseShares18: q.expectedBaseShares18.toString(),
+              returnNativeFeeWei: q.returnNativeFeeWei.toString(),
+              deadline: q.deadline.toString(),
+              finality: smart.finality,
+              createdAt: Date.now(),
+            });
+            emitRecords(next);
+          };
+          await flow.run({
+            label: q.route === "mint" ? "Step 1: CCTP 1:1 primary mint burn" : "Step 1: CCTP cross-chain buy burn",
+            call: {to: q.burnTo, data: q.burnCalldata, value: 0n},
+            account,
+            provider: p,
+            assertBeforeWallet: () => {
+              assertBaseCctpBuyQuote(q, bindings, input);
+              assertBaseQuoteLive(q.validUntil, Date.now());
+            },
+            onSubmitted: persistBurn,
+            onReverted: (txHash) => {
+              emitRecords(removeBaseBuyRecord(account, txHash));
+            },
+            onSuccess: (txHash) => {
+              persistBurn(txHash);
+              if (!isCurrentOwner()) return;
+              setBalanceNonce((n) => n + 1);
+              setSmart(null);
+              setSelectedVenue(null);
+              setAmount("");
+            },
+          });
         }
-        await flow.run({
-          label: q.route === "mint" ? "CCTP 1:1 primary mint burn" : "CCTP cross-chain buy burn",
-          call: {to: q.burnTo, data: q.burnCalldata, value: 0n},
-          account: owner,
-          provider: p,
-          assertBeforeWallet: () => {
-            assertBaseCctpBuyQuote(q, bindings, input);
-            assertBaseQuoteLive(q.validUntil, Date.now());
-          },
-          onSuccess: () => {
-            setSmart(null);
-            setSelectedVenue(null);
-            setAmount("");
-          },
-        });
-      }
+      });
     } catch (err) {
-      setError(baseErrorMessage(err));
+      if (isCurrentOwner()) setError(baseErrorMessage(err));
+    } finally {
+      if (submitGenRef.current === submitGen) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -377,10 +607,14 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
     <div className="mt-4 space-y-3 text-[13px] text-ink-muted" data-testid={`base-${mode}-panel`}>
       <p>
         {mode === "mint"
-          ? "Deposit native Base USDC for 1:1 primary subscription via Circle CCTP V2 (destinationCaller pinned to BaseCctpDepositComposer), or compare against the instant Base Curve StableSwap-NG pool."
-          : "Pay native Base USDC to acquire sUSDfr on Base. Smart routing compares the instant Base Curve StableSwap-NG pool against Circle CCTP V2 Ethereum market routing for your exact trade size."}
+          ? !curveEnabled
+            ? "Deposit native Base USDC for 1:1 primary subscription via Circle CCTP V2 (2-step Base burn + Ethereum execute, destinationCaller pinned to BaseCctpDepositComposer)."
+            : "Deposit native Base USDC for 1:1 primary subscription via Circle CCTP V2 (2-step Base burn + Ethereum execute, destinationCaller pinned to BaseCctpDepositComposer), or compare against the instant Base Curve StableSwap-NG pool."
+          : !curveEnabled
+            ? "Pay native Base USDC to acquire sUSDfr on Base via 2-step Circle CCTP V2 Ethereum market routing."
+            : "Pay native Base USDC to acquire sUSDfr on Base. Smart routing compares the instant 1-tx Base Curve StableSwap-NG pool against 2-step Circle CCTP V2 Ethereum market routing."}
       </p>
-      {mode === "buy" ? (
+      {mode === "buy" && curveEnabled ? (
         <p className="rounded-card border border-warn/40 bg-warn/10 p-2.5 text-[12px] text-ink-muted">
           Curve LP note: the Base Curve pool trades at the last relayed Ethereum rate until the next LayerZero rate push arrives (at least ~4 minutes). Until a guardian freeze lands beforehand, exit-value moves larger than the pool fee expose Curve liquidity providers to arbitrage.
         </p>
@@ -397,7 +631,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
               <select
                 id={`${id}-slippage`}
                 value={slippage}
-                disabled={quoting || flow.busy}
+                disabled={quoting || busy}
                 onChange={(e) => edit(() => setSlippage(e.target.value))}
                 className="op-field mt-1 w-full px-3 py-2"
               >
@@ -412,7 +646,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
               <select
                 id={`${id}-finality`}
                 value={finality}
-                disabled={quoting || flow.busy}
+                disabled={quoting || busy}
                 onChange={(e) => edit(() => setFinality(e.target.value as BaseCctpFinality))}
                 className="op-field mt-1 w-full px-3 py-2"
               >
@@ -428,7 +662,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
             </label>
             <button
               type="button"
-              disabled={!active || quoting || flow.busy || balance === null || balance === 0n}
+              disabled={!active || quoting || busy || balance === null || balance === 0n}
               onClick={() => balance !== null && balance > 0n && edit(() => setAmount(formatUnits(balance, BASE_BRIDGE.usdcDecimals)))}
               aria-label="Use maximum Base USDC balance"
               className="u-link min-h-8 px-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-40"
@@ -440,14 +674,14 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
             id={`${id}-amount`}
             value={amount}
             onChange={(e) => edit(() => setAmount(e.target.value))}
-            disabled={quoting || flow.busy}
+            disabled={quoting || busy}
             inputMode="decimal"
             autoComplete="off"
             placeholder="0.00"
             className="op-field min-w-0 w-full px-4 py-3 font-mono text-[16px]"
           />
           <p role="status" aria-label="USDC balance on Base" className="text-[11.5px] text-ink-faint">
-            Balance: {balance !== null ? `${formatUnits(balance, BASE_BRIDGE.usdcDecimals)} USDC` : !owner ? "Connect a wallet" : !onBase ? "Switch wallet to Base" : "—"}
+            Balance: {balance !== null ? `${formatUnits(balance, BASE_BRIDGE.usdcDecimals)} USDC` : !owner ? "Connect a wallet" : "—"}
           </p>
 
           {smart ? (
@@ -456,26 +690,31 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
                 ranking={smart.ranking}
                 selectedVenue={selectedVenue}
                 onSelectVenue={setSelectedVenue}
-                disabled={flow.busy}
+                disabled={busy}
                 label="Base purchase routes"
               />
               {activeCurve ? (
                 <dl className="space-y-1.5 border-y border-line py-2.5 text-[12px]">
-                  <Row label="Selected venue" value="Base Curve Pool (instant)" />
+                  <Row label="Selected venue" value="Base Curve Pool (instant, 1 tx)" />
                   <Row label="Expected sUSDfr" value={`${formatUnits(activeCurve.expectedOut, 18)} sUSDfr`} />
                   <Row label="Minimum sUSDfr" value={`${formatUnits(activeCurve.minOut, 18)} sUSDfr`} />
                   <Row label="Oracle NAV rate" value={`$${Number(formatUnits(activeCurve.oracleRate18, 18)).toFixed(6)}`} />
-                  <Row label="Quote expires" value={`${Math.max(0, Math.ceil((liveValidUntil! - now) / 1000))}s remaining`} />
+                  <Row label="Quote expires" value={`${Math.max(0, Math.ceil((liveValidUntil! - clockMs) / 1000))}s remaining`} />
                 </dl>
               ) : activeCctp ? (
-                <dl className="space-y-1.5 border-y border-line py-2.5 text-[12px]">
-                  <Row label="Selected venue" value={activeCctp.route === "mint" ? "CCTP V2 → 1:1 Primary Mint" : "CCTP V2 → ETH Market + Stake"} />
-                  <Row label="Expected sUSDfr" value={`${formatUnits(activeCctp.expectedBaseShares18, 18)} sUSDfr`} />
-                  <Row label="Minimum sUSDfr" value={`${formatUnits(activeCctp.minimumBaseShares18, 18)} sUSDfr`} />
-                  <Row label="Max CCTP transfer fee" value={`${formatUnits(activeCctp.maxFeeUsdc, BASE_BRIDGE.usdcDecimals)} USDC`} />
-                  <Row label="Est. ETH return message fee" value={`${formatEther(activeCctp.returnNativeFeeWei)} ETH`} />
-                  <Row label="Quote expires" value={`${Math.max(0, Math.ceil((liveValidUntil! - now) / 1000))}s remaining`} />
-                </dl>
+                <>
+                  <dl className="space-y-1.5 border-y border-line py-2.5 text-[12px]">
+                    <Row label="Selected venue" value={activeCctp.route === "mint" ? "CCTP V2 → 1:1 Primary Mint (2-step)" : "CCTP V2 → ETH Market + Stake (2-step)"} />
+                    <Row label="Expected sUSDfr" value={`${formatUnits(activeCctp.expectedBaseShares18, 18)} sUSDfr`} />
+                    <Row label="Minimum sUSDfr" value={`${formatUnits(activeCctp.minimumBaseShares18, 18)} sUSDfr`} />
+                    <Row label="Max CCTP transfer fee" value={`${formatUnits(activeCctp.maxFeeUsdc, BASE_BRIDGE.usdcDecimals)} USDC`} />
+                    <Row label="Step-2 ETH return message fee" value={`${formatEther(activeCctp.returnNativeFeeWei)} ETH`} />
+                    <Row label="Quote expires" value={`${Math.max(0, Math.ceil((liveValidUntil! - clockMs) / 1000))}s remaining`} />
+                  </dl>
+                  <p className="rounded-card border border-line bg-surface p-2.5 text-[11.5px] text-ink-muted">
+                    Two-step flow: Step 1 burns USDC on Base. Once Circle attests the burn, switch to Ethereum in the tracker below to execute Step 2 (requires ETH for gas + LayerZero return fee), or use Refund USDC to Base (Standard CCTP, 0% fee) if the 1-hour deadline passes.
+                  </p>
+                </>
               ) : (
                 <p className="text-[12px] text-warn">Quote expired or route unavailable. Refresh routes before continuing.</p>
               )}
@@ -487,7 +726,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
           ) : !onBase ? (
             <button
               type="button"
-              disabled={flow.busy}
+              disabled={busy || quoting}
               className="op-action w-full px-5 py-2.5 text-[13px]"
               onClick={() => {
                 setError(null);
@@ -502,7 +741,7 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
             <button
               type="button"
               onClick={() => void compareRoutes()}
-              disabled={!active || !owner || amountUsdc === null || quoting || flow.busy}
+              disabled={!active || !owner || amountUsdc === null || quoting || busy}
               className="op-action px-3 py-2.5 text-[12px]"
             >
               {quoting ? "Comparing..." : smart ? "Refresh routes" : "Compare best route"}
@@ -510,10 +749,14 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
             <button
               type="button"
               onClick={() => void executeSelected()}
-              disabled={!active || !owner || !onBase || flow.busy || (!activeCurve && !activeCctp)}
+              disabled={!active || !owner || !onBase || busy || (!activeCurve && !activeCctp)}
               className="op-action px-3 py-2.5 text-[12px]"
             >
-              {activeCurve ? "Swap on Base Curve" : activeCctp?.route === "mint" ? "Mint via CCTP" : "Buy via Base CCTP"}
+              {activeCurve
+                ? "Swap on Base Curve"
+                : activeCctp?.route === "mint" || (!activeCctp && mode === "mint")
+                  ? "Mint via CCTP"
+                  : "Buy via Base CCTP"}
             </button>
           </div>
 
@@ -528,14 +771,29 @@ export function BaseBuyPanel({active, mode = "buy"}: {active: boolean; mode?: "b
               <dt className="shrink-0">USDC</dt><dd className="min-w-0 break-all text-right text-ink-muted">{BASE_BRIDGE.baseUsdc}</dd>
             </div>
             <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
-              <dt className="shrink-0">{mode === "mint" ? "Deposit composer" : "Curve pool"}</dt>
-              <dd className="min-w-0 break-all text-right text-ink-muted">{mode === "mint" ? bindings.depositComposer : bindings.curvePool}</dd>
+              <dt className="shrink-0">{mode === "mint" ? "Deposit composer" : curveEnabled ? "Curve pool" : "Buy composer"}</dt>
+              <dd className="min-w-0 break-all text-right text-ink-muted">{mode === "mint" ? bindings.depositComposer : curveEnabled ? bindings.curvePool : bindings.buyComposer}</dd>
             </div>
             <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
               <dt className="shrink-0">sUSDfr OFT</dt><dd className="min-w-0 break-all text-right text-ink-muted">{bindings.oft}</dd>
             </div>
           </dl>
         </>
+      ) : null}
+
+      {owner ? (
+        <BaseBuyTracker
+          owner={owner}
+          active={active}
+          records={ownRecords}
+          onRecordsChange={(next) => {
+            setRecords(next);
+            window.dispatchEvent(
+              new CustomEvent("frv-base-buy-change", {detail: {account: owner.toLowerCase(), records: next}}),
+            );
+          }}
+          onBusyChange={setTrackerBusy}
+        />
       ) : null}
     </div>
   );

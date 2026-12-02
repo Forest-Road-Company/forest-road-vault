@@ -44,13 +44,24 @@ function parseMorphoApiResponse(json: unknown): Exclude<MorphoApiState, {status:
 }
 
 /** Base Morpho Blue sUSDfr/USDC (6-dec native USDC, 86% LLTV) surface. Strictly gated behind NEXT_PUBLIC_BASE_MORPHO=true. */
-export function BaseMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boolean) => void} = {}) {
+export function BaseMorphoMarketSurface({
+  active = true,
+  onBusyChange,
+}: {
+  active?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+} = {}) {
   const allowed = baseMorphoBuildEnabled();
   const [state, setState] = useState<MorphoApiState>({status: "loading"});
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (active) setState({status: "loading"});
+  }
   useReportBusy(false, onBusyChange);
 
   useEffect(() => {
-    if (!allowed) return;
+    if (!allowed || !active) return;
     const controller = new AbortController();
     fetch("/api/base/morpho", {cache: "no-store", signal: controller.signal})
       .then(async (res) => {
@@ -71,7 +82,7 @@ export function BaseMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: b
         }
       });
     return () => { controller.abort(); };
-  }, [allowed]);
+  }, [allowed, active]);
 
   if (!allowed) return null;
 

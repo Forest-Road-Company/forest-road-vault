@@ -1,192 +1,605 @@
 "use client";
 
-import {createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode} from "react";
+import {createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode} from "react";
+import type {Transaction} from "@solana/web3.js";
 import {deriveSolanaUsdcAta, solanaPubkey} from "@/lib/solanaBridge";
 
-type SolanaPublicKeyLike = {toBase58(): string};
-type SolanaProviderLike = {
+type SolanaPublicKeyLike = {toBase58(): string} | string;
+export type SolanaProviderLike = {
   isPhantom?: boolean;
   isSolflare?: boolean;
   isBackpack?: boolean;
+  isCoinbaseWallet?: boolean;
+  isBraveWallet?: boolean;
   publicKey?: SolanaPublicKeyLike | null;
   connect(): Promise<{publicKey?: SolanaPublicKeyLike}>;
   disconnect(): Promise<void>;
+  signTransaction?(tx: Transaction): Promise<Transaction>;
+  signAndSendTransaction?(tx: Transaction): Promise<{signature: string} | string>;
   on?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
   off?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
   removeListener?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
 };
 
+type WalletStandardAccount = {
+  address?: string;
+  chains?: readonly string[];
+};
+
+type WalletStandardWallet = {
+  name?: string;
+  chains?: readonly string[];
+  accounts?: readonly WalletStandardAccount[];
+  features?: Record<string, unknown>;
+};
+
+export type DetectedSolanaWallet = {name: string; provider: SolanaProviderLike};
+
 export type SolanaWalletState = {
   connected: boolean;
+  connecting: boolean;
   walletPubkey: string | null;
   usdcAta: string | null;
   providerName: string | null;
+  availableWallets: readonly string[];
   error: string | null;
-  connect: () => Promise<void>;
+  connect: (preferredName?: string) => Promise<void>;
   disconnect: () => Promise<void>;
+  signAndSendTransaction: (tx: Transaction) => Promise<string>;
 };
 
 const SolanaWalletContext = createContext<SolanaWalletState>({
   connected: false,
+  connecting: false,
   walletPubkey: null,
   usdcAta: null,
   providerName: null,
+  availableWallets: [],
   error: null,
   connect: async () => {},
   disconnect: async () => {},
+  signAndSendTransaction: async () => {
+    throw new Error("Solana wallet is not connected.");
+  },
 });
 
-function detectSolanaProvider(): {name: string; provider: SolanaProviderLike} | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    phantom?: {solana?: SolanaProviderLike};
-    solflare?: SolanaProviderLike;
-    backpack?: {solana?: SolanaProviderLike};
-    solana?: SolanaProviderLike;
-  };
-  if (w.phantom?.solana) return {name: "Phantom", provider: w.phantom.solana};
-  if (w.solflare) return {name: "Solflare", provider: w.solflare};
-  if (w.backpack?.solana) return {name: "Backpack", provider: w.backpack.solana};
-  if (w.solana) return {name: "Solana Wallet", provider: w.solana};
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function encodeBase58(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  if (zeros === bytes.length) return "1".repeat(zeros);
+  const digits = [0];
+  for (let i = zeros; i < bytes.length; i += 1) {
+    let carry = bytes[i]!;
+    for (let j = 0; j < digits.length; j += 1) {
+      carry += digits[j]! << 8;
+      digits[j] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let out = "1".repeat(zeros);
+  for (let i = digits.length - 1; i >= 0; i -= 1) out += BASE58_ALPHABET[digits[i]!]!;
+  return out;
+}
+
+const SOLANA_MAINNET_CHAINS = new Set<string>([
+  "solana:mainnet",
+  "solana:mainnet-beta",
+  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+]);
+
+function isSolanaMainnetChain(chain: unknown): boolean {
+  return typeof chain === "string" && SOLANA_MAINNET_CHAINS.has(chain);
+}
+
+function walletErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === "object") {
+    const m = (err as {message?: unknown}).message;
+    if (typeof m === "string" && m.trim()) return m.trim();
+  }
+  return fallback;
+}
+
+function readPubkeyString(raw?: SolanaPublicKeyLike | null): string | null {
+  if (!raw) return null;
+  if (typeof raw === "string") return raw.trim() || null;
+  if (typeof raw.toBase58 === "function") return raw.toBase58();
   return null;
 }
 
+const standardWallets = new Map<string, DetectedSolanaWallet>();
+const rejectedStandardNames = new Set<string>();
+const standardWalletListeners = new Set<() => void>();
+let standardDiscoveryBound = false;
+
+function isValidSolanaAddress(raw: unknown): raw is string {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  try {
+    solanaPubkey(raw.trim(), "wallet");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pickSolanaAccount(accounts?: readonly WalletStandardAccount[]): WalletStandardAccount | null {
+  if (!Array.isArray(accounts) || accounts.length === 0) return null;
+  const mainnet = accounts.find(
+    (a) =>
+      a &&
+      typeof a === "object" &&
+      Array.isArray(a.chains) &&
+      a.chains.some(isSolanaMainnetChain) &&
+      isValidSolanaAddress(a.address),
+  );
+  if (mainnet) return mainnet;
+  // Never fall back to explicitly non-mainnet Solana chains (devnet/testnet/localnet) or EVM/Sui accounts.
+  const untagged = accounts.find(
+    (a) =>
+      a &&
+      typeof a === "object" &&
+      (!Array.isArray(a.chains) || a.chains.length === 0) &&
+      isValidSolanaAddress(a.address),
+  );
+  return untagged ?? null;
+}
+
+function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet | null {
+  if (!wallet || typeof wallet !== "object") return null;
+  const name = typeof wallet.name === "string" ? wallet.name.trim() : "";
+  if (!name || !wallet.features || typeof wallet.features !== "object") return null;
+  const liveChains = () =>
+    Array.isArray(wallet.chains) ? wallet.chains.filter((c): c is string => typeof c === "string") : [];
+  const chains = liveChains();
+  if (chains.length > 0) {
+    if (!chains.some(isSolanaMainnetChain)) return null;
+  } else if (
+    !("solana:signAndSendTransaction" in wallet.features) &&
+    !("solana:signTransaction" in wallet.features)
+  ) {
+    return null;
+  }
+  const connectFeat = wallet.features["standard:connect"] as {connect?: () => Promise<{accounts?: readonly WalletStandardAccount[]}>} | undefined;
+  if (!connectFeat || typeof connectFeat.connect !== "function") return null;
+  const disconnectFeat = wallet.features["standard:disconnect"] as {disconnect?: () => Promise<void>} | undefined;
+  const eventsFeat = wallet.features["standard:events"] as {
+    on?: (event: string, listener: (props: {accounts?: readonly WalletStandardAccount[]; chains?: readonly string[]}) => void) => () => void;
+  } | undefined;
+  const signSendFeat = wallet.features["solana:signAndSendTransaction"] as {
+    signAndSendTransaction?: (...inputs: unknown[]) => Promise<readonly {signature: Uint8Array}[]>;
+  } | undefined;
+
+  let activeAccount: WalletStandardAccount | null = pickSolanaAccount(wallet.accounts);
+  const eventUnsubs = new Map<(...args: unknown[]) => void, () => void>();
+  const provider: SolanaProviderLike = {
+    get publicKey() {
+      const picked = activeAccount ?? pickSolanaAccount(wallet.accounts);
+      return typeof picked?.address === "string" ? picked.address : null;
+    },
+    async connect() {
+      const preChains = liveChains();
+      if (preChains.length > 0 && !preChains.some(isSolanaMainnetChain)) {
+        activeAccount = null;
+        throw new Error("Switch your Solana wallet to Solana Mainnet before connecting.");
+      }
+      const res = await connectFeat.connect!();
+      const postChains = liveChains();
+      if (postChains.length > 0 && !postChains.some(isSolanaMainnetChain)) {
+        activeAccount = null;
+        throw new Error("Switch your Solana wallet to Solana Mainnet before connecting.");
+      }
+      const picked = pickSolanaAccount(res?.accounts) ?? pickSolanaAccount(wallet.accounts);
+      activeAccount = picked;
+      return {publicKey: picked?.address};
+    },
+    async disconnect() {
+      activeAccount = null;
+      await disconnectFeat?.disconnect?.();
+    },
+    ...(signSendFeat && typeof signSendFeat.signAndSendTransaction === "function"
+      ? {
+        async signAndSendTransaction(tx: Transaction) {
+          const currentChains = liveChains();
+          if (currentChains.length > 0 && !currentChains.some(isSolanaMainnetChain)) {
+            activeAccount = null;
+            throw new Error("Switch your Solana wallet to Solana Mainnet before signing.");
+          }
+          const hasLiveAccounts = Array.isArray(wallet.accounts) && wallet.accounts.length > 0;
+          const account = hasLiveAccounts ? pickSolanaAccount(wallet.accounts) : activeAccount;
+          if (!account) {
+            activeAccount = null;
+            throw new Error(
+              hasLiveAccounts
+                ? "Switch your Solana wallet to Solana Mainnet before signing."
+                : "Solana wallet is not connected.",
+            );
+          }
+          const chain =
+            (Array.isArray(account.chains) ? account.chains.find(isSolanaMainnetChain) : undefined) ??
+            currentChains.find(isSolanaMainnetChain) ??
+            "solana:mainnet";
+          const serialized = tx.serialize({requireAllSignatures: false, verifySignatures: false});
+          const results = await signSendFeat.signAndSendTransaction!({
+            account,
+            transaction: serialized,
+            chain,
+          });
+          const out = Array.isArray(results) ? results[0] : undefined;
+          if (
+            !out ||
+            !(out.signature instanceof Uint8Array) ||
+            out.signature.length !== 64 ||
+            !out.signature.some((b: number) => b !== 0)
+          ) {
+            throw new Error("Wallet did not return a valid Solana signature.");
+          }
+          return {signature: encodeBase58(out.signature)};
+        },
+      }
+      : {}),
+    on(event, listener) {
+      if (!eventsFeat || typeof eventsFeat.on !== "function") return;
+      const unsub = eventsFeat.on("change", (props) => {
+        if (!props || typeof props !== "object") return;
+        const chainsChangedOffMainnet =
+          Array.isArray(props.chains) && props.chains.length > 0 && !props.chains.some(isSolanaMainnetChain);
+        if (chainsChangedOffMainnet) {
+          activeAccount = null;
+          if (event === "accountChanged" || event === "disconnect") listener(null);
+          return;
+        }
+        if (!Array.isArray(props.accounts)) return;
+        const picked = pickSolanaAccount(props.accounts);
+        activeAccount = picked;
+        const next = picked?.address ?? null;
+        if (event === "accountChanged") listener(next);
+        else if (event === "disconnect" && !next) listener(null);
+      });
+      if (typeof unsub === "function") eventUnsubs.set(listener as (...args: unknown[]) => void, unsub);
+    },
+    off(_event, listener) {
+      const unsub = eventUnsubs.get(listener as (...args: unknown[]) => void);
+      if (unsub) {
+        unsub();
+        eventUnsubs.delete(listener as (...args: unknown[]) => void);
+      }
+    },
+  };
+  return {name, provider};
+}
+
+function ensureWalletStandardDiscovery(): void {
+  if (typeof window === "undefined" || standardDiscoveryBound) return;
+  standardDiscoveryBound = true;
+  const register = (...wallets: readonly WalletStandardWallet[]): (() => void) => {
+    const added: Array<{key: string; adapted: DetectedSolanaWallet}> = [];
+    const rejected: string[] = [];
+    for (const wallet of wallets) {
+      const adapted = adaptWalletStandard(wallet);
+      if (!adapted) {
+        // Track explicitly non-mainnet Solana Wallet Standard wallets so they don't fall back to legacy globals.
+        if (wallet && typeof wallet === "object" && typeof wallet.name === "string" && wallet.name.trim()) {
+          const chains = Array.isArray(wallet.chains) ? wallet.chains.filter((c): c is string => typeof c === "string") : [];
+          if (chains.some((c) => c.startsWith("solana:")) && !chains.some(isSolanaMainnetChain)) {
+            const rKey = wallet.name.trim().toLowerCase();
+            rejectedStandardNames.add(rKey);
+            rejected.push(rKey);
+          }
+        }
+        continue;
+      }
+      const key = adapted.name.toLowerCase();
+      rejectedStandardNames.delete(key);
+      standardWallets.set(key, adapted);
+      added.push({key, adapted});
+    }
+    if (added.length > 0 || rejected.length > 0) {
+      for (const fn of standardWalletListeners) fn();
+    }
+    return () => {
+      let removed = false;
+      for (const {key, adapted} of added) {
+        if (standardWallets.get(key) === adapted) {
+          standardWallets.delete(key);
+          removed = true;
+        }
+      }
+      for (const rKey of rejected) {
+        if (rejectedStandardNames.delete(rKey)) removed = true;
+      }
+      if (removed) {
+        for (const fn of standardWalletListeners) fn();
+      }
+    };
+  };
+  const onRegister = (event: Event) => {
+    const detail = (event as CustomEvent<{register?: typeof register} | ((api: {register: typeof register}) => void)>).detail;
+    if (typeof detail === "function") {
+      try { detail({register}); } catch { /* Ignore malformed third-party wallet registration. */ }
+    }
+  };
+  window.addEventListener("wallet-standard:register-wallet", onRegister);
+  try {
+    window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", {detail: {register}}));
+  } catch {
+    // Non-browser environment without CustomEvent support.
+  }
+}
+
 /**
- * Lightweight Solana wallet context (Phantom, Solflare, Backpack, Wallet Standard injected providers).
- * Hardened in Round 1 (OPS-R1-M02): subscribes to provider `accountChanged` and `disconnect` events
- * with deterministic cleanup, and uses a monotonic generation counter + mounted ref so stale async
- * `connect()` resolutions can never overwrite a subsequent disconnect or account switch.
+ * Detects all installed Solana browser wallets (Phantom, Solflare, Backpack, Coinbase, Brave,
+ * Wallet Standard, and legacy `window.solana`), deduplicating by both reference and lowercase name.
+ */
+export function detectSolanaProviders(): DetectedSolanaWallet[] {
+  if (typeof window === "undefined") return [];
+  ensureWalletStandardDiscovery();
+  const w = window as unknown as {
+    phantom?: {solana?: SolanaProviderLike};
+    solflare?: SolanaProviderLike;
+    backpack?: SolanaProviderLike & {solana?: SolanaProviderLike};
+    coinbaseSolana?: SolanaProviderLike;
+    braveSolana?: SolanaProviderLike;
+    solana?: SolanaProviderLike;
+  };
+  const found: DetectedSolanaWallet[] = [];
+  const seenProviders = new Set<SolanaProviderLike>();
+  const seenNames = new Set<string>();
+  const add = (name: string, provider?: SolanaProviderLike) => {
+    const key = name.trim().toLowerCase();
+    if (!key || !provider || typeof provider.connect !== "function") return;
+    if (seenProviders.has(provider) || seenNames.has(key)) return;
+    seenProviders.add(provider);
+    seenNames.add(key);
+    found.push({name: name.trim(), provider});
+  };
+  // Prefer Wallet Standard adapters over legacy `window.*` globals so mainnet chain filtering and
+  // `standard:events` chain-switch disconnects are never shadowed by legacy shims.
+  for (const sw of standardWallets.values()) {
+    add(sw.name, sw.provider);
+  }
+  const addLegacy = (name: string, provider?: SolanaProviderLike) => {
+    const key = name.trim().toLowerCase();
+    if (rejectedStandardNames.has(key)) return;
+    add(name, provider);
+  };
+  addLegacy("Phantom", w.phantom?.solana);
+  addLegacy("Solflare", w.solflare);
+  addLegacy("Backpack", w.backpack?.solana ?? w.backpack);
+  addLegacy("Coinbase Wallet", w.coinbaseSolana);
+  addLegacy("Brave Wallet", w.braveSolana);
+  if (w.solana) {
+    // Check specific wallet flags before `isPhantom` because Brave and other wallets set `isPhantom: true` for compat.
+    const label = w.solana.isBraveWallet
+      ? "Brave Wallet"
+      : w.solana.isCoinbaseWallet
+        ? "Coinbase Wallet"
+        : w.solana.isBackpack
+          ? "Backpack"
+          : w.solana.isSolflare
+            ? "Solflare"
+            : w.solana.isPhantom
+              ? "Phantom"
+              : "Solana Wallet";
+    addLegacy(label, w.solana);
+  }
+  return found;
+}
+
+// ── Shared module-level store so Solana wallet state persists cleanly across tab switches ──
+type SharedWalletSnapshot = {
+  walletPubkey: string | null;
+  usdcAta: string | null;
+  providerName: string | null;
+  connecting: boolean;
+  error: string | null;
+};
+
+let sharedState: SharedWalletSnapshot = {
+  walletPubkey: null,
+  usdcAta: null,
+  providerName: null,
+  connecting: false,
+  error: null,
+};
+let sharedProvider: SolanaProviderLike | null = null;
+let sharedCleanup: (() => void) | null = null;
+let sharedGen = 0;
+const storeSubscribers = new Set<() => void>();
+
+function emitShared(): void {
+  for (const fn of storeSubscribers) fn();
+}
+
+function setShared(patch: Partial<SharedWalletSnapshot>): void {
+  sharedState = {...sharedState, ...patch};
+  emitShared();
+}
+
+function clearSharedListeners(): void {
+  sharedCleanup?.();
+  sharedCleanup = null;
+}
+
+function resetSharedConnection(error: string | null = null): void {
+  sharedProvider = null;
+  clearSharedListeners();
+  setShared({
+    walletPubkey: null,
+    usdcAta: null,
+    providerName: null,
+    connecting: false,
+    error,
+  });
+}
+
+function attachSharedListeners(provider: SolanaProviderLike): void {
+  clearSharedListeners();
+  if (typeof provider.on !== "function") return;
+  const onAccountChanged = (nextKey?: SolanaPublicKeyLike | null) => {
+    if (sharedProvider !== provider) return;
+    sharedGen += 1;
+    try {
+      const raw = readPubkeyString(nextKey);
+      if (!raw) {
+        resetSharedConnection(null);
+        return;
+      }
+      const validated = solanaPubkey(raw, "wallet");
+      const derivedAta = deriveSolanaUsdcAta(validated);
+      setShared({walletPubkey: validated, usdcAta: derivedAta, error: null});
+    } catch {
+      resetSharedConnection("Connected Solana wallet switched to an invalid public key.");
+    }
+  };
+  const onDisconnect = () => {
+    if (sharedProvider !== provider) return;
+    sharedGen += 1;
+    resetSharedConnection(null);
+  };
+  provider.on("accountChanged", onAccountChanged);
+  provider.on("disconnect", onDisconnect);
+  sharedCleanup = () => {
+    const detach = provider.off ?? provider.removeListener;
+    if (typeof detach === "function") {
+      detach.call(provider, "accountChanged", onAccountChanged);
+      detach.call(provider, "disconnect", onDisconnect);
+    }
+  };
+}
+
+/** Test-only helper to reset shared Solana wallet state between isolated test runs. */
+export function resetSolanaWalletStore(): void {
+  sharedGen += 1;
+  standardWallets.clear();
+  rejectedStandardNames.clear();
+  resetSharedConnection(null);
+}
+
+/**
+ * Multi-wallet Solana context (Phantom, Solflare, Backpack, Coinbase, Brave, and Wallet Standard).
+ * Persists connected wallet across Buy/Mint/Redeem/Markets tab switches via a shared client store
+ * without pulling `@solana/web3.js` into initial Ethereum bundles.
  */
 export function SolanaWalletProvider({children}: {children: ReactNode}) {
-  const [walletPubkey, setWalletPubkey] = useState<string | null>(null);
-  const [usdcAta, setUsdcAta] = useState<string | null>(null);
-  const [providerName, setProviderName] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const activeProviderRef = useRef<SolanaProviderLike | null>(null);
-  const cleanupRef = useRef<(() => void) | null>(null);
-  const mountedRef = useRef(true);
-  const genRef = useRef(0);
-
-  const clearListeners = useCallback(() => {
-    cleanupRef.current?.();
-    cleanupRef.current = null;
-  }, []);
-
-  const resetWalletState = useCallback(() => {
-    activeProviderRef.current = null;
-    clearListeners();
-    if (!mountedRef.current) return;
-    setWalletPubkey(null);
-    setUsdcAta(null);
-    setProviderName(null);
-  }, [clearListeners]);
+  const [snap, setSnap] = useState<SharedWalletSnapshot>(sharedState);
+  const [availableWallets, setAvailableWallets] = useState<string[]>([]);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      clearListeners();
+    const sync = () => setSnap(sharedState);
+    storeSubscribers.add(sync);
+    const refreshProviders = () => {
+      setAvailableWallets(detectSolanaProviders().map((p) => p.name));
     };
-  }, [clearListeners]);
+    standardWalletListeners.add(refreshProviders);
+    const init = window.setTimeout(() => {
+      sync();
+      refreshProviders();
+    }, 0);
+    return () => {
+      window.clearTimeout(init);
+      storeSubscribers.delete(sync);
+      standardWalletListeners.delete(refreshProviders);
+    };
+  }, []);
 
-  const attachProviderListeners = useCallback(
-    (provider: SolanaProviderLike) => {
-      clearListeners();
-      if (typeof provider.on !== "function") return;
-      const onAccountChanged = (nextKey?: SolanaPublicKeyLike | null) => {
-        if (!mountedRef.current || activeProviderRef.current !== provider) return;
-        // R2-L02: advance generation counter on every account switch and guard toBase58() inside try/catch.
-        genRef.current += 1;
-        try {
-          const raw = nextKey?.toBase58();
-          if (!raw) {
-            resetWalletState();
-            return;
-          }
-          const validated = solanaPubkey(raw, "wallet");
-          const derivedAta = deriveSolanaUsdcAta(validated);
-          setWalletPubkey(validated);
-          setUsdcAta(derivedAta);
-          setError(null);
-        } catch {
-          resetWalletState();
-          setError("Connected Solana wallet switched to an invalid public key.");
-        }
-      };
-      const onDisconnect = () => {
-        if (activeProviderRef.current !== provider) return;
-        genRef.current += 1;
-        resetWalletState();
-      };
-      provider.on("accountChanged", onAccountChanged);
-      provider.on("disconnect", onDisconnect);
-      cleanupRef.current = () => {
-        const detach = provider.off ?? provider.removeListener;
-        if (typeof detach === "function") {
-          detach.call(provider, "accountChanged", onAccountChanged);
-          detach.call(provider, "disconnect", onDisconnect);
-        }
-      };
-    },
-    [clearListeners, resetWalletState],
-  );
-
-  const connect = useCallback(async () => {
-    setError(null);
-    const detected = detectSolanaProvider();
+  const connect = useCallback(async (preferredName?: string) => {
+    // Ignore re-entrant clicks while a wallet approval popup is already open (prevents discarding approval).
+    if (sharedState.connecting) return;
+    const providers = detectSolanaProviders();
+    setAvailableWallets(providers.map((p) => p.name));
+    const detected = preferredName
+      ? providers.find((p) => p.name.toLowerCase() === preferredName.toLowerCase()) ?? null
+      : providers[0] ?? null;
     if (!detected) {
-      setError("No Solana wallet extension detected (Phantom, Solflare, or Backpack).");
+      setShared({
+        error: preferredName
+          ? `${preferredName} wallet extension was not detected.`
+          : "No Solana wallet extension detected (Phantom, Solflare, Backpack, Coinbase, or Brave).",
+      });
       return;
     }
-    const opGen = ++genRef.current;
+    const opGen = ++sharedGen;
+    setShared({connecting: true, error: null});
     try {
       const res = await detected.provider.connect();
-      if (!mountedRef.current || genRef.current !== opGen) return;
-      const rawKey = res?.publicKey?.toBase58() ?? detected.provider.publicKey?.toBase58();
+      if (sharedGen !== opGen) return;
+      const rawKey = readPubkeyString(res?.publicKey) ?? readPubkeyString(detected.provider.publicKey);
       if (!rawKey) throw new Error("Wallet did not return a public key.");
       const validated = solanaPubkey(rawKey, "wallet");
-      // R2-L02: derive ATA before mutating activeProviderRef or attaching listeners so throws leave state clean.
       const derivedAta = deriveSolanaUsdcAta(validated);
-      activeProviderRef.current = detected.provider;
-      attachProviderListeners(detected.provider);
-      setWalletPubkey(validated);
-      setUsdcAta(derivedAta);
-      setProviderName(detected.name);
+      sharedProvider = detected.provider;
+      attachSharedListeners(detected.provider);
+      setShared({
+        walletPubkey: validated,
+        usdcAta: derivedAta,
+        providerName: detected.name,
+        connecting: false,
+        error: null,
+      });
     } catch (err) {
-      if (!mountedRef.current || genRef.current !== opGen) return;
-      setError(err instanceof Error ? err.message : "Failed to connect Solana wallet.");
+      if (sharedGen !== opGen) return;
+      setShared({
+        connecting: false,
+        error: walletErrorMessage(err, "Failed to connect Solana wallet."),
+      });
     }
-  }, [attachProviderListeners]);
+  }, []);
 
   const disconnect = useCallback(async () => {
-    genRef.current += 1;
-    const target = activeProviderRef.current ?? detectSolanaProvider()?.provider ?? null;
-    resetWalletState();
-    setError(null);
+    sharedGen += 1;
+    const target = sharedProvider;
+    resetSharedConnection(null);
     try {
       await target?.disconnect();
     } catch {
-      // Local state is already cleared even if provider disconnect throws
+      // Local state is already cleared even if provider disconnect throws.
     }
-  }, [resetWalletState]);
+  }, []);
 
-  return (
-    <SolanaWalletContext.Provider
-      value={{
-        connected: walletPubkey !== null,
-        walletPubkey,
-        usdcAta,
-        providerName,
-        error,
-        connect,
-        disconnect,
-      }}
-    >
-      {children}
-    </SolanaWalletContext.Provider>
+  const signAndSendTransaction = useCallback(async (tx: Transaction): Promise<string> => {
+    const provider = sharedProvider;
+    if (!provider || !sharedState.walletPubkey) {
+      throw new Error("Connect a Solana wallet before signing.");
+    }
+    if (typeof provider.signAndSendTransaction !== "function") {
+      throw new Error("The connected Solana wallet does not support signAndSendTransaction.");
+    }
+    let out: {signature: string} | string;
+    try {
+      out = await provider.signAndSendTransaction(tx);
+    } catch (err) {
+      throw new Error(walletErrorMessage(err, "Failed to sign and send Solana transaction."));
+    }
+    const sig = typeof out === "string" ? out : out?.signature;
+    if (typeof sig !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(sig) || /^1+$/.test(sig)) {
+      throw new Error("Solana wallet returned an invalid transaction signature.");
+    }
+    return sig;
+  }, []);
+
+  const value = useMemo<SolanaWalletState>(
+    () => ({
+      connected: snap.walletPubkey !== null,
+      connecting: snap.connecting,
+      walletPubkey: snap.walletPubkey,
+      usdcAta: snap.usdcAta,
+      providerName: snap.providerName,
+      availableWallets,
+      error: snap.error,
+      connect,
+      disconnect,
+      signAndSendTransaction,
+    }),
+    [snap, availableWallets, connect, disconnect, signAndSendTransaction],
   );
+
+  return <SolanaWalletContext.Provider value={value}>{children}</SolanaWalletContext.Provider>;
 }
 
 export function useSolanaWallet(): SolanaWalletState {

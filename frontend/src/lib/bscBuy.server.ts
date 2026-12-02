@@ -4,6 +4,7 @@ import {BRIDGE, sourceAsset, supportedBscAssets, bscBuyBuildEnabled, parseBindin
 import {bridgeNetworkFor} from './bscNetworks';
 import {parsePrimaryPolicy,primaryMintBuildEnabled,type PrimaryMintPolicy} from './bscPrimaryPolicy';
 import type {BridgeReader} from "./bscBuyQuote";
+import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 
 export class BridgeUnavailable extends Error {}
 /**
@@ -21,8 +22,14 @@ export function loadBscBuyConfig(env:Readonly<Record<string,string|undefined>>=p
   const network = bridgeNetworkFor(env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE);
   if(env.BSC_BUY_ENABLED!=="true" || env.NEXT_PUBLIC_CROSS_CHAIN_BUY!=="true" || env.NEXT_PUBLIC_CHAIN_ID!==String(network.ethereumChainId)) throw new BridgeUnavailable("BSC purchases are not enabled.");
   const base=loadBscBridgeBase(env);
-  const primary=env.BSC_PRIMARY_MINT_ENABLED==="true"&&primaryMintBuildEnabled();
-  const primaryPolicy=primary?parsePrimaryPolicy(JSON.parse(env.BSC_PRIMARY_MINT_POLICY_JSON??"null")):undefined;
+  const primary=env.BSC_PRIMARY_MINT_ENABLED==="true"&&primaryMintBuildEnabled(env);
+  let primaryPolicy:PrimaryMintPolicy|undefined;
+  if(primary){
+    // Fail closed ONLY on primary mint if BSC_PRIMARY_MINT_POLICY_JSON is unset or invalid,
+    // never taking down secondary BSC Curve/Direct/Stake buys with 503.
+    try{primaryPolicy=parsePrimaryPolicy(JSON.parse(env.BSC_PRIMARY_MINT_POLICY_JSON??"null"),env);}
+    catch{primaryPolicy=undefined;}
+  }
   return {...base,...(primaryPolicy?{primaryPolicy}:{})};
 }
 
@@ -35,8 +42,12 @@ export function loadBscBridgeBase(env:Readonly<Record<string,string|undefined>>=
   if(!raw || raw.length>8192)throw new BridgeUnavailable("The BSC bridge deployment has not been configured.");
   const bindings=parseBindings(JSON.parse(raw),network);
   const rpc=(name:string)=>{
-    const v=env[name];if(!v)throw new BridgeUnavailable("A bridge read provider is not configured.");
-    const u=new URL(v);if(u.protocol!=="https:" && !(env.NODE_ENV!=="production" && u.protocol==="http:" && ["localhost","127.0.0.1","[::1]"].includes(u.hostname)))throw new BridgeUnavailable("A bridge read provider is invalid.");
+    const v=env[name]?.trim();if(!v)throw new BridgeUnavailable("A bridge read provider is not configured.");
+    let u:URL;try{u=new URL(v);}catch{throw new BridgeUnavailable("A bridge read provider is invalid.");}
+    const isLocal=env.NODE_ENV!=="production" && u.protocol==="http:" && ["localhost","127.0.0.1","[::1]"].includes(u.hostname);
+    if(u.protocol!=="https:" && !isLocal)throw new BridgeUnavailable("A bridge read provider is invalid.");
+    if(u.hostname.endsWith(".") || u.username!=="" || u.password!=="" || u.hash!=="")throw new BridgeUnavailable("A bridge read provider contains disallowed URL parts.");
+    if(!isLocal && isPrivateOrReservedHost(u.hostname))throw new BridgeUnavailable("A bridge read provider must not target a private or metadata host.");
     return v;
   };
   return {bindings,ethereumRpc:rpc("BSC_BUY_ETHEREUM_RPC_URL"),bscRpc:rpc("BSC_BUY_BSC_RPC_URL")};
@@ -62,6 +73,35 @@ export function bridgeClients(config:ReturnType<typeof loadBscBuyConfig>,signal?
   const transport=(url:string)=>http(url,{retryCount:0,timeout:8_000,fetchFn:(input,init)=>bridgeFetch(input,{...init,signal:signal?AbortSignal.any([signal,...(init?.signal?[init.signal]:[])]):init?.signal})});
   return {ethereum:createPublicClient({chain:network.ethereum,transport:transport(config.ethereumRpc)}),bsc:createPublicClient({chain:network.bsc,transport:transport(config.bscRpc)})};
 }
+const verifiedBscChainByUrl=new Set<string>();
+const pendingBscChainChecks=new Map<string,Promise<void>>();
+
+/** Verifies and caches upstream `eth_chainId` once per BSC RPC URL so mispointed providers fail closed. */
+export async function ensureBscRpcChainId(config:ReturnType<typeof loadBscBridgeBase>,signal?:AbortSignal):Promise<void>{
+  const network=bridgeNetworkFor(config.bindings.profile);
+  const cacheKey=`${network.bscChainId}:${config.bscRpc}`;
+  if(verifiedBscChainByUrl.has(cacheKey))return;
+  if(signal?.aborted)throw signal.reason??new Error("aborted");
+  let pending=pendingBscChainChecks.get(cacheKey);
+  if(!pending){
+    // Decouple shared chain-ID probe from any single caller's AbortSignal so one disconnect cannot poison siblings.
+    pending=(async()=>{
+      const actual=await bridgeClients(config,AbortSignal.timeout(8_000)).bsc.getChainId();
+      if(actual!==network.bscChainId)throw new BridgeUnavailable("BNB Chain provider returned an unexpected chain ID.");
+      verifiedBscChainByUrl.add(cacheKey);
+    })().finally(()=>{pendingBscChainChecks.delete(cacheKey);});
+    pending.catch(()=>{});
+    pendingBscChainChecks.set(cacheKey,pending);
+  }
+  if(!signal){await pending;return;}
+  await new Promise<void>((resolve,reject)=>{
+    const onAbort=()=>reject(signal.reason??new Error("aborted"));
+    if(signal.aborted){onAbort();return;}
+    signal.addEventListener("abort",onAbort,{once:true});
+    pending!.then(()=>{signal.removeEventListener("abort",onAbort);resolve();},(err)=>{signal.removeEventListener("abort",onAbort);reject(err);});
+  });
+}
+
 export function bridgeReader(client:ReturnType<typeof bridgeClients>["ethereum"]|ReturnType<typeof bridgeClients>["bsc"]):BridgeReader {
   return {
     chainId:client.chain.id,
@@ -81,6 +121,9 @@ export function bridgeReader(client:ReturnType<typeof bridgeClients>["ethereum"]
   };
 }
 
+/** Minimum mainnet BSC block accepted for explicit hex block tags (blocks pre-deployment archive CU scans). */
+export const BSC_RPC_MIN_HISTORY_BLOCK=40_000_000n;
+
 /** The browser needs only a small allowlist of public BSC read methods, never an arbitrary RPC relay. */
 export function validateBscReadRequest(value:unknown,b:BridgeBindings,extraTargets:readonly Address[]=[]): {method:string;params:readonly unknown[]} {
   if(!value || typeof value!=="object" || Array.isArray(value))throw new Error("Invalid read request.");
@@ -89,7 +132,13 @@ export function validateBscReadRequest(value:unknown,b:BridgeBindings,extraTarge
   if(v.method==="eth_chainId" && p.length===0)return {method:v.method,params:p};
   if(v.method==="eth_blockNumber" && p.length===0)return {method:v.method,params:p};
   if(["eth_getTransactionReceipt","eth_getTransactionByHash"].includes(String(v.method)) && p.length===1 && typeof p[0]==="string" && /^0x[0-9a-fA-F]{64}$/.test(p[0]))return {method:String(v.method),params:p};
-  const block=(x:unknown)=>typeof x==="string" && (x==="latest" || /^0x(?:0|[1-9a-f][0-9a-f]{0,15})$/.test(x));
+  const minBlock=bridgeNetworkFor(b.profile).testnet?0n:BSC_RPC_MIN_HISTORY_BLOCK;
+  const block=(x:unknown)=>{
+    if(typeof x!=="string")return false;
+    if(x==="latest")return true;
+    if(!/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})$/.test(x))return false;
+    try{return BigInt(x)>=minBlock;}catch{return false;}
+  };
   if(v.method==="eth_getBlockByNumber" && p.length===2 && block(p[0]) && p[1]===false)return {method:v.method,params:p};
   if(v.method==="eth_getBlockByHash" && p.length===2 && typeof p[0]==="string" && /^0x[0-9a-fA-F]{64}$/.test(p[0]) && p[1]===false)return {method:v.method,params:p};
   if((v.method==="eth_getBalance" || v.method==="eth_getCode") && p.length===2 && typeof p[0]==="string" && /^0x[0-9a-fA-F]{40}$/.test(p[0]) && block(p[1]))return {method:v.method,params:p};
@@ -98,14 +147,15 @@ export function validateBscReadRequest(value:unknown,b:BridgeBindings,extraTarge
   if(v.method==="eth_call" && p.length===2 && p[0] && typeof p[0]==="object" && block(p[1])){
     const call=p[0] as Record<string,unknown>;const allowed=[b.oft,...supportedBscAssets(bridgeNetworkFor(b.profile)).map(asset=>sourceAsset(asset,bridgeNetworkFor(b.profile))).flatMap(a=>[a.token,a.pool]),...extraTargets].map(a=>a.toLowerCase());
     const keys=Object.keys(call);
-    if(keys.every(k=>["to","data","from","value"].includes(k)) && typeof call.to==="string" && allowed.includes(call.to.toLowerCase()) && typeof call.data==="string" && /^0x[0-9a-fA-F]{8,4096}$/.test(call.data) && (call.data.length-2)%2===0 && (call.value===undefined || (typeof call.value==="string" && /^0x(?:0|[1-9a-f][0-9a-f]{0,63})$/.test(call.value))) && (call.from===undefined || (typeof call.from==="string" && /^0x[0-9a-fA-F]{40}$/.test(call.from))))return {method:v.method,params:p};
+    if(keys.every(k=>["to","data","from","value"].includes(k)) && typeof call.to==="string" && allowed.includes(call.to.toLowerCase()) && typeof call.data==="string" && /^0x[0-9a-fA-F]{8,4096}$/.test(call.data) && (call.data.length-2)%2===0 && (call.value===undefined || (typeof call.value==="string" && /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,63})$/.test(call.value))) && (call.from===undefined || (typeof call.from==="string" && /^0x[0-9a-fA-F]{40}$/.test(call.from))))return {method:v.method,params:p};
   }
   throw new Error("This BSC read method is not available.");
 }
 
 export const BRIDGE_RESPONSE_HEADERS={"cache-control":"no-store, max-age=0","x-content-type-options":"nosniff"};
 export async function readBridgeBody(request:Request):Promise<unknown>{
-  if(!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))throw new Error("Use a JSON request.");
+  const mediaType=request.headers.get("content-type")?.split(";",1)[0]?.trim().toLowerCase();
+  if(mediaType!=="application/json")throw new Error("Use a JSON request.");
   if(Number(request.headers.get("content-length"))>16_384)throw new Error("Bridge request is too large.");
   const reader=request.body?.getReader();if(!reader)throw new Error("A bridge request body is required.");
   const decoder=new TextDecoder();let text="";let size=0;

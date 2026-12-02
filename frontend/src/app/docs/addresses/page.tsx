@@ -36,6 +36,61 @@ const LIVE_MAINNET_INTEGRATIONS = {
   bscOftLockbox: "0x9022D706D15273865DbF3deAa34d0DdC465524aB",
 } as const;
 
+const CROSS_CHAIN_DEPLOYMENTS: readonly {
+  name: string;
+  status: string;
+  description: string;
+  entries: readonly {label: string; address: string; explorerBase: string; pathPrefix?: string}[];
+}[] = [
+  {
+    name: "BNB Smart Chain (Chain 56)",
+    status: "Phase 1 OFT live · Phase 2 / market staged",
+    description:
+      "Bridged sUSDfr OFT, Curve pool, Morpho Blue market oracle and rate feed on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. Website routes remain off until post-Stage-2 activation windows close.",
+    entries: [
+      {label: "sUSDfr OFT (BSC)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://bscscan.com"},
+      {label: "BscDepositComposer (ETH)", address: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1", explorerBase: "https://etherscan.io"},
+      {label: "BscBuyComposer (ETH)", address: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7", explorerBase: "https://etherscan.io"},
+      {label: "BscRedeemComposer (ETH, staged)", address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C", explorerBase: "https://etherscan.io"},
+      {label: "Curve sUSDfr/USDT pool (BSC)", address: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec", explorerBase: "https://bscscan.com"},
+      {label: "Morpho oracle (BSC, staged)", address: "0x1A3150863f5D95630847b540D276987496BbB645", explorerBase: "https://bscscan.com"},
+      {label: "Rate feed (BSC, staged)", address: "0x5E89ccd6002c2782498156A34f090a033f12b869", explorerBase: "https://bscscan.com"},
+    ],
+  },
+  {
+    name: "Base (Chain 8453)",
+    status: "Contracts & markets live on-chain · website switches off",
+    description:
+      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue 86% market oracle on Base, paired with Ethereum CCTP deposit, buy, and redemption composers. Website routes remain off pending FRV-BASE-02 gas-limit updates and post-Stage-2 activation.",
+    entries: [
+      {label: "sUSDfr OFT (Base)", address: "0xf98B646c34964d8E0571B7b60b486973ACeE0f63", explorerBase: "https://basescan.org"},
+      {label: "BaseCctpDepositComposer (ETH)", address: "0x128F22B3B25D167e6a4712BCAA275d9A62C074F1", explorerBase: "https://etherscan.io"},
+      {label: "BaseCctpBuyComposer (ETH)", address: "0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f", explorerBase: "https://etherscan.io"},
+      {label: "BaseRedeemComposer (ETH, awaiting gas bump)", address: "0x035297Eff0e3512353CE14603aD5D058D6A208c8", explorerBase: "https://etherscan.io"},
+      {label: "Curve sUSDfr/USDC pool (Base)", address: "0xe2E00C00909e0850BF2b0521379fDf394718D240", explorerBase: "https://basescan.org"},
+      {label: "Morpho oracle (Base, live)", address: "0x69Ea1f34C145dF1a09A928b9B0dBb40cd67aCe78", explorerBase: "https://basescan.org"},
+      {label: "Rate feed (Base, live)", address: "0xAbDf9914F0Df50829aBDb0704ca99A9413F14044", explorerBase: "https://basescan.org"},
+    ],
+  },
+  {
+    name: "Solana Mainnet (Day-0 Native Bridge)",
+    status: "Deployed paused · awaiting FRV-SOL-01",
+    description:
+      "Native SPL sUSDfr mint, LayerZero V2 OFT and rate-receiver programs (upgrade authority and 5-day timelock held by Squads v4 Vault), and four paused Ethereum composers deployed ahead of timelocked governance FRV-SOL-01.",
+    entries: [
+      {label: "SPL sUSDfr mint (Solana)", address: "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu", explorerBase: "https://solscan.io", pathPrefix: "token"},
+      {label: "susdfr_oft program (Solana, paused)", address: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "susdfr_rate_receiver program (Solana)", address: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "RateState PDA (Solana)", address: "6Go5nHReVJbKzkuu2XbxQvSa5BvonaAxqgjMXQqf6fMP", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "5-day Squads v4 Vault (Solana)", address: "4GTKuxTkBEedqaNzL6uvfKJtgmFgmsyyD8SJpySzk4P7", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "SolanaRateSender (ETH, paused)", address: "0x47037b3e051f1b2162e79cDE52ab83B877Ed0347", explorerBase: "https://etherscan.io"},
+      {label: "SolanaCctpDepositComposer (ETH, paused)", address: "0xca76b0d8B90e7EA867e41A9921e4Dd98F69E74CC", explorerBase: "https://etherscan.io"},
+      {label: "SolanaCctpBuyComposer (ETH, paused)", address: "0x4b028316499E4Af5a668759183cc652812f9B266", explorerBase: "https://etherscan.io"},
+      {label: "SolanaRedeemComposer (ETH, paused)", address: "0x3e8119c9f9Dce49B6098210a188C51B034867b0F", explorerBase: "https://etherscan.io"},
+    ],
+  },
+];
+
 /**
  * What each contract does, in a reader's terms.
  *
@@ -322,11 +377,57 @@ export default function AddressesPage() {
               <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
                 <span className="text-[13.5px] font-medium text-ink">sUSDfr cross-chain LayerZero OFT lockbox</span>
                 <span className="text-[13px] leading-relaxed text-ink-muted">
-                  Shared escrow adapter on Ethereum locking bridged sUSDfr represented on BNB Smart Chain and Base (
-                  <code className="font-mono text-[12px]">SUSDfrOFTAdapter</code>; Phase 1 token bridge only). Excluded from personal wallet leaderboard ranks.
+                  Shared escrow adapter on Ethereum locking bridged sUSDfr represented on BNB Smart Chain, Base, and Solana (
+                  <code className="font-mono text-[12px]">SUSDfrOFTAdapter</code>). Excluded from personal wallet leaderboard ranks.
                 </span>
                 <span className="min-w-0"><AddressLink address={LIVE_MAINNET_INTEGRATIONS.bscOftLockbox} /></span>
               </li>
+            </ul>
+          </section>
+        ) : null}
+
+        {IS_MAINNET ? (
+          <section aria-labelledby="group-cross-chain">
+            <h2
+              id="group-cross-chain"
+              className="mt-8 text-[12px] font-semibold uppercase tracking-[0.16em] text-accent"
+            >
+              Cross-chain bridges &amp; remote deployments
+            </h2>
+            <ul className="mt-2">
+              {CROSS_CHAIN_DEPLOYMENTS.map((deployment) => (
+                <li
+                  key={deployment.name}
+                  className="grid gap-2 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6"
+                >
+                  <div>
+                    <span className="block text-[13.5px] font-medium text-ink">{deployment.name}</span>
+                    <span className="mt-1 inline-block rounded-pill border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
+                      {deployment.status}
+                    </span>
+                  </div>
+                  <span className="text-[13px] leading-relaxed text-ink-muted">
+                    {deployment.description}
+                  </span>
+                  <span className="min-w-0 space-y-1.5">
+                    {deployment.entries.map((entry) => (
+                      <span key={entry.label} className="block">
+                        <span className="block text-[10.5px] uppercase tracking-[0.12em] text-ink-faint">
+                          {entry.label}
+                        </span>
+                        <a
+                          href={`${entry.explorerBase}/${entry.pathPrefix ?? "address"}/${entry.address}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="u-link inline-flex min-h-[24px] items-center break-all font-mono text-[11.5px] leading-relaxed text-ink-muted hover:text-accent"
+                        >
+                          {entry.address}
+                        </a>
+                      </span>
+                    ))}
+                  </span>
+                </li>
+              ))}
             </ul>
           </section>
         ) : null}

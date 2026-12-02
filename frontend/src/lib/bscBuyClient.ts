@@ -102,16 +102,29 @@ export function bscWalletPort(provider:BscProvider,account:Address,asset:keyof t
     },
     async waitApproval(tx){
       // Poll reads only. Do not follow a guessed replacement or resubmit a transaction after timeout.
+      class ApprovalIntegrityError extends Error {}
       const until=Date.now()+90_000;
+      let consecutiveErrors=0;
       while(Date.now()<until){
         try{
-          if(await source.getChainId()!==network.bscChainId)throw new Error("The approval read network changed.");
+          if(await source.getChainId()!==network.bscChainId)throw new ApprovalIntegrityError("The approval read network changed.");
           const receipt=await source.getTransactionReceipt({hash:tx});
-          if(receipt.transactionHash.toLowerCase()!==tx.toLowerCase())throw new Error("The approval receipt does not match the requested transaction.");
+          if(receipt.transactionHash.toLowerCase()!==tx.toLowerCase())throw new ApprovalIntegrityError("The approval receipt does not match the requested transaction.");
           const [head,block]=await Promise.all([source.getBlockNumber({cacheTime:0}),source.getBlock({blockNumber:receipt.blockNumber})]);
-          if(block.number!==receipt.blockNumber)throw new Error("The approval block number does not match its receipt.");
+          if(block.number!==receipt.blockNumber)throw new ApprovalIntegrityError("The approval block number does not match its receipt.");
+          consecutiveErrors=0;
           if(block.hash===receipt.blockHash && head>=receipt.blockNumber+19n)return receipt.status==="success";
-        }catch(error){if(!(error instanceof TransactionReceiptNotFoundError))throw error;}
+        }catch(error){
+          if(error instanceof ApprovalIntegrityError)throw error;
+          if(error instanceof TransactionReceiptNotFoundError){
+            consecutiveErrors=0;
+          }else{
+            consecutiveErrors+=1;
+            if(consecutiveErrors>=3)throw error;
+            await new Promise(resolve=>setTimeout(resolve,400*consecutiveErrors));
+            continue;
+          }
+        }
         await new Promise(resolve=>setTimeout(resolve,2_000));
       }
       throw new Error("The approval receipt remains unresolved. Keep tracking its hash before another buy.");

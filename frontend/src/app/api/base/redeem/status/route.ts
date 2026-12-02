@@ -3,19 +3,20 @@ import {BASE_BRIDGE, baseAddress} from "@/lib/baseBridge";
 import {readBridgeBody} from "@/lib/bscBuy.server";
 import {
   BaseIrisAmbiguousError,
-  baseStatusClientKey,
+  basePostMethodNotAllowed,
+  baseRouteGuard,
   BRIDGE_RESPONSE_HEADERS,
-  checkBaseRedeemStatusRateLimit,
+  checkBridgeRouteRateLimit,
   fetchBaseIrisStatus,
   loadBaseRedeemTrackingConfig,
+  readBaseBlockNumber,
   readBaseCctpNonceUsed,
-  readBaseEthBlockNumber,
 } from "@/lib/baseFeatures.server";
 import {bridgeJson} from "@/lib/bscBuyQuote";
-import {rpcProxyMethodNotAllowed, rpcProxyOriginAllowed} from "@/lib/rpcProxy.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 const ZERO_HASH = /^0x0{64}$/;
@@ -23,29 +24,21 @@ const ZERO_HASH = /^0x0{64}$/;
 /**
  * Circle Iris V2 attestation lookup for an Ethereum `BaseRedeemComposer` completion transaction (domain 0 -> Base domain 6).
  * Uses `loadBaseRedeemTrackingConfig()` (`WEB-E03` / W-D4(1)) so pausing new redemptions (`BASE_REDEEM_ENABLED=false`)
- * never bricks in-flight CCTP claims. Checks `expirationBlock` on Fast attestations, reads Base `MessageTransmitterV2.usedNonces`
- * when `BASE_RPC_URL` is configured, and returns HTTP `409` on multi-burn disambiguation (`WEB-E04`).
+ * never bricks in-flight CCTP claims. Checks Base `MessageTransmitterV2.usedNonces` FIRST (so already-delivered Fast
+ * Transfers never flip to `"expired"`), fails CLOSED to `"pending"` when Fast-Transfer expiry cannot be verified on
+ * Base, and returns HTTP `409` on multi-burn disambiguation (`WEB-E04`).
  */
 export async function POST(request: Request) {
-  if (!rpcProxyOriginAllowed(request)) {
-    return Response.json(
-      {ok: false, message: "Cross-origin requests are refused."},
-      {status: 403, headers: BRIDGE_RESPONSE_HEADERS},
-    );
-  }
-  const limit = checkBaseRedeemStatusRateLimit(baseStatusClientKey(request));
-  if (!limit.allowed) {
-    return Response.json(
-      {ok: false, message: "Too many Base redemption status requests; slow down and retry."},
-      {status: 429, headers: {...BRIDGE_RESPONSE_HEADERS, "retry-after": String(limit.retryAfterSec)}},
-    );
-  }
   let config: ReturnType<typeof loadBaseRedeemTrackingConfig>;
   try {
     config = loadBaseRedeemTrackingConfig();
   } catch {
     return Response.json({ok: false, message: "Base redemption status is unavailable."}, {status: 503, headers: BRIDGE_RESPONSE_HEADERS});
   }
+  const refused = baseRouteGuard(request);
+  if (refused) return refused;
+  const limited = checkBridgeRouteRateLimit(request, "base-redeem-status", 30);
+  if (limited) return limited;
   let body: unknown;
   try {
     body = await readBridgeBody(request);
@@ -65,40 +58,63 @@ export async function POST(request: Request) {
       return Response.json({ok: false, message: "owner must be a checksummed non-zero EVM address."}, {status: 400, headers: BRIDGE_RESPONSE_HEADERS});
     }
   }
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
   try {
     const iris = await fetchBaseIrisStatus(config.irisApiUrl, 0, txHash, undefined, {
       composer: config.redeem.composer,
       ...(owner ? {owner} : {}),
+      signal,
     });
     if (iris.status === "complete") {
-      const expBlock = BigInt(iris.expirationBlock);
-      if (
-        iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality &&
-        expBlock > 0n &&
-        config.ethereumRpc
-      ) {
+      // Check Base MessageTransmitterV2.usedNonces FIRST so already-delivered Fast Transfers
+      // remain terminal "complete" (baseMinted: true) even after expirationBlock passes.
+      let baseMinted: boolean | undefined;
+      if (config.baseRpc) {
         try {
-          const currentEthBlock = await readBaseEthBlockNumber(config.ethereumRpc);
-          if (currentEthBlock >= expBlock) {
+          baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal);
+        } catch {
+          baseMinted = undefined;
+        }
+      }
+      if (baseMinted === true) {
+        return new Response(
+          bridgeJson({ok: true, iris: {...iris, baseMinted: true}}),
+          {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
+        );
+      }
+
+      const expBlock = BigInt(iris.expirationBlock);
+      if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
+        // Circle CCTP V2 Fast Transfer `expirationBlock` is a DESTINATION-chain block number (Base for ETH -> Base).
+        if (!config.baseRpc) {
+          // Fail CLOSED to pending when unminted Fast Transfer expiry cannot be verified on Base.
+          return new Response(
+            bridgeJson({ok: true, iris: {status: "pending"}}),
+            {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
+          );
+        }
+        try {
+          const currentBaseBlock = await readBaseBlockNumber(config.baseRpc, signal);
+          if (currentBaseBlock >= expBlock) {
             return new Response(
               bridgeJson({ok: true, iris: {status: "expired", expirationBlock: iris.expirationBlock}}),
               {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
             );
           }
         } catch {
-          // If Ethereum RPC is temporarily unavailable, proceed without fabricating expiry.
-        }
-      }
-      if (config.baseRpc) {
-        try {
-          const baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce);
+          // Fail CLOSED to pending when Base RPC is temporarily unavailable on an unminted Fast Transfer.
           return new Response(
-            bridgeJson({ok: true, iris: {...iris, baseMinted}}),
+            bridgeJson({ok: true, iris: {status: "pending"}}),
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
           );
-        } catch {
-          // If Base RPC is temporarily unavailable, still return the verified attestation without asserting baseMinted.
         }
+      }
+
+      if (baseMinted !== undefined) {
+        return new Response(
+          bridgeJson({ok: true, iris: {...iris, baseMinted}}),
+          {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
+        );
       }
     }
     return new Response(bridgeJson({ok: true, iris}), {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}});
@@ -113,9 +129,9 @@ export async function POST(request: Request) {
   }
 }
 
-export function GET(): Response { return rpcProxyMethodNotAllowed(); }
-export function HEAD(): Response { return rpcProxyMethodNotAllowed(); }
-export function OPTIONS(): Response { return rpcProxyMethodNotAllowed(); }
-export function PUT(): Response { return rpcProxyMethodNotAllowed(); }
-export function PATCH(): Response { return rpcProxyMethodNotAllowed(); }
-export function DELETE(): Response { return rpcProxyMethodNotAllowed(); }
+export function GET(): Response { return basePostMethodNotAllowed(); }
+export function HEAD(): Response { return basePostMethodNotAllowed(); }
+export function OPTIONS(): Response { return basePostMethodNotAllowed(); }
+export function PUT(): Response { return basePostMethodNotAllowed(); }
+export function PATCH(): Response { return basePostMethodNotAllowed(); }
+export function DELETE(): Response { return basePostMethodNotAllowed(); }

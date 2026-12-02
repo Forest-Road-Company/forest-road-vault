@@ -2,7 +2,7 @@
 
 import { AnchorProvider, BN, EventParser, Program, type Idl } from "@anchor-lang/core";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { type Connection, PublicKey, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, type Connection, PublicKey, Transaction } from "@solana/web3.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import idlJson from "@/config/curator-vault.idl.json";
 import type { ForestroadCuratorVault } from "@/config/curator-vault.types";
@@ -118,7 +118,20 @@ async function awaitSignature(
       const status = value[0];
       if (status?.err) return "failed";
       if (status && (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized")) return "confirmed";
-      if ((await connection.getBlockHeight()) > lastValidBlockHeight) return "expired";
+      const currentHeight = await connection.getBlockHeight();
+      if (isCancelled?.()) return "cancelled";
+      // Allow a bounded confirmation grace window (+32 blocks) when the tx is already `"processed"` near the boundary,
+      // and perform one final archival `searchTransactionHistory` lookup before declaring expiry so 429 cache eviction
+      // cannot misclassify an already-confirmed write as expired.
+      const processedGrace = status?.confirmationStatus === "processed" ? 32 : 0;
+      if (currentHeight > lastValidBlockHeight + processedGrace) {
+        const { value: history } = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+        if (isCancelled?.()) return "cancelled";
+        const archived = history[0];
+        if (archived?.err) return "failed";
+        if (archived && (archived.confirmationStatus === "confirmed" || archived.confirmationStatus === "finalized")) return "confirmed";
+        return "expired";
+      }
       lastReadable = Date.now();
     } catch (e) {
       if (isCancelled?.()) return "cancelled";
@@ -169,7 +182,7 @@ export function CuratorVaultPanel() {
     [walletAddress],
   );
   const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
-  const [now, setNow] = useState<bigint>(() => BigInt(Math.floor(Date.now() / 1000)));
+  const [now, setNow] = useState<bigint>(0n);
   const [amountState, setAmountState] = useState<{wallet: string | null; value: string}>({
     wallet: walletAddress,
     value: "",
@@ -255,6 +268,7 @@ export function CuratorVaultPanel() {
     try {
       // The build says which cluster this is; the endpoint must agree, or a wallet would be
       // asked to sign for the wrong network with the right-looking addresses.
+      if (clusterOkRef.current === false) return false;
       if (clusterOkRef.current === null) {
         const genesis = await connection.getGenesisHash();
         const ok = genesis === EXPECTED_GENESIS[CURATOR_VAULT.cluster];
@@ -361,6 +375,10 @@ export function CuratorVaultPanel() {
       let sig: string | null = null;
       try {
         const tx = await build();
+        // SOL-FE-10: Prepend a bounded priority fee on mainnet-beta so transactions land reliably during congestion.
+        if (!CURATOR_VAULT.isDevnet) {
+          tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 25_000 }));
+        }
         tx.feePayer = publicKey;
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
         tx.recentBlockhash = blockhash;

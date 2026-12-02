@@ -63,6 +63,7 @@ import {
 } from "@/lib/uniswapV4Swap";
 import {useWriteFlow} from "@/components/app/useWriteFlow";
 import {useNowSeconds} from "@/components/app/useNowSeconds";
+import {useReportBusy} from "@/components/app/useReportBusy";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/app/WriteBits";
 import {ACCOUNT_POLL} from "@/lib/polling";
 
@@ -116,6 +117,8 @@ export function BuyUsdfrPanel({
   onRecheckRpc,
   active,
   onShowMint,
+  onBusyChange,
+  tabBusy = false,
 }: {
   /** Connected on mainnet with an aligned RPC. Buying is not KYC-gated. */
   chainOk: boolean;
@@ -127,6 +130,10 @@ export function BuyUsdfrPanel({
   active: boolean;
   /** Selects the Mint 1:1 tab. */
   onShowMint: () => void;
+  /** Reports an in-flight prepare/sign/pending write so tabs lock until it resolves. */
+  onBusyChange?: (busy: boolean) => void;
+  /** True while any sibling tab in GetUsdfrCard has a write in flight. */
+  tabBusy?: boolean;
 }) {
   const {address} = useAccount();
   const publicClient = usePublicClient();
@@ -146,7 +153,7 @@ export function BuyUsdfrPanel({
   const [freshRouterAllowance, setFreshRouterAllowance] = useState<{
     amountIn: bigint; amount: bigint; expiration: number; chainTime: bigint; directReuse: boolean;
   } | null>(null);
-  const nowSeconds = useNowSeconds();
+  const nowSeconds = useNowSeconds(30_000, active);
 
   // A preparation belongs to the account that started it (the same rule as the write flow).
   const [prepOwner, setPrepOwner] = useState(address);
@@ -171,14 +178,14 @@ export function BuyUsdfrPanel({
     abi: ERC20_ABI,
     functionName: "balanceOf",
     args: address ? [address] : undefined,
-    query: {enabled: Boolean(address), ...POLL},
+    query: {enabled: Boolean(address) && active, ...POLL},
   });
   const {data: allowance} = useReadContract({
     address: USDC,
     abi: ERC20_ABI,
     functionName: "allowance",
     args: address ? [address, PERMIT2] : undefined,
-    query: {enabled: Boolean(address), ...POLL},
+    query: {enabled: Boolean(address) && active, ...POLL},
   });
   const {data: routerAllowance} = useReadContract({
     address: PERMIT2,
@@ -237,6 +244,7 @@ export function BuyUsdfrPanel({
     parsed !== null && parsed > 0n && allowance !== undefined && needsPermit2Approval(allowance, parsed);
   const prepBusy = prep.phase === "preparing" || prep.phase === "permit";
   const busy = prepBusy || flow.busy;
+  useReportBusy(busy, onBusyChange);
   // A quote may refresh while a wallet is signing. Show the minimum carried by this buy's
   // calldata until it resolves, not a newer quote that this transaction cannot enforce.
   const quoteLocked = busy || prep.phase === "reviewReuse";
@@ -576,7 +584,7 @@ export function BuyUsdfrPanel({
             <span className="font-medium">This quote is below 0.99 USDfr per USDC.</span>{" "}
             <span className="text-ink-muted">
               KYC-verified addresses can mint USDfr 1:1 with USDC in the{" "}
-              <button type="button" onClick={onShowMint} className="u-link text-ink">
+              <button type="button" disabled={busy || tabBusy} onClick={onShowMint} className="u-link text-ink disabled:cursor-not-allowed disabled:opacity-50">
                 Mint 1:1 tab
               </button>{" "}
               instead.

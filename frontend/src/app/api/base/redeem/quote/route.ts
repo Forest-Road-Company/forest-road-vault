@@ -3,10 +3,12 @@
  * compares instant local Base Curve Pool sell (sUSDfr -> USDC, no KYC) vs
  * cross-chain 1:1 Ethereum FIFO Redemption Queue + Circle CCTP V2 (requires Ethereum KYC).
  */
-import {BASE_BRIDGE, baseUint} from "@/lib/baseBridge";
+import {BASE_BRIDGE, baseAddress, baseUint} from "@/lib/baseBridge";
 import {
   BRIDGE_RESPONSE_HEADERS,
+  basePostMethodNotAllowed,
   baseRouteGuard,
+  checkBridgeRouteRateLimit,
   createBaseBridgeReaders,
   loadBaseRedeemConfig,
   optionalBaseCurveDescriptor,
@@ -33,10 +35,10 @@ import {
 } from "@/lib/chainSmartRouter";
 import {CurveQuoteUnavailable, prepareCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {deduplicateBridgeReader} from "@/lib/dedupBridgeReader.server";
-import {rpcProxyMethodNotAllowed} from "@/lib/rpcProxy.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function POST(request: Request) {
   let config: ReturnType<typeof loadBaseRedeemConfig>;
@@ -48,23 +50,38 @@ export async function POST(request: Request) {
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
-  const refused = baseRouteGuard(request);
-  if (refused) return refused;
   if (!config.baseRpc || !config.ethereumRpc) {
     return Response.json(
       {ok: false, message: "Base quote RPC providers are not configured."},
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
+  const refused = baseRouteGuard(request);
+  if (refused) return refused;
+  const limited = checkBridgeRouteRateLimit(request, "base-redeem-quote", 30);
+  if (limited) return limited;
 
-  let input: BaseRedeemInput;
+  let account: ReturnType<typeof baseAddress>;
+  let amount: bigint;
   let slippageBps: bigint;
+  let redeemInput: BaseRedeemInput | null = null;
+  let redeemInputError: unknown = null;
   try {
     const raw = await readBridgeBody(request);
-    input = parseBaseRedeemInput(raw);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid request.");
     const v = raw as Record<string, unknown>;
+    account = baseAddress(v.account, "account");
+    amount = baseUint(v.amount, "amount");
+    if (amount <= 0n) throw new Error("Amount must be positive.");
     slippageBps = v.slippageBps !== undefined ? baseUint(v.slippageBps, "slippageBps", 16) : 50n;
     if (slippageBps < 5n || slippageBps > 300n) throw new Error("Slippage out of bounds.");
+    // Decouple 1:1 queue floor/CCTP/dust validation from Base Curve instant-sell quoting so
+    // queue-specific parameter combinations (e.g., floor 0.999 + Fast CCTP) never block Curve quotes.
+    try {
+      redeemInput = parseBaseRedeemInput(raw);
+    } catch (err) {
+      redeemInputError = err;
+    }
   } catch (err) {
     return Response.json(
       {
@@ -75,18 +92,33 @@ export async function POST(request: Request) {
     );
   }
 
-  const rawReaders = createBaseBridgeReaders(config.ethereumRpc, config.baseRpc, AbortSignal.timeout(25_000));
+  const curveDesc = optionalBaseCurveDescriptor();
+  if (!curveDesc && !redeemInput) {
+    return Response.json(
+      {
+        ok: false,
+        message: redeemInputError instanceof BaseQuoteUnavailable
+          ? redeemInputError.message
+          : "Invalid Base redemption quote request.",
+      },
+      {status: 400, headers: BRIDGE_RESPONSE_HEADERS},
+    );
+  }
+
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+  const rawReaders = createBaseBridgeReaders(config.ethereumRpc, config.baseRpc, signal);
   const readers = {
     ethereum: deduplicateBridgeReader(rawReaders.ethereum),
     base: deduplicateBridgeReader(rawReaders.base),
   };
-  const curveDesc = optionalBaseCurveDescriptor();
 
   const [curveRes, redeemRes] = await Promise.allSettled([
     curveDesc
-      ? prepareCurveSwapQuote(curveDesc, {account: input.account, direction: "sell", amountIn: input.amount, slippageBps}, readers.base)
+      ? prepareCurveSwapQuote(curveDesc, {account, direction: "sell", amountIn: amount, slippageBps}, readers.base)
       : Promise.resolve(null),
-    prepareBaseRedeemQuote(config, input, readers.ethereum, readers.base),
+    redeemInput
+      ? prepareBaseRedeemQuote(config, redeemInput, readers.ethereum, readers.base)
+      : Promise.reject(redeemInputError ?? new BaseQuoteUnavailable("Invalid 1:1 queue redemption parameters.")),
   ]);
 
   const curveQuote: CurveSwapQuote | null = curveRes.status === "fulfilled" ? curveRes.value : null;
@@ -214,8 +246,9 @@ export async function POST(request: Request) {
   );
 }
 
-export function GET(): Response { return rpcProxyMethodNotAllowed(); }
-export function OPTIONS(): Response { return rpcProxyMethodNotAllowed(); }
-export function PUT(): Response { return rpcProxyMethodNotAllowed(); }
-export function PATCH(): Response { return rpcProxyMethodNotAllowed(); }
-export function DELETE(): Response { return rpcProxyMethodNotAllowed(); }
+export function GET(): Response { return basePostMethodNotAllowed(); }
+export function HEAD(): Response { return basePostMethodNotAllowed(); }
+export function OPTIONS(): Response { return basePostMethodNotAllowed(); }
+export function PUT(): Response { return basePostMethodNotAllowed(); }
+export function PATCH(): Response { return basePostMethodNotAllowed(); }
+export function DELETE(): Response { return basePostMethodNotAllowed(); }

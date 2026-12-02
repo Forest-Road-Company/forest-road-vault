@@ -8,7 +8,7 @@ export type BscWalletRpcCall = {id: BscWalletRpcId; method: typeof BSC_WALLET_RP
 export type BscWalletRpcRefusal = {id: BscWalletRpcId; error: {code: number; message: string}};
 
 /** One JSON-RPC 2.0 request for one of the two served methods, or the JSON-RPC error to answer (fixed text only). */
-export function validateBscWalletRpc(value: unknown): BscWalletRpcCall | BscWalletRpcRefusal {
+export function validateBscWalletRpc(value: unknown, minBlock: bigint = 0n): BscWalletRpcCall | BscWalletRpcRefusal {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {id: null, error: {code: -32600, message: "Invalid request."}};
   const v = value as Record<string, unknown>;
   const id: BscWalletRpcId = (typeof v.id === "string" && v.id.length <= 128) || (typeof v.id === "number" && Number.isSafeInteger(v.id)) || v.id === null ? v.id as BscWalletRpcId : null;
@@ -18,7 +18,11 @@ export function validateBscWalletRpc(value: unknown): BscWalletRpcCall | BscWall
   const params = (v.params ?? []) as unknown[];
   if (v.method === "eth_blockNumber" && params.length === 0) return {id, method: "eth_blockNumber", params: []};
   const tag = params[0];
-  if (v.method === "eth_getBlockByNumber" && params.length === 2 && params[1] === false && typeof tag === "string"
-    && (tag === "latest" || /^0x(?:0|[1-9a-f][0-9a-f]{0,15})$/.test(tag))) return {id, method: "eth_getBlockByNumber", params: [tag, false]};
+  if (v.method === "eth_getBlockByNumber" && params.length === 2 && params[1] === false && typeof tag === "string") {
+    if (tag === "latest") return {id, method: "eth_getBlockByNumber", params: [tag, false]};
+    if (/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})$/.test(tag) && BigInt(tag) >= minBlock) {
+      return {id, method: "eth_getBlockByNumber", params: [tag, false]};
+    }
+  }
   return {id, error: {code: -32601, message: "Method not available."}};
 }

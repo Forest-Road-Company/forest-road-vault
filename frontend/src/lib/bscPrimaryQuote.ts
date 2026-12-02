@@ -7,7 +7,7 @@ export class PrimaryMintUnavailable extends Error {}
 function requireMint(ok:unknown,message:string):asserts ok{if(!ok)throw new PrimaryMintUnavailable(message);}
 const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
 const SLOT="0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc" as Hex;
-const PRIMARY_ABI=parseAbi(["function controller() view returns(address)","function senderAllowed(uint32,bytes32) view returns(bool)","function modules() view returns(address usdfr,address compliance,address reserves)","function usdc() view returns(address)","function asset() view returns(address)","function backingDeficit() view returns(uint256)","function requireAccrualFresh() view"]);
+const PRIMARY_ABI=parseAbi(["function controller() view returns(address)","function senderAllowed(uint32,bytes32) view returns(bool)","function modules() view returns(address usdfr,address compliance,address reserves)","function usdc() view returns(address)","function asset() view returns(address)","function backingDeficit() view returns(uint256)","function idleCustodyShortfall() view returns(uint256)","function requireAccrualFresh() view"]);
 type Fee={nativeFee:bigint;lzTokenFee:bigint};
 type OftQuote=readonly [{minAmountLD:bigint;maxAmountLD:bigint},readonly unknown[],{amountSentLD:bigint;amountReceivedLD:bigint}];
 
@@ -51,7 +51,10 @@ export async function prepareBscPrimaryMint(b:BridgeBindings,raw:BuyInput,e:Brid
   (input.asset==="USDC"?same(assetConfig[3],zeroAddress)&&Number(assetConfig[4])===0:same(assetConfig[3],b.usdtSwapper)&&Number(assetConfig[4])===9950),"The primary stablecoin conversion changed.");
  requireMint(same(sourceToken,asset.token)&&Number(sourceDecimals)===asset.decimals&&Number(sourceShared)===6&&approval,"The source OFT token or precision changed.");
  requireMint(same(peer,recipientWord(b.oft))&&same(backPeer,recipientWord(b.adapter))&&same(adapterToken,ctx.vault)&&decimals===18&&shared===6&&vaultDecimals===24&&adapterShared===6,"The primary share bridge binding changed.");
- await er<void>(reserves,PRIMARY_ABI,"requireAccrualFresh");
+ const custodyShortfall=await er<bigint>(reserves,PRIMARY_ABI,"idleCustodyShortfall");
+ requireMint(custodyShortfall===0n,"Primary minting is closed while reserve custody is under reconciliation.");
+ try{await er<void>(reserves,PRIMARY_ABI,"requireAccrualFresh");}
+ catch{throw new PrimaryMintUnavailable("Ethereum reserve accrual is stale (AccrualNotFresh); primary minting is temporarily closed.");}
  const amountIn=input.amount/ctx.sourceDust*ctx.sourceDust;const initial=plainSend(ctx.ethereumEid,b.depositComposer,amountIn);
  const [limit,,received]=await s.read<OftQuote>(asset.pool,STARGATE_ABI,"quoteOFT",[initial],sh.number);
  requireMint(amountIn>=limit.minAmountLD&&amountIn<=limit.maxAmountLD&&received.amountSentLD===amountIn&&received.amountReceivedLD>0n&&received.amountReceivedLD%ctx.sourceDust===0n,"Stargate cannot deliver the requested primary deposit.");

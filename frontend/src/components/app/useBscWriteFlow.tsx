@@ -32,11 +32,23 @@ export type BscRunParams = {
   describeError: (error: unknown) => string;
 };
 
-export function useBscWriteFlow() {
+export function useBscWriteFlow(owner?: Address) {
   const [status, setStatus] = useState<BscWriteStatus>({phase: "idle"});
   const generation = useRef(0);
-  useEffect(() => () => {generation.current += 1;}, []);
+  const busyRef = useRef(false);
+  const lastOwner = useRef<Address | undefined>(owner);
+  useEffect(() => () => {generation.current += 1; busyRef.current = false;}, []);
+  useEffect(() => {
+    if (lastOwner.current?.toLowerCase() !== owner?.toLowerCase()) {
+      lastOwner.current = owner;
+      generation.current += 1;
+      busyRef.current = false;
+      setStatus({phase: "idle"});
+    }
+  }, [owner]);
   const run = useCallback(async (p: BscRunParams) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     const mine = ++generation.current;
     const set = (next: BscWriteStatus) => {if (generation.current === mine) setStatus(next);};
     let submitted: Hex | undefined;
@@ -60,6 +72,8 @@ export function useBscWriteFlow() {
     } catch (error) {
       if (submitted) set({phase: "pending", hash: submitted, unresolved: true});
       else set({phase: "error", message: p.describeError(error)});
+    } finally {
+      if (generation.current === mine) busyRef.current = false;
     }
   }, []);
   const reset = useCallback(() => {

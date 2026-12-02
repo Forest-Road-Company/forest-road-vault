@@ -1,14 +1,28 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {useState} from "react";
-import {bscMorphoBuildEnabled} from "@/lib/bscBridge";
-import {baseMorphoBuildEnabled} from "@/lib/baseBridge";
-import {solanaMarketsBuildEnabled} from "@/lib/solanaBridge";
+import {
+  baseMorphoBuildEnabled,
+  bscMorphoBuildEnabled,
+  solanaMarketsBuildEnabled,
+} from "@/lib/multichainFlags";
+import {ConnectControl} from "./ConnectControl";
 import {MorphoMarketSurface} from "./MorphoMarketSurface";
-import {BscMorphoMarketSurface} from "./BscMorphoMarketSurface";
-import {BaseMorphoMarketSurface} from "./BaseMorphoMarketSurface";
-import {SolanaMarketsSurface} from "./SolanaMarketsSurface";
 import {NETWORK_TABS_BUSY_HINT} from "./useReportBusy";
+
+const BscMorphoMarketSurface = dynamic(
+  () => import("./BscMorphoMarketSurface").then((m) => m.BscMorphoMarketSurface),
+  {ssr: false},
+);
+const BaseMorphoMarketSurface = dynamic(
+  () => import("./BaseMorphoMarketSurface").then((m) => m.BaseMorphoMarketSurface),
+  {ssr: false},
+);
+const SolanaMarketsSurface = dynamic(
+  () => import("./SolanaMarketsSurface").then((m) => m.SolanaMarketsSurface),
+  {ssr: false},
+);
 
 /**
  * Ethereum's market always; BNB Chain, Base, and Solana markets only when their respective default-OFF build flags are true.
@@ -16,37 +30,65 @@ import {NETWORK_TABS_BUSY_HINT} from "./useReportBusy";
  */
 export function MarketsSurface() {
   const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
+  const [visited, setVisited] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
   const [solanaBusy, setSolanaBusy] = useState(false);
+  const [ethSafeContext, setEthSafeContext] = useState(false);
+  if (network !== "ethereum" && !visited[network]) {
+    setVisited((prev) => ({...prev, [network]: true}));
+  }
   const busy = ethBusy || bscBusy || baseBusy || solanaBusy;
   const showBsc = bscMorphoBuildEnabled();
   const showBase = baseMorphoBuildEnabled();
   const showSolana = solanaMarketsBuildEnabled();
   if (!showBsc && !showBase && !showSolana) return <MorphoMarketSurface />;
   const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : []), ...(showSolana ? ["solana"] : [])]) as readonly ("ethereum" | "bsc" | "base" | "solana")[];
+  const showToolbarConnect = network !== "solana" && !(network === "ethereum" && ethSafeContext);
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Market network">
-        {networks.map((n) => (
-          <button
-            key={n}
-            type="button"
-            aria-pressed={network === n} disabled={busy} onClick={() => setNetwork(n)}
-            className={`rounded-pill border px-4 py-2 text-[12.5px] disabled:cursor-not-allowed disabled:opacity-50 ${
-              network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
-            }`}
-          >
-            {n === "ethereum" ? "Ethereum · USDC" : n === "bsc" ? "BNB Chain · USDT" : n === "base" ? "Base · USDC" : "Solana · USDC"}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Market network">
+          {networks.map((n) => (
+            <button
+              key={n}
+              type="button"
+              aria-pressed={network === n} disabled={busy} onClick={() => setNetwork(n)}
+              className={`rounded-pill border px-4 py-2 text-[12.5px] disabled:cursor-not-allowed disabled:opacity-50 ${
+                network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
+              }`}
+            >
+              {n === "ethereum" ? "Ethereum · USDC" : n === "bsc" ? "BNB Chain · USDT" : n === "base" ? "Base · USDC" : "Solana · USDC"}
+            </button>
+          ))}
+        </div>
+        {showToolbarConnect ? <ConnectControl /> : null}
       </div>
       {busy ? <p role="status" className="text-[12px] text-ink-muted">{NETWORK_TABS_BUSY_HINT}</p> : null}
-      <div hidden={network !== "ethereum"}><MorphoMarketSurface onBusyChange={setEthBusy} /></div>
-      {showBsc && (network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"}><BscMorphoMarketSurface onBusyChange={setBscBusy} /></div> : null}
-      {showBase && (network === "base" || baseBusy) ? <div hidden={network !== "base"}><BaseMorphoMarketSurface onBusyChange={setBaseBusy} /></div> : null}
-      {showSolana && (network === "solana" || solanaBusy) ? <div hidden={network !== "solana"}><SolanaMarketsSurface onBusyChange={setSolanaBusy} /></div> : null}
+      <div hidden={network !== "ethereum"}>
+        <MorphoMarketSurface
+          onBusyChange={setEthBusy}
+          active={network === "ethereum"}
+          hideConnectControl
+          onSafeContextChange={setEthSafeContext}
+        />
+      </div>
+      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? (
+        <div hidden={network !== "bsc"}>
+          <BscMorphoMarketSurface onBusyChange={setBscBusy} active={network === "bsc"} />
+        </div>
+      ) : null}
+      {showBase && (visited.base || network === "base" || baseBusy) ? (
+        <div hidden={network !== "base"}>
+          <BaseMorphoMarketSurface onBusyChange={setBaseBusy} active={network === "base"} />
+        </div>
+      ) : null}
+      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? (
+        <div hidden={network !== "solana"}>
+          <SolanaMarketsSurface onBusyChange={setSolanaBusy} active={network === "solana"} />
+        </div>
+      ) : null}
     </div>
   );
 }

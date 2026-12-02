@@ -13,8 +13,11 @@ vi.mock("wagmi", () => ({
   useAccount: () => ({isConnected: wagmiState.connected, chainId: wagmiState.chainId}),
   useSwitchChain: () => ({switchChain: wagmiState.switchFn, isPending: false, error: null}),
 }));
-vi.mock("@/config/contracts", () => ({NETWORK_NAME: "Ethereum"}));
+vi.mock("@/config/contracts", () => ({NETWORK_NAME: "Ethereum", EXPLORER_BASE_URL: "https://etherscan.io"}));
 vi.mock("@/lib/wagmi", () => ({EXPECTED_CHAIN: {id: 1}}));
+vi.mock("./useWriteFlow", () => ({
+  useWriteFlow: () => ({status: {phase: "idle"}, busy: false, run: vi.fn(), reset: vi.fn(), stopWaiting: vi.fn(), unlockStopped: vi.fn()}),
+}));
 
 const A2 = getAddress("0x2000000000000000000000000000000000000002");
 const A3 = getAddress("0x3000000000000000000000000000000000000003");
@@ -126,7 +129,7 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
     expect(screen.getByTestId("base-redeem-panel")).toBeInTheDocument();
     expect(screen.getByTestId("base-morpho-surface")).toBeInTheDocument();
     expect(screen.getByTestId("base-position-panel")).toBeInTheDocument();
-    expect(screen.getByText(/at least ~4 minutes/)).toBeInTheDocument();
+    expect(screen.queryByText(/at least ~4 minutes/)).not.toBeInTheDocument();
     expect(screen.getByText(/72\.6%/)).toBeInTheDocument();
     expect(screen.getByText(/80\.9%/)).toBeInTheDocument();
     expect(screen.getByText(/70%/)).toBeInTheDocument();
@@ -134,6 +137,7 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
     expect(screen.getByText(/4,000,000 gas/)).toBeInTheDocument();
 
     await waitFor(() => {
+      expect(screen.getByText(/at least ~4 minutes/)).toBeInTheDocument();
       expect(screen.getByText(A5)).toBeInTheDocument();
       expect(screen.getByText(A7)).toBeInTheDocument();
       expect(screen.getByText(/Lending CLOSED · Borrowing CLOSED/)).toBeInTheDocument();
