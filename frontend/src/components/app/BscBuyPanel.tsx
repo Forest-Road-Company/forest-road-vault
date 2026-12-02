@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useId,useRef,useState} from "react";
-import {formatUnits,keccak256,parseUnits} from "viem";
+import {createPublicClient,custom,encodeFunctionData,formatUnits,keccak256,parseAbi,parseUnits} from "viem";
 import {useAccount} from "wagmi";
 import {bridgeNetworkFor,getBridgeNetwork} from "@/lib/bscNetworks";
 import {sourceAsset,sourceAmountStep,supportedBscAssets,bindingId,hash,parseBindings,sendCalldata,type BscAsset,type BridgeBindings,type BuyRoute} from "@/lib/bscBridge";
@@ -10,7 +10,12 @@ import {bridgeJson,parseBuyInput,parseBuyQuote,type BscBuyQuote,type BuyInput} f
 import {parseBuyProgress} from "@/lib/bscBuyStatus";
 import {BscSubmissionError,browserBscJournal,isIntentBlocking,canMoveIntentToHistory,recoverIntentQuote,releasableIntent,releaseAvailableAt,releaseUnsentIntent,submitBscBuy,type BscIntent} from "@/lib/bscBuyWallet";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
+import {parseBscCurvePoolPublic,type BscCurvePoolPublic} from "@/lib/bscCurvePool";
+import {parseSmartRouteRanking,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {BscTransferRecord} from "./BscTransferRecord";
+import {SmartRouteComparison} from "./SmartRouteComparison";
+import {BscStatusLine,useBscWriteFlow} from "./useBscWriteFlow";
 import {bridgePurchaseAvailability} from "@/lib/bscBridgeAvailability";
 import {BSC_PROGRESS as PROGRESS} from "@/lib/bscBuyRecovery";
 import {useBscTokenBalance} from "@/lib/useBscTokenBalance";
@@ -18,7 +23,34 @@ import {useBscTokenBalance} from "@/lib/useBscTokenBalance";
 import {addBscTestnetNetwork,bscTestnetWalletSetup} from "@/lib/bscWalletNetworkSetup";
 
 const message=bscErrorMessage;
+const ERC20_APPROVAL_ABI=parseAbi([
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
 function lockName(owner:string){return `frv-bsc-buy:${owner.toLowerCase()}`;}
+
+type BscSmartBuyState={
+  asset:BscAsset;
+  amount:bigint;
+  slippageBps:bigint;
+  ranking:SmartRouteRanking;
+  curve:CurveSwapQuote|null;
+  direct:BscBuyQuote|null;
+  stake:BscBuyQuote|null;
+};
+
+function makeBscProxyReadClient(){
+  return createPublicClient({
+    chain:getBridgeNetwork().bsc,
+    transport:custom({
+      async request(args){
+        const value=await bridgeRequest("/api/bsc/buy/read",{method:args.method,params:args.params??[]}) as {result?:unknown};
+        if(!("result" in value))throw new Error("A BSC read returned no result.");
+        return value.result;
+      },
+    },{retryCount:0}),
+  });
+}
 
 export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"mint"}){
   const mintMode=mode==="mint";
@@ -30,29 +62,45 @@ export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"min
   const walletSetup=bscTestnetWalletSetup();
   const {address:owner,chainId,connector}=useAccount();const id=useId();
   const [bindings,setBindings]=useState<BridgeBindings|null>(null);
+  const [curveConfig,setCurveConfig]=useState<BscCurvePoolPublic|null>(null);
   const [error,setError]=useState<string|null>(null);const [trackingError,setTrackingError]=useState<string|null>(null);
-  const [asset,setAsset]=useState<BscAsset>(()=>supportedBscAssets()[0]);const [route,setRoute]=useState<BuyRoute>(mintMode?"mint":"direct");
+  const [asset,setAsset]=useState<BscAsset>(()=>supportedBscAssets()[0]);
+  const [route,setRoute]=useState<BuyRoute|"auto"|"curve">(mintMode?"mint":"direct");
   const [amount,setAmount]=useState("");const [slippage,setSlippage]=useState("5");
-  const [quote,setQuote]=useState<BscBuyQuote|null>(null);const [busy,setBusy]=useState(false);const [now,setNow]=useState(Date.now);
+  const [quote,setQuote]=useState<BscBuyQuote|null>(null);
+  const [smart,setSmart]=useState<BscSmartBuyState|null>(null);
+  const [selectedVenue,setSelectedVenue]=useState<SmartRouteVenue|null>(null);
+  const [busy,setBusy]=useState(false);const [now,setNow]=useState(Date.now);
   const [intent,setIntent]=useState<BscIntent|null>(null);
   const [history,setHistory]=useState<BscIntent[]>([]);const [historyBusy,setHistoryBusy]=useState<string|null>(null);
   const [historyError,setHistoryError]=useState<string|null>(null);const [historyAcknowledgement,setHistoryAcknowledgement]=useState("");
   const [recoveryHash,setRecoveryHash]=useState("");const generation=useRef(0);
+  const curveFlow=useBscWriteFlow();
+
   useEffect(()=>{
     const invalidate=()=>{generation.current++;};
     invalidate();return invalidate;
   },[owner,chainId,active]);
-  useEffect(()=>{if(!quote || !active)return;const timer=window.setInterval(()=>setNow(Date.now()),1000);return ()=>window.clearInterval(timer);},[quote,active]);
+  useEffect(()=>{if((!quote && !smart) || !active)return;const timer=window.setInterval(()=>setNow(Date.now()),1000);return ()=>window.clearInterval(timer);},[quote,smart,active]);
   const releaseWaiting=intent!==null && releasableIntent(intent);
   useEffect(()=>{if(!releaseWaiting)return;const timer=window.setInterval(()=>setNow(Date.now()),1000);return ()=>window.clearInterval(timer);},[releaseWaiting]);
   useEffect(()=>{
     const controller=new AbortController();
-    void (async()=>{try{const data=await bridgeRequest("/api/bsc/buy",undefined,controller.signal) as {bindings?:unknown;availability?:unknown};const b=parseBindings(data.bindings);
+    void (async()=>{try{const data=await bridgeRequest("/api/bsc/buy",undefined,controller.signal) as {bindings?:unknown;availability?:unknown;curve?:unknown};const b=parseBindings(data.bindings);
       const a=data.availability as {available?:unknown;message?:unknown}|undefined;
-      if(!controller.signal.aborted){setBindings(b);setServerAvailability(a && a.available===false?{available:false,message:typeof a.message==="string"?a.message.slice(0,300):"New purchases are closed."}:{available:true});}}
+      let parsedCurve:BscCurvePoolPublic|null=null;
+      try{parsedCurve=parseBscCurvePoolPublic(data.curve);}catch{parsedCurve=null;}
+      if(!controller.signal.aborted){
+        setBindings(b);
+        setCurveConfig(parsedCurve);
+        if(parsedCurve && !mintMode){
+          setRoute(prev=>prev==="direct"?"auto":prev);
+        }
+        setServerAvailability(a && a.available===false?{available:false,message:typeof a.message==="string"?a.message.slice(0,300):"New purchases are closed."}:{available:true});
+      }}
       catch(e){if(!controller.signal.aborted)setError(message(e));}})();
     return ()=>controller.abort();
-  },[]);
+  },[mintMode]);
   useEffect(()=>{
     if(!bindings || !owner)return;
     let cancelled=false;
@@ -65,7 +113,7 @@ export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"min
   const intentNetwork=bridgeNetworkFor(ownIntent?.profile);
   const progress=ownIntent?.progress?parseBuyProgress(ownIntent.progress):null;
   const sourceHash=ownIntent?.sourceHash;
-  const balance=useBscTokenBalance(owner,asset,active,`${sourceHash??""}:${progress?.phase??""}`);
+  const balance=useBscTokenBalance(owner,asset,active,`${sourceHash??""}:${progress?.phase??""}:${curveFlow.status.phase}`);
   const sourceStep=sourceAmountStep(asset);
   const maximum=balance.balance===undefined?null:balance.balance/sourceStep*sourceStep;
   useEffect(()=>{
@@ -97,29 +145,98 @@ export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"min
     return ()=>{controller.abort();window.clearInterval(timer);};
   },[bindings,owner,sourceHash]);
 
+  const useSmartQuote=!mintMode && curveConfig!==null;
+  const effectiveStargateRoute:BuyRoute=mintMode?"mint":(route==="direct"||route==="stake"?route:"direct");
+
   let input:BuyInput|null=null;
-  try{if(owner && new RegExp(`^(?:0|[1-9][0-9]*)(?:\\.[0-9]{0,${sourceAsset(asset).decimals}})?$`).test(amount))input=parseBuyInput({account:owner,asset,route,amount:parseUnits(amount,sourceAsset(asset).decimals).toString(),slippageBps:slippage});}catch{/* Incomplete user input has no quote or transaction. */}
+  try{if(owner && new RegExp(`^(?:0|[1-9][0-9]*)(?:\\.[0-9]{0,${sourceAsset(asset).decimals}})?$`).test(amount))input=parseBuyInput({account:owner,asset,route:effectiveStargateRoute,amount:parseUnits(amount,sourceAsset(asset).decimals).toString(),slippageBps:slippage});}catch{/* Incomplete user input has no quote or transaction. */}
+
+  const activeSmartCurve=useSmartQuote && smart && selectedVenue==="curve" && smart.curve && input && smart.asset===asset && smart.amount===input.amount && smart.curve.validUntil!==undefined && now<smart.curve.validUntil ? smart.curve : null;
+  const activeSmartStargate:BscBuyQuote|null=useSmartQuote && smart && (selectedVenue==="direct"||selectedVenue==="stake") && input && smart.asset===asset && smart.amount===input.amount
+    ? (selectedVenue==="direct"?smart.direct:smart.stake)
+    : null;
+  const displayedStargateQuote=useSmartQuote ? activeSmartStargate : quote;
+
   // BP-W1-10: liveness on the browser's own clock, from the moment it asked for the quote.
-  const live=quote && input && quote.account.toLowerCase()===input.account.toLowerCase() && quote.asset===asset && quote.route===route && quote.amountRequested===input.amount && quote.validUntil!==undefined && now<quote.validUntil?quote:null;
+  const live=displayedStargateQuote && input && displayedStargateQuote.account.toLowerCase()===input.account.toLowerCase() && displayedStargateQuote.asset===asset && (useSmartQuote || displayedStargateQuote.route===effectiveStargateRoute) && displayedStargateQuote.amountRequested===input.amount && displayedStargateQuote.validUntil!==undefined && now<displayedStargateQuote.validUntil?displayedStargateQuote:null;
   // BP-W2-01: "I did not send this", for a prompt that never produced a hash, from the intent's own time.
   const releasable=releasableIntent(ownIntent)?ownIntent:null;
   const releaseAt=releasable?releaseAvailableAt(releasable):null;
   const pending=isIntentBlocking(ownIntent);
+  const allBusy=busy || curveFlow.busy;
   const movable=canMoveIntentToHistory(ownIntent);
   const ownHistory=history.filter(v=>v.account.toLowerCase()===owner?.toLowerCase());
-  const edit=(fn:()=>void)=>{generation.current++;setQuote(null);setError(null);fn();};
+  const edit=(fn:()=>void)=>{generation.current++;setQuote(null);setSmart(null);setSelectedVenue(null);setError(null);curveFlow.reset();fn();};
   const provider=async():Promise<BscProvider>=>{
     const p=await connector?.getProvider() as BscProvider|undefined;
     if(!p || typeof p.request!=="function")throw new Error("Connect a supported wallet first.");return p;
   };
   const getQuote=async()=>{
-    if(!availability.available || !bindings || !input)return;const i=input;const gen=++generation.current;setBusy(true);setQuote(null);setError(null);
-    try{const requestedAt=Date.now();const value=await bridgeRequest("/api/bsc/buy",{...i,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()}) as {quote?:unknown};if(gen===generation.current){setQuote(parseBuyQuote(value.quote,bindings,i,requestedAt,Date.now()));setNow(Date.now());}}
+    if(!availability.available || !bindings || !input)return;
+    const i=input;const gen=++generation.current;setBusy(true);setQuote(null);setSmart(null);setSelectedVenue(null);setError(null);
+    try{
+      const requestedAt=Date.now();
+      if(useSmartQuote && curveConfig){
+        const value=await bridgeRequest("/api/bsc/buy/smart-quote",{account:i.account,asset:i.asset,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()}) as {ranking?:unknown;quotes?:Record<string,unknown>};
+        if(gen!==generation.current)return;
+        const ranking=parseSmartRouteRanking(value.ranking);
+        const rawQuotes=value.quotes && typeof value.quotes==="object"?value.quotes:{};
+        const checkedAt=Date.now();
+        const curveQuote=rawQuotes.curve && curveConfig.stableAsset===i.asset
+          ? parseCurveSwapQuote(rawQuotes.curve,{chainId:56,pool:curveConfig.pool,adapter:curveConfig.adapter,stableToken:curveConfig.stableToken,susdfrToken:bindings.oft,stableIndex:curveConfig.stableIndex,susdfrIndex:curveConfig.susdfrIndex},{account:i.account,direction:"buy",amountIn:i.amount,slippageBps:i.slippageBps},requestedAt,checkedAt)
+          : null;
+        const directQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
+        const stakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
+        setSmart({asset:i.asset,amount:i.amount,slippageBps:i.slippageBps,ranking,curve:curveQuote,direct:directQuote,stake:stakeQuote});
+        const preferred:SmartRouteVenue|null=
+          route==="curve" && curveQuote ? "curve"
+          : route==="direct" && directQuote ? "direct"
+          : route==="stake" && stakeQuote ? "stake"
+          : ranking.recommended ?? (curveQuote?"curve":directQuote?"direct":stakeQuote?"stake":null);
+        setSelectedVenue(preferred);
+        setNow(checkedAt);
+      }else{
+        const value=await bridgeRequest("/api/bsc/buy",{...i,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()}) as {quote?:unknown};
+        if(gen===generation.current){setQuote(parseBuyQuote(value.quote,bindings,i,requestedAt,Date.now()));setNow(Date.now());}
+      }
+    }
     catch(e){if(gen===generation.current)setError(message(e));}finally{setBusy(false);}
   };
+  const swapOnBscCurve=async()=>{
+    if(!availability.available || !bindings || !curveConfig || !activeSmartCurve || !owner || !smart || allBusy)return;
+    const q=activeSmartCurve,c=curveConfig,b=bindings,account=owner,amt=smart.amount,slip=smart.slippageBps;
+    setError(null);
+    try{
+      const p=await provider();
+      const read=makeBscProxyReadClient();
+      const currentAllowance=await read.readContract({address:c.stableToken,abi:ERC20_APPROVAL_ABI,functionName:"allowance",args:[account,c.pool]});
+      if(currentAllowance<q.amountIn){
+        const approveData=encodeFunctionData({abi:ERC20_APPROVAL_ABI,functionName:"approve",args:[c.pool,q.amountIn]});
+        let approved=false;
+        await curveFlow.run({
+          call:{to:c.stableToken,data:approveData,value:0n},
+          account,provider:p,read,
+          describeError:message,
+          onSuccess:()=>{approved=true;},
+        });
+        if(!approved)return;
+      }
+      await curveFlow.run({
+        call:{to:q.pool,data:q.calldata,value:0n},
+        account,provider:p,read,
+        describeError:message,
+        assertBeforeWallet:()=>{
+          assertCurveSwapQuote(q,{chainId:56,pool:c.pool,adapter:c.adapter,stableToken:c.stableToken,susdfrToken:b.oft,stableIndex:c.stableIndex,susdfrIndex:c.susdfrIndex},{account,direction:"buy",amountIn:amt,slippageBps:slip});
+          assertCurveQuoteLive(q.validUntil,Date.now());
+        },
+        onSuccess:()=>{setSmart(null);setSelectedVenue(null);setAmount("");},
+      });
+    }catch(e){setError(message(e));}
+  };
   const buy=async()=>{
+    if(activeSmartCurve){await swapOnBscCurve();return;}
     if(!availability.available || !bindings || !input || !live || !owner)return;
-    const b=bindings,i=input,q=live,account=owner,gen=++generation.current;setBusy(true);setError(null);
+    const b=bindings,i={...input,route:live.route},q=live,account=owner,gen=++generation.current;setBusy(true);setError(null);
     try{
       if(!navigator.locks)throw new Error("This browser cannot protect a bridge purchase across tabs. Use a browser with Web Locks support.");
       await navigator.locks.request(lockName(account),{ifAvailable:true},async lock=>{
@@ -166,7 +283,7 @@ export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"min
   };
 
   const moveToHistory=async()=>{
-    if(!bindings || !owner || !sourceHash || busy || historyAcknowledgement!==`${owner}:${sourceHash}`)return;
+    if(!bindings || !owner || !sourceHash || allBusy || historyAcknowledgement!==`${owner}:${sourceHash}`)return;
     const account=owner,expected=sourceHash,gen=++generation.current;setBusy(true);setError(null);setQuote(null);
     try{
       if(!navigator.locks)throw new Error("Browser Web Locks support is required.");
@@ -199,60 +316,74 @@ export function BscBuyPanel({active,mode="buy"}:{active:boolean;mode?:"buy"|"min
   };
 
   return <div className="flex min-w-0 flex-1 flex-col" aria-label={`${mintMode?"Mint and bridge":"Buy sUSDfr"} on ${network.bscLabel}`}>
-    <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">{mintMode?<>Deposit {network.testnet?"test USDT":"USDC or USDT"} on {network.bscLabel}. LayerZero delivers it to {network.ethereumLabel}, where USDC received after conversion mints USDfr 1:1 and stakes it. Receive bridged sUSDfr back on {network.bscLabel}. Your wallet must be allowlisted.</>:<>Pay {network.testnet?"testnet USDT":"USDC or USDT"} on {network.bscLabel}. Buy through the {network.ethereumLabel} market and receive bridged sUSDfr back on {network.bscLabel}.</>}</p>
+    <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">{mintMode?<>Deposit {network.testnet?"test USDT":"USDC or USDT"} on {network.bscLabel}. LayerZero delivers it to {network.ethereumLabel}, where USDC received after conversion mints USDfr 1:1 and stakes it. Receive bridged sUSDfr back on {network.bscLabel}. Your wallet must be allowlisted.</>:useSmartQuote?<>Pay USDC or USDT on {network.bscLabel}. Smart routing compares the instant native {network.bscLabel} Curve pool (sUSDfr/{curveConfig!.stableAsset}) against Stargate → {network.ethereumLabel} market liquidity for your exact trade size.</>:<>Pay {network.testnet?"testnet USDT":"USDC or USDT"} on {network.bscLabel}. Buy through the {network.ethereumLabel} market and receive bridged sUSDfr back on {network.bscLabel}.</>}</p>
     <div className="action-card-route action-card-route--buy mt-5" aria-label={`${network.bscLabel} stablecoin to ${network.ethereumLabel} ${mintMode?"primary mint":"market"} to ${network.bscLabel} sUSDfr`}>
-      <span><b>{asset}</b><small>{network.bscLabel}</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>{mintMode?"Mint 1:1":"Market"}</b><small>{network.ethereumLabel}</small></span><i aria-hidden><em/></i><span><b>sUSDfr</b><small>{network.bscLabel}</small></span>
+      <span><b>{asset}</b><small>{network.bscLabel}</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>{mintMode?"Mint 1:1":activeSmartCurve?"Curve Pool":"Market"}</b><small>{activeSmartCurve?network.bscLabel:network.ethereumLabel}</small></span><i aria-hidden><em/></i><span><b>sUSDfr</b><small>{network.bscLabel}</small></span>
     </div>
     {!availability.available?<p role="status" className="mt-4 rounded-xl border border-line p-3 text-[12px] leading-relaxed text-warn">{availability.message}</p>:null}
     <div className="mt-5 grid min-w-0 grid-cols-2 gap-3">
-      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-asset`}>You pay<select id={`${id}-asset`} value={asset} disabled={busy||pending} onChange={e=>edit(()=>setAsset(e.target.value as BscAsset))} className="op-field mt-1 w-full px-3 py-2">{supportedBscAssets().map(asset=><option key={asset}>{asset}</option>)}</select></label>
-      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-slippage`}>Slippage limit<select id={`${id}-slippage`} value={slippage} disabled={busy||pending} onChange={e=>edit(()=>setSlippage(e.target.value))} className="op-field mt-1 w-full px-3 py-2"><option value="5">0.05%</option><option value="10">0.1%</option><option value="50">0.5%</option><option value="100">1%</option><option value="300">3%</option></select></label>
+      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-asset`}>You pay<select id={`${id}-asset`} value={asset} disabled={allBusy||pending} onChange={e=>edit(()=>setAsset(e.target.value as BscAsset))} className="op-field mt-1 w-full px-3 py-2">{supportedBscAssets().map(asset=><option key={asset}>{asset}</option>)}</select></label>
+      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-slippage`}>Slippage limit<select id={`${id}-slippage`} value={slippage} disabled={allBusy||pending} onChange={e=>edit(()=>setSlippage(e.target.value))} className="op-field mt-1 w-full px-3 py-2"><option value="5">0.05%</option><option value="10">0.1%</option><option value="50">0.5%</option><option value="100">1%</option><option value="300">3%</option></select></label>
     </div>
     <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
       <label htmlFor={`${id}-amount`} className="text-[12px] font-semibold">Amount on {network.bscLabel}</label>
-      <button type="button" disabled={!active||busy||pending||maximum===null||maximum===0n} onClick={()=>{if(!busy&&!pending&&active&&maximum!==null&&maximum>0n)edit(()=>setAmount(formatUnits(maximum,sourceAsset(asset).decimals)));}} aria-label={`Use maximum ${asset} balance`} className="u-link min-h-8 px-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-40">Max</button>
+      <button type="button" disabled={!active||allBusy||pending||maximum===null||maximum===0n} onClick={()=>{if(!allBusy&&!pending&&active&&maximum!==null&&maximum>0n)edit(()=>setAmount(formatUnits(maximum,sourceAsset(asset).decimals)));}} aria-label={`Use maximum ${asset} balance`} className="u-link min-h-8 px-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-40">Max</button>
     </div>
-    <input id={`${id}-amount`} value={amount} onChange={e=>edit(()=>setAmount(e.target.value))} disabled={busy||pending} inputMode="decimal" autoComplete="off" placeholder="0.00" className="op-field mt-1 min-w-0 w-full px-4 py-3 font-mono text-[16px]"/>
+    <input id={`${id}-amount`} value={amount} onChange={e=>edit(()=>setAmount(e.target.value))} disabled={allBusy||pending} inputMode="decimal" autoComplete="off" placeholder="0.00" className="op-field mt-1 min-w-0 w-full px-4 py-3 font-mono text-[16px]"/>
     <p role="status" aria-label={`${asset} balance on ${network.bscLabel}`} className="mt-1.5 text-[11.5px] text-ink-muted [overflow-wrap:anywhere]">
       Balance: {balance.balance!==undefined?`${formatUnits(balance.balance,sourceAsset(asset).decimals)} ${asset}`:balance.status==="loading"?"Loading…":balance.status==="unavailable"?"Unavailable":balance.status==="disconnected"?"Connect a wallet":"—"}
     </p>
     {!mintMode?<>
-    <label htmlFor={`${id}-route`} className="mt-4 text-[12px] font-semibold">{network.ethereumLabel} purchase route</label>
-    <select id={`${id}-route`} value={route} disabled={busy||pending} onChange={e=>edit(()=>setRoute(e.target.value as BuyRoute))} className="op-field mt-1 min-w-0 w-full px-3 py-2 text-[12px]"><option value="direct">Buy sUSDfr directly</option><option value="stake">Buy USDfr and stake</option></select>
+    <label htmlFor={`${id}-route`} className="mt-4 text-[12px] font-semibold">{useSmartQuote?"Purchase route":`${network.ethereumLabel} purchase route`}</label>
+    <select id={`${id}-route`} value={route} disabled={allBusy||pending} onChange={e=>edit(()=>setRoute(e.target.value as BuyRoute|"auto"|"curve"))} className="op-field mt-1 min-w-0 w-full px-3 py-2 text-[12px]">
+      {useSmartQuote?<option value="auto">Auto (best route across Curve &amp; Ethereum)</option>:null}
+      {useSmartQuote?<option value="curve">Native BSC Curve pool (instant)</option>:null}
+      <option value="direct">Buy sUSDfr directly</option>
+      <option value="stake">Buy USDfr and stake</option>
+    </select>
     </>:null}
-    {quote?<dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
-      <QuoteRow label={`Expected on ${network.bscLabel}`} value={`${formatUnits(quote.expectedBscShares,18)} sUSDfr`}/>
-      <QuoteRow label={`Minimum on ${network.bscLabel}`} value={`${formatUnits(quote.minimumBscShares,18)} sUSDfr`}/>
-      <QuoteRow label="Message fee you pay" value={`${formatUnits(quote.nativeFee,18)} BNB`}/>
-      <QuoteRow label="Return/refund funding (included)" value={`${formatUnits(quote.composeValueWei,18)} ETH`}/>
-      <QuoteRow label="Estimated refund at this quote" value={`${formatUnits(quote.estimatedRefundBscAmount,sourceAsset(asset).decimals)} ${asset}`}/>
-      {quote.sourceDustRemainder>0n?<QuoteRow label="Dust left in your wallet" value={`${formatUnits(quote.sourceDustRemainder,sourceAsset(asset).decimals)} ${asset}`}/>:null}
+    {useSmartQuote && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={setSelectedVenue} disabled={allBusy||pending} label="BNB Chain purchase routes"/> : null}
+    {activeSmartCurve?<dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
+      <QuoteRow label="Selected venue" value={`BSC Curve Pool (sUSDfr/${curveConfig!.stableAsset})`}/>
+      <QuoteRow label={`Expected on ${network.bscLabel}`} value={`${formatUnits(activeSmartCurve.expectedOut,18)} sUSDfr`}/>
+      <QuoteRow label={`Minimum on ${network.bscLabel}`} value={`${formatUnits(activeSmartCurve.minOut,18)} sUSDfr`}/>
+      <QuoteRow label="Oracle NAV rate" value={`$${Number(formatUnits(activeSmartCurve.oracleRate18,18)).toFixed(6)}`}/>
+      <QuoteRow label="Bridge message fee" value="None (single BNB Chain swap)"/>
+      <QuoteRow label="Quote" value={`${Math.max(0,Math.ceil((activeSmartCurve.validUntil!-now)/1000))}s remaining`}/>
+    </dl>:displayedStargateQuote?<dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
+      <QuoteRow label={`Expected on ${network.bscLabel}`} value={`${formatUnits(displayedStargateQuote.expectedBscShares,18)} sUSDfr`}/>
+      <QuoteRow label={`Minimum on ${network.bscLabel}`} value={`${formatUnits(displayedStargateQuote.minimumBscShares,18)} sUSDfr`}/>
+      <QuoteRow label="Message fee you pay" value={`${formatUnits(displayedStargateQuote.nativeFee,18)} BNB`}/>
+      <QuoteRow label="Return/refund funding (included)" value={`${formatUnits(displayedStargateQuote.composeValueWei,18)} ETH`}/>
+      <QuoteRow label="Estimated refund at this quote" value={`${formatUnits(displayedStargateQuote.estimatedRefundBscAmount,sourceAsset(asset).decimals)} ${asset}`}/>
+      {displayedStargateQuote.sourceDustRemainder>0n?<QuoteRow label="Dust left in your wallet" value={`${formatUnits(displayedStargateQuote.sourceDustRemainder,sourceAsset(asset).decimals)} ${asset}`}/>:null}
       <QuoteRow label="Quote" value={live?`${Math.max(0,Math.ceil((live.validUntil!-now)/1000))}s remaining`:"Expired; refresh before buying"}/>
     </dl>:null}
-    <p className="mt-3 text-[11.5px] leading-relaxed text-ink-faint">{mintMode?"This is an asynchronous primary mint. The 1:1 rate applies to USDC received after bridge and conversion fees. A failed mint may refund less after fees.":"This is an asynchronous market purchase. A failed purchase may refund less after fees."} A compliance hold may freeze funds, and delayed execution may need extra gas or message funding. Unused compose funding stays in the {network.ethereumLabel} composer for governance recovery.</p>
+    <p className="mt-3 text-[11.5px] leading-relaxed text-ink-faint">{activeSmartCurve?"Instant local Curve swaps settle in one BNB Chain transaction using the latest relayed Ethereum NAV rate. Larger orders automatically route cross-chain when deeper Ethereum liquidity is more efficient.":mintMode?"This is an asynchronous primary mint. The 1:1 rate applies to USDC received after bridge and conversion fees. A failed mint may refund less after fees. A compliance hold may freeze funds, and delayed execution may need extra gas or message funding. Unused compose funding stays in the Ethereum composer for governance recovery.":"This is an asynchronous market purchase. A failed purchase may refund less after fees. A compliance hold may freeze funds, and delayed execution may need extra gas or message funding. Unused compose funding stays in the "+network.ethereumLabel+" composer for governance recovery."}</p>
     {!owner?<p className="mt-4 text-[12px] text-ink-muted">Connect a wallet to request a quote.</p>:chainId!==network.bscChainId?<>
-      <button type="button" disabled={busy} className="op-action mt-4 w-full px-5 py-2.5 text-[13px]" onClick={()=>{setError(null);void provider().then(switchToBsc).catch(e=>setError(message(e)));}}>Switch wallet to {network.bscLabel}</button>
+      <button type="button" disabled={allBusy} className="op-action mt-4 w-full px-5 py-2.5 text-[13px]" onClick={()=>{setError(null);void provider().then(switchToBsc).catch(e=>setError(message(e)));}}>Switch wallet to {network.bscLabel}</button>
       {network.testnet?<details className="mt-3 rounded-xl border border-line p-3 text-[12px] leading-relaxed"><summary className="cursor-pointer font-semibold">BNB Chain Testnet setup</summary>
         <p className="mt-2">In Rabby, open More or Settings, then Add Custom Network. Add chain97 and select it for this website.</p>
         <dl className="mt-2 space-y-1"><QuoteRow label="Network" value={network.bscLabel}/><QuoteRow label="Chain ID" value="97"/><QuoteRow label="Currency" value="tBNB"/>{walletSetup?<QuoteRow label="Public RPC" value={walletSetup.rpcUrls[0]}/>:null}<QuoteRow label="Explorer" value={network.bscExplorer}/></dl>
-        {walletSetup && connector?.id!=="walletConnect"?<button type="button" disabled={busy} className="op-action mt-3 w-full px-3 py-2" onClick={()=>{setError(null);void provider().then(addBscTestnetNetwork).catch(e=>setError(message(e)));}}>Add BNB Chain Testnet to wallet</button>:null}
+        {walletSetup && connector?.id!=="walletConnect"?<button type="button" disabled={allBusy} className="op-action mt-3 w-full px-3 py-2" onClick={()=>{setError(null);void provider().then(addBscTestnetNetwork).catch(e=>setError(message(e)));}}>Add BNB Chain Testnet to wallet</button>:null}
         <a className="u-link mt-3 block" href="https://docs.bnbchain.org/bnb-smart-chain/developers/wallet-configuration/" target="_blank" rel="noopener noreferrer">Official network settings ↗</a>
       </details>:null}
     </>:null}
-    <div className="mt-4 grid grid-cols-2 gap-3"><button type="button" onClick={()=>void getQuote()} disabled={!availability.available||!bindings||!input||busy||pending||!active} className="op-action px-3 py-2.5 text-[12px]">{busy?"Preparing…":quote?"Refresh quote":"Get quote"}</button><button type="button" onClick={()=>void buy()} disabled={!availability.available||!live||!bindings||chainId!==network.bscChainId||busy||pending||!active} className="op-action px-3 py-2.5 text-[12px]">{mintMode?"Mint and bridge on":"Buy on"} {network.bscLabel}</button></div>
+    <div className="mt-4 grid grid-cols-2 gap-3"><button type="button" onClick={()=>void getQuote()} disabled={!availability.available||!bindings||!input||allBusy||pending||!active} className="op-action px-3 py-2.5 text-[12px]">{busy?"Preparing…":quote||smart?"Refresh quote":"Get quote"}</button><button type="button" onClick={()=>void buy()} disabled={!availability.available||(!live && !activeSmartCurve)||!bindings||chainId!==network.bscChainId||allBusy||pending||!active} className="op-action px-3 py-2.5 text-[12px]">{activeSmartCurve?"Swap on BSC Curve":`${mintMode?"Mint and bridge on":"Buy on"} ${network.bscLabel}`}</button></div>
     {live?<p className="mt-2 text-[11.5px] leading-relaxed text-ink-muted">Your first purchase needs a token approval first; after it confirms, refresh the quote and confirm again.</p>:null}
+    <BscStatusLine status={curveFlow.status} explorer={network.bscExplorer} onStopWaiting={curveFlow.stopWaiting}/>
     {ownIntent&&!ownIntent.trackingOnly?<BscTransferRecord intent={ownIntent}>
       {ownIntent.profile!==bindings?.profile?<p className="mt-2">This saved transfer belongs to {intentNetwork.ethereumLabel} / {intentNetwork.bscLabel}. Its recovery record keeps the original network and deployment.</p>:null}
       {movable?<div className="mt-3 border-t border-line pt-3">
         <p>Move this submitted transfer to history to free the form. It stays pending and may still complete. This does not cancel, refund or resend it. Any new purchase is separate.</p>
-        <label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={historyAcknowledgement===`${owner}:${sourceHash}`} onChange={e=>setHistoryAcknowledgement(e.target.checked?`${owner}:${sourceHash}`:"")} disabled={busy}/><span>I understand this transfer may still complete</span></label>
-        <button type="button" onClick={()=>void moveToHistory()} disabled={busy||historyAcknowledgement!==`${owner}:${sourceHash}`} className="u-link mt-2 min-h-9 disabled:opacity-40">Move to transfer history</button>
+        <label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={historyAcknowledgement===`${owner}:${sourceHash}`} onChange={e=>setHistoryAcknowledgement(e.target.checked?`${owner}:${sourceHash}`:"")} disabled={allBusy}/><span>I understand this transfer may still complete</span></label>
+        <button type="button" onClick={()=>void moveToHistory()} disabled={allBusy||historyAcknowledgement!==`${owner}:${sourceHash}`} className="u-link mt-2 min-h-9 disabled:opacity-40">Move to transfer history</button>
       </div>:null}
       {releasable&&releaseAt!==null?now>=releaseAt?<div className="mt-3 border-t border-line pt-3">
         <p>If your wallet never sent a transaction from this prompt, release it. This page checks that this wallet&apos;s transaction count has not moved since the prompt opened{releasable.nonceAtHandoff===undefined?"; this record was saved before that count was kept, so only this warning applies":""}. If a transaction from that prompt confirms later, this page will not track it.</p>
-        <button type="button" onClick={()=>void release()} disabled={busy} className="u-link mt-2 min-h-9">I did not send this</button>
+        <button type="button" onClick={()=>void release()} disabled={allBusy} className="u-link mt-2 min-h-9">I did not send this</button>
       </div>:<p className="mt-2 text-[11.5px] text-ink-muted">If your wallet never sends this, you can release it here from {new Date(releaseAt).toISOString().replace("T"," ").replace(/\.\d{3}Z$/," UTC")}.</p>:null}
-      {pending&&!ownIntent.sourceHash?<><p className="mt-2">Resolve this saved intent before another purchase. Checking it never submits the buy automatically.</p>{["source-wallet","approval-wallet"].includes(ownIntent.phase)?<label className="mt-2 block" htmlFor={`${id}-recovery`}>Transaction hash from your wallet<input id={`${id}-recovery`} value={recoveryHash} onChange={e=>setRecoveryHash(e.target.value)} maxLength={66} className="op-field mt-1 w-full min-w-0 px-2 py-2 font-mono text-[11px]" placeholder="0x…"/></label>:null}<button type="button" onClick={()=>void recover()} disabled={busy} className="u-link mt-2 min-h-9">{ownIntent.phase==="preparing"?"Resolve interrupted preparation":"Check recorded transaction"}</button></>:null}
+      {pending&&!ownIntent.sourceHash?<><p className="mt-2">Resolve this saved intent before another purchase. Checking it never submits the buy automatically.</p>{["source-wallet","approval-wallet"].includes(ownIntent.phase)?<label className="mt-2 block" htmlFor={`${id}-recovery`}>Transaction hash from your wallet<input id={`${id}-recovery`} value={recoveryHash} onChange={e=>setRecoveryHash(e.target.value)} maxLength={66} className="op-field mt-1 w-full min-w-0 px-2 py-2 font-mono text-[11px]" placeholder="0x…"/></label>:null}<button type="button" onClick={()=>void recover()} disabled={allBusy} className="u-link mt-2 min-h-9">{ownIntent.phase==="preparing"?"Resolve interrupted preparation":"Check recorded transaction"}</button></>:null}
     </BscTransferRecord>:null}
     {ownHistory.length?<details className="mt-4 min-w-0 border-t border-line pt-3" open>
       <summary className="cursor-pointer text-[13px] font-semibold">Transfer history ({ownHistory.length})</summary>

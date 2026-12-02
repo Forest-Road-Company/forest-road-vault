@@ -30,6 +30,8 @@ import {bscRedeemBuildEnabled} from "@/lib/bscBridge";
 import {BscRedeemPanel} from "@/components/app/BscRedeemPanel";
 import {baseRedeemBuildEnabled} from "@/lib/baseBridge";
 import {BaseRedeemPanel} from "@/components/app/BaseRedeemPanel";
+import {solanaRedeemBuildEnabled} from "@/lib/solanaBridge";
+import {SolanaRedeemPanel} from "@/components/app/SolanaRedeemPanel";
 import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
 
 /** How many trailing queue requests to scan for this wallet's positions. One
@@ -53,7 +55,7 @@ type QueuePosition = {
   requestedAt: bigint;
 };
 
-/** Ethereum redemption always; BNB Chain and Base redemption only when their respective default-OFF build switches are true. */
+/** Ethereum redemption always; BNB Chain, Base, and Solana redemption only when their respective default-OFF build switches are true. */
 export function RedeemCard({
   writesEnabled,
   chainOk,
@@ -65,14 +67,16 @@ export function RedeemCard({
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
 }) {
-  const [network, setNetwork] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
-  const busy = ethBusy || bscBusy || baseBusy;
+  const [solanaBusy, setSolanaBusy] = useState(false);
+  const busy = ethBusy || bscBusy || baseBusy || solanaBusy;
   const showBsc = bscRedeemBuildEnabled();
   const showBase = baseRedeemBuildEnabled();
-  if (!showBsc && !showBase) {
+  const showSolana = solanaRedeemBuildEnabled();
+  if (!showBsc && !showBase && !showSolana) {
     return (
       <EthereumRedeemCard
         writesEnabled={writesEnabled}
@@ -82,7 +86,7 @@ export function RedeemCard({
       />
     );
   }
-  const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : [])]) as readonly ("ethereum" | "bsc" | "base")[];
+  const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : []), ...(showSolana ? ["solana"] : [])]) as readonly ("ethereum" | "bsc" | "base" | "solana")[];
   // Corrovera BP-W3-02: the tabs are disabled while any card under them has a transaction in flight.
   const toggle = (
     <>
@@ -96,7 +100,7 @@ export function RedeemCard({
               network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
             }`}
           >
-            {n === "ethereum" ? "Ethereum" : n === "bsc" ? "BNB Chain" : "Base"}
+            {n === "ethereum" ? "Ethereum" : n === "bsc" ? "BNB Chain" : n === "base" ? "Base" : "Solana"}
           </button>
         ))}
       </div>
@@ -120,6 +124,7 @@ export function RedeemCard({
         {network !== "ethereum" ? toggle : null}
         {showBsc && (network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></div> : null}
         {showBase && (network === "base" || baseBusy) ? <div hidden={network !== "base"}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></div> : null}
+        {showSolana && (network === "solana" || solanaBusy) ? <div hidden={network !== "solana"}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></div> : null}
       </div>
     </>
   );

@@ -3,6 +3,7 @@
 import type {Address, Hex} from "viem";
 import {address, hash, uint, type BridgeBindings} from "./bscBridge";
 import {BridgeUnavailable, loadBscBridgeBase, loadBscBuyTrackingConfig} from "./bscBuy.server";
+import {parseBscCurvePoolConfig, type BscCurvePoolConfig} from "./bscCurvePool";
 import {bridgeNetworkFor} from "./bscNetworks";
 import {bscMarketLaunch, bscMorphoReadTargets, parseBscMorphoConfig, type BscMarketLaunch, type BscMorphoConfig} from "./bscMorphoMarket";
 import {BSC_USDT, BSC_USDT_POOL} from "./bscRedeem";
@@ -60,6 +61,22 @@ export function loadBscMorphoConfig(env: Env = process.env): BscMorphoServerConf
   return {...base, market, launch: bscMarketLaunch(env)};
 }
 
+/** Optional mainnet BNB Chain Curve StableSwap-NG pool config (`BSC_CURVE_POOL_JSON`). Returns null when unset or on testnet. */
+export function loadBscCurvePoolConfig(
+  env: Env = process.env,
+  bindings?: BridgeBindings,
+): BscCurvePoolConfig | null {
+  if (!mainnetProfile(env)) return null;
+  const raw = env.BSC_CURVE_POOL_JSON?.trim();
+  if (!raw) return null;
+  if (raw.length > 4096) throw new BridgeUnavailable("The BSC Curve pool configuration is invalid.");
+  try {
+    return parseBscCurvePoolConfig(JSON.parse(raw), bindings);
+  } catch {
+    throw new BridgeUnavailable("The BSC Curve pool configuration is invalid.");
+  }
+}
+
 /** The browser's BNB Chain read proxy: available while any BNB Chain feature is enabled, and only for the
  *  contracts those features read. */
 export function loadBscReadAccess(env: Env = process.env): {config: ReturnType<typeof loadBscBridgeBase>; targets: Address[]} {
@@ -70,5 +87,9 @@ export function loadBscReadAccess(env: Env = process.env): {config: ReturnType<t
   try {const redeem = loadBscRedeemTrackingConfig(env); config ??= redeem; targets.push(BSC_USDT, BSC_USDT_POOL);} catch {/* Off or unconfigured. */}
   try {const morpho = loadBscMorphoConfig(env); config ??= morpho; targets.push(...bscMorphoReadTargets(morpho.market));} catch {/* Off or unconfigured. */}
   if (!config) throw new BridgeUnavailable("BSC reads are unavailable.");
+  try {
+    const curve = loadBscCurvePoolConfig(env, config.bindings);
+    if (curve) targets.push(curve.pool, curve.adapter);
+  } catch {/* Malformed optional Curve config must not break existing bridge read access. */}
   return {config, targets};
 }

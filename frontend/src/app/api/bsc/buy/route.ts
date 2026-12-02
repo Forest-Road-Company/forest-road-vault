@@ -1,6 +1,8 @@
 import {bridgePurchaseAvailability} from "@/lib/bscBridgeAvailability";
 import {bridgeClients,bridgeReader,BRIDGE_RESPONSE_HEADERS,loadBscBuyConfig,loadBscBuyTrackingConfig,readBridgeBody} from "@/lib/bscBuy.server";
 import {bridgeJson,parseBuyInput,prepareBscBuy} from "@/lib/bscBuyQuote";
+import {toPublicBscCurvePool} from "@/lib/bscCurvePool";
+import {loadBscCurvePoolConfig} from "@/lib/bscFeatures.server";
 import {prepareBscPrimaryMint,PrimaryMintUnavailable} from "@/lib/bscPrimaryQuote";
 import {bscRouteGuard} from "@/lib/bscRouteGuard.server";
 
@@ -15,7 +17,9 @@ export async function GET(request:Request){
   catch{return Response.json({ok:false,message:"BSC purchases are not available in this deployment."},{status:503,headers:BRIDGE_RESPONSE_HEADERS});}
   const refused=bscRouteGuard(request);if(refused)return refused;
   let open=true;try{loadBscBuyConfig();}catch{open=false;}
-  return Response.json({ok:true,bindings,availability:open?bridgePurchaseAvailability(bindings.profile):CLOSED},{headers:BRIDGE_RESPONSE_HEADERS});
+  let curve:ReturnType<typeof toPublicBscCurvePool>|undefined;
+  try{const cfg=loadBscCurvePoolConfig(process.env,bindings);if(cfg)curve=toPublicBscCurvePool(cfg);}catch{/* Malformed optional Curve config must not break Stargate tracking. */}
+  return Response.json({ok:true,bindings,availability:open?bridgePurchaseAvailability(bindings.profile):CLOSED,...(curve?{curve}:{})},{headers:BRIDGE_RESPONSE_HEADERS});
 }
 export async function POST(request:Request){
   let config:ReturnType<typeof loadBscBuyConfig>;

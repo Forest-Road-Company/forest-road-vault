@@ -120,6 +120,7 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
     );
 
     expect(screen.getByText("Base connected.")).toBeInTheDocument();
+    expect(screen.getByText(/Use the Base Buy or Mint 1:1 flow and redemption below\./)).toBeInTheDocument();
     expect(screen.getByTestId("base-buy-panel")).toBeInTheDocument();
     expect(screen.getByTestId("base-mint-panel")).toBeInTheDocument();
     expect(screen.getByTestId("base-redeem-panel")).toBeInTheDocument();

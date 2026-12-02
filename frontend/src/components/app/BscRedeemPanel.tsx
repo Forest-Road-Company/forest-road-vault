@@ -1,21 +1,25 @@
 "use client";
 
 /**
- * Redeem bridged sUSDfr held on BNB Chain for USDT delivered on BNB Chain, through `BscRedeemComposer` on Ethereum:
- * 1:1 first, with a market-sale fallback that never pays below the owner's own minimum price.
+ * Redeem or sell bridged sUSDfr held on BNB Chain for USDT delivered on BNB Chain:
+ * when `BSC_CURVE_POOL_JSON` is configured, compares instant local BSC Curve sell (no KYC) against
+ * `BscRedeemComposer` on Ethereum (1:1 FIFO queue with market fallback, Ethereum KYC required).
  */
 import {useCallback, useEffect, useId, useRef, useState} from "react";
 import {useAccount} from "wagmi";
-import {decodeFunctionResult, encodeFunctionData, formatEther, formatUnits, parseUnits, type Address, type Hex} from "viem";
+import {decodeFunctionResult, encodeFunctionData, formatEther, formatUnits, parseAbi, parseUnits, type Address, type Hex} from "viem";
 import {bridgeRequest, bscReadClient, switchToBsc} from "@/lib/bscBuyClient";
 import {STARGATE_ABI, address} from "@/lib/bscBridge";
 import {bridgeJson} from "@/lib/bscBuyQuote";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
+import {parseBscCurvePoolPublic, type BscCurvePoolPublic} from "@/lib/bscCurvePool";
 import {OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscUsdt, floorAboveParToday, formatFloor, parseFloor, redeemErrorCopy} from "@/lib/bscRedeem";
 import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, type RedeemQuote} from "@/lib/bscRedeemQuote";
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
 import {parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
+import {parseSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {isWalletRefusal} from "@/lib/walletRefusal";
 import type {BscProvider} from "@/lib/bscWrite";
 import {useQuery} from "@tanstack/react-query";
@@ -23,14 +27,29 @@ import {MARKET_TOKEN_ABI} from "@/lib/morphoMarket";
 import {ACCOUNT_POLL} from "@/lib/polling";
 import {BscStatusLine, useBscWriteFlow} from "./useBscWriteFlow";
 import {BscRedeemRequest, RedeemRecordBoundary} from "./BscRedeemRequest";
+import {SmartRouteComparison} from "./SmartRouteComparison";
 
 const FLOOR_PRESETS = ["0.95", "0.98", "0.99", "0.995"] as const;
 const BOUNDS = [{bps: "10", label: "0.1%"}, {bps: "50", label: "0.5%"}, {bps: "100", label: "1%"}, {bps: "300", label: "3%"}] as const;
+const ERC20_APPROVAL_ABI = parseAbi([
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
 
-type Deployment = {composer: Address; oft: Address};
+type Deployment = {composer: Address; oft: Address; curve: BscCurvePoolPublic | null};
+type BscSmartRedeemState = {
+  input: RedeemInput;
+  slippageBps: bigint;
+  ranking: SmartRouteRanking;
+  curve: CurveSwapQuote | null;
+  redeem: RedeemQuote | null;
+};
+
 async function loadDeployment(signal?: AbortSignal): Promise<Deployment> {
-  const v = await bridgeRequest("/api/bsc/redeem", undefined, signal) as {composer?: unknown; oft?: unknown};
-  return {composer: address(v.composer, "composer"), oft: address(v.oft, "OFT")};
+  const v = await bridgeRequest("/api/bsc/redeem", undefined, signal) as {composer?: unknown; oft?: unknown; curve?: unknown};
+  let curve: BscCurvePoolPublic | null = null;
+  try {curve = parseBscCurvePoolPublic(v.curve);} catch {curve = null;}
+  return {composer: address(v.composer, "composer"), oft: address(v.oft, "OFT"), curve};
 }
 
 /** Decoded, plain-English copy for a BNB Chain send failure. */
@@ -59,7 +78,10 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   const [floorText, setFloorText] = useState("0.99");
   const [swapBps, setSwapBps] = useState("50");
   const [bridgeBps, setBridgeBps] = useState("50");
+  const [curveSlippageBps, setCurveSlippageBps] = useState("50");
   const [quote, setQuote] = useState<RedeemQuote | null>(null);
+  const [smart, setSmart] = useState<BscSmartRedeemState | null>(null);
+  const [selectedVenue, setSelectedVenue] = useState<SmartRouteVenue | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [floorAcknowledged, setFloorAcknowledged] = useState(false);
@@ -96,8 +118,9 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     window.addEventListener("storage", load);
     return () => window.removeEventListener("storage", load);
   }, [owner]);
-  useEffect(() => {if (!quote || !active) return; const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t);}, [quote, active]);
+  useEffect(() => {if ((!quote && !smart) || !active) return; const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t);}, [quote, smart, active]);
 
+  const useSmart = Boolean(deployment?.curve);
   const floor = parseFloor(floorText);
   let input: RedeemInput | null = null;
   try {
@@ -106,9 +129,13 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       if (shares >= 10n ** 12n) input = {account: owner, amount: shares, floor, swapBps: BigInt(swapBps), bridgeBps: BigInt(bridgeBps)};
     }
   } catch {/* Incomplete input prepares nothing. */}
+
+  const activeRedeemQuote = useSmart ? (selectedVenue === "redeem" ? smart?.redeem ?? null : null) : quote;
+  const activeCurveQuote = useSmart && selectedVenue === "curve" && smart?.curve && input && smart.input.amount === input.amount && smart.curve.validUntil !== undefined && now < smart.curve.validUntil ? smart.curve : null;
+
   // BP-W1-10: liveness on the browser's own clock, from the moment it asked for the quote.
-  const live = quote && input && deployment && quote.validUntil !== undefined && now < quote.validUntil && quote.amountRequested === input.amount && quote.floor === input.floor
-    && quote.swapBps === input.swapBps && quote.bridgeBps === input.bridgeBps && quote.account.toLowerCase() === input.account.toLowerCase() ? quote : null;
+  const live = activeRedeemQuote && input && deployment && activeRedeemQuote.validUntil !== undefined && now < activeRedeemQuote.validUntil && activeRedeemQuote.amountRequested === input.amount && activeRedeemQuote.floor === input.floor
+    && activeRedeemQuote.swapBps === input.swapBps && activeRedeemQuote.bridgeBps === input.bridgeBps && activeRedeemQuote.account.toLowerCase() === input.account.toLowerCase() ? activeRedeemQuote : null;
   const floorWarning = live ? floorAboveParToday(live.floor, live.parPrice) : false;
   const frozen = live ? live.settlement.state !== "open" : false;
   const onBsc = chainId === 56;
@@ -121,7 +148,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     if (current.has(createdAt) === rowBusy) return current;
     const next = new Set(current); if (rowBusy) next.add(createdAt); else next.delete(createdAt); return next;
   }), []);
-  const edit = (fn: () => void) => {setQuote(null); setError(null); setFloorAcknowledged(false); setFreezeAcknowledged(false); fn();};
+  const edit = (fn: () => void) => {setQuote(null); setSmart(null); setSelectedVenue(null); setError(null); setFloorAcknowledged(false); setFreezeAcknowledged(false); fn();};
   const provider = async (): Promise<BscProvider> => {
     const p = await connector?.getProvider() as BscProvider | undefined;
     if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
@@ -129,15 +156,64 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   };
   const getQuote = async () => {
     if (!input || !deployment) return;
-    setQuoting(true); setError(null); setQuote(null); setFreezeAcknowledged(false);
+    setQuoting(true); setError(null); setQuote(null); setSmart(null); setSelectedVenue(null); setFreezeAcknowledged(false);
     try {
       const requestedAt = Date.now();
-      const value = await bridgeRequest("/api/bsc/redeem", JSON.parse(bridgeJson(input))) as {quote?: unknown};
-      setQuote(parseRedeemQuote(value.quote, deployment.composer, input, requestedAt, Date.now())); setNow(Date.now());
+      if (deployment.curve) {
+        const slip = BigInt(curveSlippageBps);
+        const value = await bridgeRequest("/api/bsc/redeem/smart-quote", JSON.parse(bridgeJson({...input, slippageBps: slip}))) as {ranking?: unknown; quotes?: Record<string, unknown>};
+        const ranking = parseSmartRouteRanking(value.ranking);
+        const rawQuotes = value.quotes && typeof value.quotes === "object" ? value.quotes : {};
+        const checkedAt = Date.now();
+        const curveQuote = rawQuotes.curve
+          ? parseCurveSwapQuote(rawQuotes.curve, {chainId: 56, pool: deployment.curve.pool, adapter: deployment.curve.adapter, stableToken: deployment.curve.stableToken, susdfrToken: deployment.oft, stableIndex: deployment.curve.stableIndex, susdfrIndex: deployment.curve.susdfrIndex}, {account: input.account, direction: "sell", amountIn: input.amount, slippageBps: slip}, requestedAt, checkedAt)
+          : null;
+        const redeemQuote = rawQuotes.redeem
+          ? parseRedeemQuote(rawQuotes.redeem, deployment.composer, input, requestedAt, checkedAt)
+          : null;
+        setSmart({input, slippageBps: slip, ranking, curve: curveQuote, redeem: redeemQuote});
+        setSelectedVenue(ranking.recommended ?? (curveQuote ? "curve" : redeemQuote ? "redeem" : null));
+        setNow(checkedAt);
+      } else {
+        const value = await bridgeRequest("/api/bsc/redeem", JSON.parse(bridgeJson(input))) as {quote?: unknown};
+        setQuote(parseRedeemQuote(value.quote, deployment.composer, input, requestedAt, Date.now())); setNow(Date.now());
+      }
     } catch (e) {setError(e instanceof Error ? e.message : "A redemption quote is unavailable.");}
     finally {setQuoting(false);}
   };
+  const sellOnBscCurve = async () => {
+    if (!activeCurveQuote || !deployment?.curve || !owner || !smart || flow.busy) return;
+    const q = activeCurveQuote, c = deployment.curve, oft = deployment.oft, amt = smart.input.amount, slip = smart.slippageBps;
+    setError(null);
+    try {
+      const p = await provider();
+      const read = bscReadClient();
+      const currentAllowance = await read.readContract({address: oft, abi: ERC20_APPROVAL_ABI, functionName: "allowance", args: [owner, c.pool]});
+      if (currentAllowance < q.amountIn) {
+        const approveData = encodeFunctionData({abi: ERC20_APPROVAL_ABI, functionName: "approve", args: [c.pool, q.amountIn]});
+        let approved = false;
+        await flow.run({
+          call: {to: oft, data: approveData, value: 0n},
+          account: owner, provider: p, read,
+          describeError: redeemSendErrorMessage,
+          onSuccess: () => {approved = true;},
+        });
+        if (!approved) return;
+      }
+      await flow.run({
+        call: {to: q.pool, data: q.calldata, value: 0n},
+        account: owner, provider: p, read,
+        describeError: redeemSendErrorMessage,
+        assertBeforeWallet: () => {
+          assertCurveSwapQuote(q, {chainId: 56, pool: c.pool, adapter: c.adapter, stableToken: c.stableToken, susdfrToken: oft, stableIndex: c.stableIndex, susdfrIndex: c.susdfrIndex}, {account: owner, direction: "sell", amountIn: amt, slippageBps: slip});
+          assertCurveQuoteLive(q.validUntil, Date.now());
+        },
+        onSuccess: () => {setSmart(null); setSelectedVenue(null); setAmount("");},
+      });
+    } catch (e) {setError(redeemSendErrorMessage(e));}
+  };
   const send = async () => {
+    if (activeCurveQuote) {await sellOnBscCurve(); return;}
     if (!live || !input || !owner || !deployment || flow.busy || (floorWarning && !floorAcknowledged) || (frozen && !freezeAcknowledged) || !termsAccepted) return;
     const q = live, i = input, journal = redeemJournal(localStorage, owner);
     const createdAt = Date.now();
@@ -164,7 +240,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
           setRecords(journal.add({version: 1, account: owner, createdAt, phase: "wallet", amount: q.amount, floor: q.floor}));
         },
         onSubmitted: hash => setRecords(journal.update(createdAt, {phase: "submitted", sourceHash: hash})),
-        onSuccess: () => {setQuote(null); setAmount("");}});
+        onSuccess: () => {setQuote(null); setSmart(null); setSelectedVenue(null); setAmount("");}});
       // A wallet refusal sent nothing; any other failure after the handoff keeps the record for hash recovery.
       if (rejected) setRecords(journal.discardUnsent(createdAt));
     } catch (e) {setError(redeemSendErrorMessage(e));}
@@ -209,9 +285,9 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
 
   if (unavailable) return <p role="status" className="mt-4 rounded-xl border border-line p-3 text-[12px] leading-relaxed text-ink-muted">{unavailable}</p>;
   return <div className="flex min-w-0 flex-1 flex-col" aria-label="Redeem sUSDfr on BNB Chain">
-    <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">Send sUSDfr from BNB Chain to the Ethereum redemption queue and receive USDT back on BNB Chain. When your request settles it is redeemed 1:1 first. If 1:1 cannot complete, a market sale can complete it instead, never below the minimum price you set. Your wallet must be KYC-verified on Ethereum.</p>
+    <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">{useSmart ? `Exit sUSDfr on BNB Chain to ${deployment!.curve!.stableAsset}. Smart routing compares instant local BNB Chain Curve swaps (no KYC) against the Ethereum 1:1 FIFO redemption queue (KYC-verified wallets).` : "Send sUSDfr from BNB Chain to the Ethereum redemption queue and receive USDT back on BNB Chain. When your request settles it is redeemed 1:1 first. If 1:1 cannot complete, a market sale can complete it instead, never below the minimum price you set. Your wallet must be KYC-verified on Ethereum."}</p>
     <div className="action-card-route action-card-route--buy mt-5" aria-label="BNB Chain sUSDfr to Ethereum redemption queue to BNB Chain USDT">
-      <span><b>sUSDfr</b><small>BNB Chain</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>Queue, then 1:1</b><small>Ethereum</small></span><i aria-hidden><em/></i><span><b>USDT</b><small>BNB Chain</small></span>
+      <span><b>sUSDfr</b><small>BNB Chain</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>{activeCurveQuote ? "Curve Pool" : "Queue, then 1:1"}</b><small>{activeCurveQuote ? "BNB Chain" : "Ethereum"}</small></span><i aria-hidden><em/></i><span><b>{deployment?.curve?.stableAsset ?? "USDT"}</b><small>BNB Chain</small></span>
     </div>
     <label htmlFor={`${id}-amount`} className="mt-5 text-[12px] font-semibold">sUSDfr to redeem on BNB Chain</label>
     <div className="mt-1 flex min-w-0 items-center gap-2">
@@ -219,6 +295,9 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       <button type="button" disabled={flow.busy || balance === undefined || balance < 10n ** 12n} onClick={() => edit(() => setAmount(formatUnits(balance! / 10n ** 12n * 10n ** 12n, 18)))} aria-label="Use maximum sUSDfr balance" className="u-link min-h-8 px-2 text-[12px] disabled:opacity-40">Max</button>
     </div>
     <p role="status" aria-label="sUSDfr balance on BNB Chain" className="mt-1.5 text-[11.5px] text-ink-muted">Balance: {balance !== undefined ? `${formatUnits(balance, 18)} sUSDfr` : !owner ? "Connect a wallet" : balanceQuery.isError ? "Unavailable" : "Loading…"}</p>
+    {useSmart ? <label className="mt-3 block text-[12px] font-semibold" htmlFor={`${id}-curve-slippage`}>Curve instant swap slippage
+      <select id={`${id}-curve-slippage`} value={curveSlippageBps} disabled={flow.busy} onChange={e => edit(() => setCurveSlippageBps(e.target.value))} className="op-field mt-1 w-full px-3 py-2">{BOUNDS.map(b => <option key={b.bps} value={b.bps}>{b.label}</option>)}</select>
+    </label> : null}
     <fieldset className="mt-4 min-w-0">
       <legend className="text-[12px] font-semibold">Your minimum price, USDT per USDfr</legend>
       <div className="mt-1 flex flex-wrap gap-2">{FLOOR_PRESETS.map(p => <button key={p} type="button" aria-pressed={floorText === p} disabled={flow.busy} onClick={() => edit(() => setFloorText(p))}
@@ -234,7 +313,15 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       </div>
       <p className="mt-2 text-[11.5px] text-ink-muted">Each is a ceiling the contract enforces when it completes your request. Your minimum price applies in every case.</p>
     </details>
-    {live ? <dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
+    {useSmart && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={setSelectedVenue} disabled={flow.busy} label="BNB Chain exit routes"/> : null}
+    {activeCurveQuote ? <dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
+      <Row label="Selected venue" value={`BSC Curve Pool (instant, no KYC)`}/>
+      <Row label={`Expected ${activeCurveQuote.tokenOutSymbol}`} value={`${formatUnits(activeCurveQuote.expectedOut, activeCurveQuote.tokenOutDecimals)} ${activeCurveQuote.tokenOutSymbol}`}/>
+      <Row label={`Minimum ${activeCurveQuote.tokenOutSymbol}`} value={`${formatUnits(activeCurveQuote.minOut, activeCurveQuote.tokenOutDecimals)} ${activeCurveQuote.tokenOutSymbol}`}/>
+      <Row label="Oracle NAV rate" value={`$${Number(formatUnits(activeCurveQuote.oracleRate18, 18)).toFixed(6)}`}/>
+      <Row label="Bridge message fee" value="None (single BNB Chain swap)"/>
+      <Row label="Quote" value={`${Math.max(0, Math.ceil((activeCurveQuote.validUntil! - now) / 1000))}s remaining`}/>
+    </dl> : live ? <dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
       <Row label="You send on BNB Chain" value={`${formatUnits(live.amount, 18)} sUSDfr`}/>
       {live.dustRemainder > 0n ? <Row label="Left in your wallet (below bridge precision)" value={`${formatUnits(live.dustRemainder, 18)} sUSDfr`}/> : null}
       <Row label="Redemption value today" value={`${formatUnits(live.estimatedClaim, 18)} USDfr`}/>
@@ -244,7 +331,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       <Row label="BNB Chain message fee" value={`${formatEther(live.nativeFee)} BNB`}/>
       <Row label="ETH credit for the USDT return (set by the bridge, included)" value={`${formatEther(live.composeValueWei)} ETH`}/>
       <Row label="Quote" value={`${Math.max(0, Math.ceil((live.validUntil! - now) / 1000))}s remaining`}/>
-    </dl> : quote ? <p className="mt-3 text-[12px] text-warn">Quote expired or inputs changed. Refresh before sending.</p> : null}
+    </dl> : (quote || smart) ? <p className="mt-3 text-[12px] text-warn">Quote expired or inputs changed. Refresh before sending.</p> : null}
     {live ? <p className="mt-2 text-[11.5px] leading-relaxed text-ink-faint">The redemption value is set when the queue settles your request and can differ from today&apos;s figure, including after credit losses. Settlement can take days or longer. Unused ETH credit is refundable to you on Ethereum.</p> : null}
     {live && creditBand(live) ? <p role="status" className="mt-3 rounded-xl border border-warn p-3 text-[12px] leading-relaxed">This redemption would use more than half of Stargate&apos;s current USDT limit toward BNB Chain ({formatUnits(live.parUsdt, 6)} of {formatUnits(live.returnCredit, 6)} USDT). If the limit is used up when your request settles, completion waits until it recovers, and you can instead take USDfr on Ethereum.</p> : null}
     {live && frozen ? <div role="alert" className="mt-3 rounded-xl border border-warn p-3 text-[12px] leading-relaxed">
@@ -261,8 +348,8 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       <span>I understand this request joins the Ethereum redemption queue, cannot be cancelled once sent, and settles at the queue&apos;s value when it fills, not at today&apos;s figure.</span></label> : null}
     {!owner ? <p className="mt-4 text-[12px] text-ink-muted">Connect a wallet to redeem.</p> : !onBsc ? <button type="button" className="op-action mt-4 w-full px-5 py-2.5 text-[13px]" onClick={() => {setError(null); void provider().then(switchToBsc).catch(e => setError(bscErrorMessage(e)));}}>Switch wallet to BNB Chain</button> : null}
     <div className="mt-4 grid grid-cols-2 gap-3">
-      <button type="button" onClick={() => void getQuote()} disabled={!active || !input || !deployment || quoting || flow.busy} className="op-action px-3 py-2.5 text-[12px]">{quoting ? "Preparing…" : quote ? "Refresh quote" : "Get quote"}</button>
-      <button type="button" onClick={() => void send()} disabled={!active || !live || !onBsc || flow.busy || !termsAccepted || (floorWarning && !floorAcknowledged) || (frozen && !freezeAcknowledged)} className="op-action px-3 py-2.5 text-[12px]">Redeem on BNB Chain</button>
+      <button type="button" onClick={() => void getQuote()} disabled={!active || !input || !deployment || quoting || flow.busy} className="op-action px-3 py-2.5 text-[12px]">{quoting ? "Preparing…" : quote || smart ? "Refresh quote" : "Get quote"}</button>
+      <button type="button" onClick={() => void send()} disabled={!active || !onBsc || flow.busy || (!activeCurveQuote && (!live || !termsAccepted || (floorWarning && !floorAcknowledged) || (frozen && !freezeAcknowledged)))} className="op-action px-3 py-2.5 text-[12px]">{activeCurveQuote ? "Sell on BSC Curve" : "Redeem on BNB Chain"}</button>
     </div>
     <BscStatusLine status={flow.status} onStopWaiting={flow.stopWaiting} />
     {error ? <p role="alert" className="mt-3 text-[12px] leading-relaxed text-danger [overflow-wrap:anywhere]">{error}</p> : null}

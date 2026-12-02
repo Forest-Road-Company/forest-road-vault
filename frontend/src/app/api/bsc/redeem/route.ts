@@ -1,5 +1,6 @@
 import {bridgeClients,bridgeReader,BRIDGE_RESPONSE_HEADERS,readBridgeBody} from "@/lib/bscBuy.server";
-import {loadBscRedeemConfig,loadBscRedeemTrackingConfig} from "@/lib/bscFeatures.server";
+import {toPublicBscCurvePool} from "@/lib/bscCurvePool";
+import {loadBscCurvePoolConfig,loadBscRedeemConfig,loadBscRedeemTrackingConfig} from "@/lib/bscFeatures.server";
 import {bscRouteGuard} from "@/lib/bscRouteGuard.server";
 import {bridgeJson,parseRedeemInput,prepareRedeemQuote,RedeemRefusal} from "@/lib/bscRedeemQuote";
 
@@ -13,7 +14,9 @@ export async function GET(request:Request){
   let c:ReturnType<typeof loadBscRedeemTrackingConfig>;
   try{c=loadBscRedeemTrackingConfig();}catch{return Response.json({ok:false,message:UNAVAILABLE},{status:503,headers:BRIDGE_RESPONSE_HEADERS});}
   const refused=bscRouteGuard(request);if(refused)return refused;
-  return new Response(bridgeJson({ok:true,composer:c.redeem.composer,oft:c.bindings.oft,adapter:c.bindings.adapter}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});
+  let curve:ReturnType<typeof toPublicBscCurvePool>|undefined;
+  try{const cfg=loadBscCurvePoolConfig(process.env,c.bindings);if(cfg)curve=toPublicBscCurvePool(cfg);}catch{/* Malformed optional Curve config must not break redemption tracking. */}
+  return new Response(bridgeJson({ok:true,composer:c.redeem.composer,oft:c.bindings.oft,adapter:c.bindings.adapter,...(curve?{curve}:{})}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});
 }
 export async function POST(request:Request){
   let config:ReturnType<typeof loadBscRedeemConfig>;
