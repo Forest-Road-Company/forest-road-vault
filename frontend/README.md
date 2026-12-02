@@ -87,6 +87,15 @@ The ten BNB Chain switches (`NEXT_PUBLIC_CROSS_CHAIN_BUY`, `BSC_BUY_ENABLED`, `B
   BNB Chain route answers 503. `scripts/check-vercelignore-manifest.mjs` checks that `.vercelignore` keeps the reviewed
   BNB Chain manifest (`bsc-bridge/deployments/bsc-mainnet.json`) and the build tools in the site's build.
 
+## Base & Solana features (all switches off in production)
+
+Base and Solana Native Stack surfaces follow the same fail-closed build + runtime switch discipline as BNB Chain. Every switch opens only on the exact string `true`; when off, panels are not mounted (lazy-loaded with `{ssr: false}` so `@solana/web3.js` is absent from initial `/app` and `/markets` chunks) and every `/api/base/*` and `/api/solana/*` route returns HTTP 503.
+
+- **Base switches:** Build flags `NEXT_PUBLIC_BASE_BUY`, `NEXT_PUBLIC_BASE_PRIMARY_MINT` (requires `NEXT_PUBLIC_BASE_BUY=true`), `NEXT_PUBLIC_BASE_REDEEM`, `NEXT_PUBLIC_BASE_MORPHO`; server switches `BASE_BUY_ENABLED`, `BASE_PRIMARY_MINT_ENABLED`, `BASE_REDEEM_ENABLED`, `BASE_CURVE_ENABLED` (defaults on unless `"false"`), `BASE_MORPHO_LENDING_ENABLED`, `BASE_MORPHO_BORROWING_ENABLED`. Enabling any Base build flag on mainnet requires HTTPS `BASE_RPC_URL` and `BASE_ETHEREUM_RPC_URL` at build time (`next.config.ts` and `tools/frontend-env-from-manifest.mjs --verify-build-env`).
+- **Solana switches:** Build flags `NEXT_PUBLIC_SOLANA_BUY`, `NEXT_PUBLIC_SOLANA_PRIMARY_MINT`, `NEXT_PUBLIC_SOLANA_REDEEM`, `NEXT_PUBLIC_SOLANA_KAMINO_MARKET`, `NEXT_PUBLIC_SOLANA_JUPITER_MARKET`; server switches `SOLANA_BUY_ENABLED`, `SOLANA_PRIMARY_MINT_ENABLED`, `SOLANA_REDEEM_ENABLED`, `SOLANA_KAMINO_MARKET_ENABLED`, `SOLANA_KAMINO_LENDING_OPEN`, `SOLANA_KAMINO_BORROWING_OPEN`, `SOLANA_JUPITER_MARKET_ENABLED`, `SOLANA_JUPITER_LENDING_OPEN`, `SOLANA_JUPITER_BORROWING_OPEN`. Enabling any Solana build flag on mainnet requires HTTPS `SOLANA_RPC_URL` at build time.
+- **Tracking survival (W-D4(1)):** Pausing `BASE_BUY_ENABLED`, `BASE_REDEEM_ENABLED`, or `SOLANA_REDEEM_ENABLED` closes new quotes/initiations only; existing Circle CCTP Step-2 execution, refund self-claim, and payout status tracking stay open while the corresponding build flag remains `true`.
+- **WAF precondition:** Before turning on any Base or Solana server switch in production, configure Vercel WAF rate-limiting rules covering `/api/base/*` and `/api/solana/*` alongside `/api/bsc/*`.
+
 > **Sequential rule:** Do not run `npm run test:render` or `npm run build` concurrently with
 > `npm run test:mutations`, because `scripts/mutation-controls.mjs` temporarily mutates source
 > files in place and restores them on completion.

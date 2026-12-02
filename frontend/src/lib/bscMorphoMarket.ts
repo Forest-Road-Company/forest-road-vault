@@ -5,7 +5,7 @@
  * always recomputed from the pinned parameters plus the configured oracle. No URL, wallet input or API response
  * selects the market.
  */
-import {getAddress, isAddress, keccak256, parseAbi, type Address, type Hex} from "viem";
+import {decodeErrorResult, getAddress, isAddress, keccak256, parseAbi, type Address, type Hex} from "viem";
 import {ceilDiv, morphoMarketId, WAD, type MarketAction, type MarketLaunch, type MorphoMarketParams} from "./morphoMarket";
 import {isWalletRefusal} from "./walletRefusal";
 
@@ -250,26 +250,69 @@ export function healthFactor(liquidationDebt: bigint, borrowed: bigint): bigint 
   return borrowed <= 0n ? null : liquidationDebt * WAD / borrowed;
 }
 
-/** Morpho reason strings and oracle errors to plain English; unknown reverts keep a bounded, URL-free message. */
+export const MORPHO_REVERT_ABI = parseAbi([
+  "error MorphoOracle_GuardianFrozen()",
+  "error MorphoOracle_Uninitialised()",
+  "error MorphoOracle_Frozen(uint64 ethTimestamp)",
+  "error MorphoOracle_Stale(uint256 staleness, uint256 maxStaleness)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
+  "error AddressBlocked(address account)",
+  "error EnforcedPause()",
+]);
+
+function decodeMarketRevertName(
+  name: string,
+  args: readonly unknown[] | undefined,
+  loanSymbol: "USDT" | "USDC",
+  oracleMsg: (s: OracleState) => string,
+  staleMsg: string,
+): string | null {
+  if (name === "MorphoOracle_GuardianFrozen") return oracleMsg({status: "guardian-frozen", ethTimestamp: 0n});
+  if (name === "MorphoOracle_Uninitialised") return oracleMsg({status: "uninitialised"});
+  if (name === "MorphoOracle_Frozen") return oracleMsg({status: "source-frozen", ethTimestamp: 0n});
+  if (name === "MorphoOracle_Stale") return staleMsg;
+  if (name === "ERC20InsufficientBalance") return "Your token balance is below this amount.";
+  if (name === "ERC20InsufficientAllowance") return "Your token allowance is below this amount. Approve the market first.";
+  if (name === "AddressBlocked") return "This address is subject to a compliance hold.";
+  if (name === "EnforcedPause") return "Transfers are currently paused.";
+  if (name === "Panic") return "The market contract reverted with an internal arithmetic error. Refresh and try again.";
+  if (name === "Error" && Array.isArray(args) && typeof args[0] === "string" && args[0].trim()) {
+    const mapped = MORPHO_REASONS[args[0]];
+    if (mapped) return loanSymbol === "USDC" ? mapped.replace(/\bUSDT\b/g, "USDC") : mapped;
+    return args[0].replace(/https?:\/\/\S+/gi, "[provider]").trim().slice(0, 300);
+  }
+  return null;
+}
+
+/** Morpho reason strings and oracle errors to plain English; decodes raw eth_call revert hex from simulateBscCall too. */
 export function bscMarketErrorMessage(error: unknown): string {
   // Corrovera BP-W2-01: 4001, 5000 and "user rejected" are all a refusal.
   if (isWalletRefusal(error)) return "The wallet request was rejected.";
+  const staleMsg = "The sUSDfr price is stale. New borrowing and collateral withdrawals with debt are stopped until a fresh price arrives.";
   let current: unknown = error;
   for (let depth = 0; depth < 12 && current && typeof current === "object"; depth++) {
-    const e = current as {code?: unknown; data?: unknown; reason?: unknown; shortMessage?: unknown; cause?: unknown; errorName?: unknown};
+    const e = current as {code?: unknown; data?: unknown; raw?: unknown; reason?: unknown; shortMessage?: unknown; cause?: unknown; error?: unknown; errorName?: unknown; args?: unknown};
     if (e.code === 4001) return "The wallet request was rejected.";
-    const data = e.data as {errorName?: unknown; args?: unknown} | undefined;
-    const name = typeof e.errorName === "string" ? e.errorName : data && typeof data === "object" && typeof data.errorName === "string" ? data.errorName : null;
-    if (name === "MorphoOracle_GuardianFrozen") return oracleStateMessage({status: "guardian-frozen", ethTimestamp: 0n});
-    if (name === "MorphoOracle_Uninitialised") return oracleStateMessage({status: "uninitialised"});
-    if (name === "MorphoOracle_Frozen") return oracleStateMessage({status: "source-frozen", ethTimestamp: 0n});
-    if (name === "MorphoOracle_Stale") return "The sUSDfr price is stale. New borrowing and collateral withdrawals with debt are stopped until a fresh price arrives.";
+    const dataObj = e.data && typeof e.data === "object" ? e.data as {errorName?: unknown; args?: unknown; data?: unknown; originalError?: unknown} : undefined;
+    const name = typeof e.errorName === "string" ? e.errorName : typeof dataObj?.errorName === "string" ? dataObj.errorName : null;
+    if (name) {
+      const decoded = decodeMarketRevertName(name, Array.isArray(e.args) ? e.args : Array.isArray(dataObj?.args) ? dataObj.args : undefined, "USDT", oracleStateMessage, staleMsg);
+      if (decoded) return decoded;
+    }
     if (typeof e.reason === "string" && MORPHO_REASONS[e.reason]) return MORPHO_REASONS[e.reason];
-    if (name === "Error" && data && Array.isArray(data.args) && typeof data.args[0] === "string" && MORPHO_REASONS[data.args[0]]) return MORPHO_REASONS[data.args[0]];
-    current = e.cause;
+    const rawHex = typeof e.raw === "string" ? e.raw : typeof e.data === "string" ? e.data : typeof dataObj?.data === "string" ? dataObj.data : undefined;
+    if (typeof rawHex === "string" && /^0x[0-9a-fA-F]{8,}$/.test(rawHex)) {
+      try {
+        const d = decodeErrorResult({abi: MORPHO_REVERT_ABI, data: rawHex as Hex}) as {errorName: string; args?: readonly unknown[]};
+        const decoded = decodeMarketRevertName(d.errorName, d.args, "USDT", oracleStateMessage, staleMsg);
+        if (decoded) return decoded;
+      } catch {/* Unknown selector falls through to bounded error copy below. */}
+    }
+    current = e.cause ?? e.error ?? dataObj?.originalError;
   }
   const text = error instanceof Error ? ((error as {shortMessage?: string}).shortMessage ?? error.message) : "The market action could not be completed.";
-  return text.replace(/https?:\/\/\S+/g, "[provider]").slice(0, 300);
+  return text.replace(/https?:\/\/\S+/gi, "[provider]").slice(0, 300);
 }
 
 /** Every BNB Chain address the browser's read proxy may call for this market. */

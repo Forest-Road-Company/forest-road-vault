@@ -36,6 +36,11 @@ vi.mock("wagmi", () => ({
     isConnected: true,
     connector: {getProvider: async () => ({request: wallet.request})},
   }),
+  useSwitchChain: () => ({switchChain: vi.fn(), isPending: false, error: null}),
+}));
+
+vi.mock("./useWriteFlow", () => ({
+  useWriteFlow: () => ({status: {phase: "idle"}, busy: false, run: vi.fn(), reset: vi.fn(), stopWaiting: vi.fn(), unlockStopped: vi.fn()}),
 }));
 
 const BINDINGS = {
@@ -50,16 +55,20 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
   wallet.chainId = 8453;
   wallet.request.mockReset().mockImplementation(async ({method, params}: {method: string; params?: unknown[]}) => {
+    const blockHash = `0x${"44".repeat(32)}`;
     if (method === "eth_chainId") return "0x2105";
     if (method === "eth_accounts") return [ALICE];
     if (method === "eth_blockNumber") return "0x100";
+    if (method === "eth_getBlockByNumber") {
+      return {number: "0x100", hash: blockHash, timestamp: "0x67000000"};
+    }
     if (method === "eth_call") {
       // Return large balance/allowance (5000 USDC / 5000 sUSDfr)
       return encodeAbiParameters([{type: "uint256"}], [5_000n * 10n ** 18n]);
     }
     if (method === "eth_sendTransaction") return TX;
     if (method === "eth_getTransactionReceipt") {
-      return {transactionHash: TX, blockNumber: "0x100", status: "0x1"};
+      return {transactionHash: TX, blockNumber: "0x100", blockHash, status: "0x1"};
     }
     throw new Error(`Unhandled wallet call ${method} ${JSON.stringify(params)}`);
   });
@@ -145,13 +154,66 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
       "buy",
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "/api/base/buy") {
         return new Response(JSON.stringify({ok: true, bindings: BINDINGS, primaryMintEnabled: false}), {status: 200});
       }
       if (url === "/api/base/buy/quote") {
         return new Response(bridgeJson({ok: true, ranking, quotes: {curve: curveQuote, stake: null, mint: null}}), {status: 200});
+      }
+      if (url === "/api/base/rpc") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {id?: unknown; method?: string};
+        if (body.method === "eth_chainId") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0x2105"}), {status: 200});
+        }
+        if (body.method === "eth_blockNumber") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0x100"}), {status: 200});
+        }
+        if (body.method === "eth_getBalance") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0xde0b6b3a7640000"}), {status: 200});
+        }
+        if (body.method === "eth_getTransactionReceipt") {
+          return new Response(
+            JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: {transactionHash: TX, blockNumber: "0x100", blockHash: `0x${"44".repeat(32)}`, status: "0x1"}}),
+            {status: 200},
+          );
+        }
+        if (body.method === "eth_getBlockByNumber") {
+          return new Response(
+            JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: {number: "0x100", hash: `0x${"44".repeat(32)}`, timestamp: "0x67000000"}}),
+            {status: 200},
+          );
+        }
+      }
+      if (url === "/api/base/read") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string};
+        const blockHash = `0x${"44".repeat(32)}`;
+        if (body.method === "eth_chainId") {
+          return new Response(JSON.stringify({ok: true, result: "0x2105"}), {status: 200});
+        }
+        if (body.method === "eth_blockNumber") {
+          return new Response(JSON.stringify({ok: true, result: "0x100"}), {status: 200});
+        }
+        if (body.method === "eth_getBalance") {
+          return new Response(JSON.stringify({ok: true, result: "0xde0b6b3a7640000"}), {status: 200});
+        }
+        if (body.method === "eth_getBlockByNumber") {
+          return new Response(
+            JSON.stringify({ok: true, result: {number: "0x100", hash: blockHash, timestamp: "0x67000000"}}),
+            {status: 200},
+          );
+        }
+        if (body.method === "eth_getTransactionReceipt") {
+          return new Response(
+            JSON.stringify({ok: true, result: {transactionHash: TX, blockNumber: "0x100", blockHash, status: "0x1"}}),
+            {status: 200},
+          );
+        }
+        return new Response(
+          JSON.stringify({ok: true, result: encodeAbiParameters([{type: "uint256"}], [5_000n * 10n ** 18n])}),
+          {status: 200},
+        );
       }
       throw new Error(`Unexpected fetch ${url}`);
     });
@@ -215,7 +277,7 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
       "sell",
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "/api/base/redeem") {
         return new Response(
@@ -225,6 +287,59 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
       }
       if (url === "/api/base/redeem/quote") {
         return new Response(bridgeJson({ok: true, ranking, quotes: {curve: curveQuote, redeem: null}}), {status: 200});
+      }
+      if (url === "/api/base/rpc") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {id?: unknown; method?: string};
+        if (body.method === "eth_chainId") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0x2105"}), {status: 200});
+        }
+        if (body.method === "eth_blockNumber") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0x100"}), {status: 200});
+        }
+        if (body.method === "eth_getBalance") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: "0xde0b6b3a7640000"}), {status: 200});
+        }
+        if (body.method === "eth_getTransactionReceipt") {
+          return new Response(
+            JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: {transactionHash: TX, blockNumber: "0x100", blockHash: `0x${"44".repeat(32)}`, status: "0x1"}}),
+            {status: 200},
+          );
+        }
+        if (body.method === "eth_getBlockByNumber") {
+          return new Response(
+            JSON.stringify({jsonrpc: "2.0", id: body.id ?? 1, result: {number: "0x100", hash: `0x${"44".repeat(32)}`, timestamp: "0x67000000"}}),
+            {status: 200},
+          );
+        }
+      }
+      if (url === "/api/base/read") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string};
+        const blockHash = `0x${"44".repeat(32)}`;
+        if (body.method === "eth_chainId") {
+          return new Response(JSON.stringify({ok: true, result: "0x2105"}), {status: 200});
+        }
+        if (body.method === "eth_blockNumber") {
+          return new Response(JSON.stringify({ok: true, result: "0x100"}), {status: 200});
+        }
+        if (body.method === "eth_getBalance") {
+          return new Response(JSON.stringify({ok: true, result: "0xde0b6b3a7640000"}), {status: 200});
+        }
+        if (body.method === "eth_getBlockByNumber") {
+          return new Response(
+            JSON.stringify({ok: true, result: {number: "0x100", hash: blockHash, timestamp: "0x67000000"}}),
+            {status: 200},
+          );
+        }
+        if (body.method === "eth_getTransactionReceipt") {
+          return new Response(
+            JSON.stringify({ok: true, result: {transactionHash: TX, blockNumber: "0x100", blockHash, status: "0x1"}}),
+            {status: 200},
+          );
+        }
+        return new Response(
+          JSON.stringify({ok: true, result: encodeAbiParameters([{type: "uint256"}], [5_000n * 10n ** 18n])}),
+          {status: 200},
+        );
       }
       throw new Error(`Unexpected fetch ${url}`);
     });

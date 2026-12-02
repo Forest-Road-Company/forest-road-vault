@@ -20,9 +20,9 @@ import {StatusLine, busyLabelFor} from "./WriteBits";
 import {useWriteFlow} from "./useWriteFlow";
 import {useNowSeconds} from "./useNowSeconds";
 
-export async function fetchRedeemStatus(record: Pick<RedeemRecord, "account" | "sourceHash" | "guid" | "cursor">): Promise<RedeemStatus> {
+export async function fetchRedeemStatus(record: Pick<RedeemRecord, "account" | "sourceHash" | "guid" | "cursor">, signal?: AbortSignal): Promise<RedeemStatus> {
   const body = {account: record.account, ...(record.sourceHash ? {sourceHash: record.sourceHash} : {guid: record.guid}), cursor: record.cursor ?? {}};
-  const value = await bridgeRequest("/api/bsc/redeem/status", JSON.parse(bridgeJson(body))) as {status?: unknown};
+  const value = await bridgeRequest("/api/bsc/redeem/status", JSON.parse(bridgeJson(body)), signal) as {status?: unknown};
   return parseRedeemStatus(value.status);
 }
 
@@ -96,17 +96,18 @@ const HELP: Record<RedeemWriteName, string> = {
   recoverSettledUsdfr: "Opts out of the USDT conversion and sends the full USDfr claim to your address on Ethereum.",
 };
 
-export function BscRedeemRequest({record, composer, onCursor, onRemove, onBusyChange}: {record: RedeemRecord; composer: Address;
-  onCursor: (record: RedeemRecord, s: RedeemStatus) => void; onRemove?: (record: RedeemRecord) => void; onBusyChange?: (createdAt: number, busy: boolean) => void}) {
+export function BscRedeemRequest({record, composer, active = true, onCursor, onRemove, onBusyChange}: {record: RedeemRecord; composer: Address;
+  active?: boolean; onCursor: (record: RedeemRecord, s: RedeemStatus) => void; onRemove?: (record: RedeemRecord) => void; onBusyChange?: (createdAt: number, busy: boolean) => void}) {
   const {address: wallet, chainId} = useAccount();
-  const {switchChain} = useSwitchChain();
+  const {switchChain, switchChainAsync, isPending: switchingChain} = useSwitchChain();
   const flow = useWriteFlow();
-  const now = useNowSeconds(30_000);
+  const now = useNowSeconds(30_000, active);
   const [pending, setPending] = useState<RedeemWriteName | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const query = useQuery({queryKey: ["bsc-redeem-status", record.account, record.sourceHash ?? record.guid ?? record.createdAt],
-    queryFn: async () => {const s = await fetchRedeemStatus(record); onCursor(record, s); return s;},
-    enabled: !!(record.sourceHash || record.guid), retry: 1, ...BSC_REDEEM_STATUS_POLL});
+    queryFn: async ({signal}) => {const s = await fetchRedeemStatus(record, signal); if (!signal.aborted) onCursor(record, s); return s;},
+    enabled: active && !!(record.sourceHash || record.guid), retry: 1, ...BSC_REDEEM_STATUS_POLL});
   // Corrovera BP-W3-02: report this row's Ethereum write to the panel, so the network tabs stay put until it resolves.
   const busyRef = useRef(onBusyChange);
   useEffect(() => {busyRef.current = onBusyChange;}, [onBusyChange]);
@@ -168,9 +169,31 @@ export function BscRedeemRequest({record, composer, onCursor, onRemove, onBusyCh
     {guid ? <p className="mt-2 text-[11px] text-ink-muted [overflow-wrap:anywhere]">Redemption id (LayerZero GUID): <span className="select-all font-mono">{guid}</span></p> : null}
     {record.sourceHash ? <a className="u-link mt-1 block min-h-7 [overflow-wrap:anywhere]" href={`https://layerzeroscan.com/tx/${record.sourceHash}`} target="_blank" rel="noopener noreferrer">Track the BNB Chain to Ethereum message on LayerZero ↗</a> : null}
     {e && e.request.state === "Completed" ? <a className="u-link mt-1 block min-h-7 [overflow-wrap:anywhere]" href={`https://layerzeroscan.com/tx/${e.request.returnGuid}`} target="_blank" rel="noopener noreferrer">Track the USDT return on LayerZero ↗</a> : null}
-    {s?.delivery ? <a className="u-link mt-1 block min-h-7" href={`https://bscscan.com/tx/${s.delivery.hash}`} target="_blank" rel="noopener noreferrer">USDT received on BNB Chain: {formatUnits(s.delivery.amount * REDEEM.bscUsdtScale, 18)} USDT ↗</a> : null}
+    {s?.delivery ? <a className="u-link mt-1 block min-h-7" href={`https://bscscan.com/tx/${s.delivery.hash}`} target="_blank" rel="noopener noreferrer">USDT received on BNB Chain: {formatUnits(s.delivery.amount, 18)} USDT ↗</a> : null}
     {actions.length ? <div className="mt-3 border-t border-line pt-3">
-      {!onEthereum ? <p className="mb-2">These actions run on Ethereum. <button type="button" className="u-link text-accent" onClick={() => switchChain({chainId: 1})}>Switch wallet to Ethereum</button></p> : null}
+      {!onEthereum ? (
+        <div className="mb-2">
+          <p>
+            These actions run on Ethereum.{" "}
+            <button
+              type="button"
+              disabled={switchingChain || flow.busy}
+              className="u-link text-accent disabled:opacity-40"
+              onClick={() => {
+                setSwitchError(null);
+                if (switchChainAsync) {
+                  void switchChainAsync({chainId: 1}).catch((err) => setSwitchError(decodeRedeemWriteError(err).message));
+                } else {
+                  switchChain({chainId: 1});
+                }
+              }}
+            >
+              {switchingChain ? "Switching..." : "Switch wallet to Ethereum"}
+            </button>
+          </p>
+          {switchError ? <p role="alert" className="mt-1 text-[11px] text-danger">{switchError}</p> : null}
+        </div>
+      ) : null}
       {actions.map(name => <div key={name} className="mt-2">
         <button type="button" disabled={!onEthereum || flow.busy} onClick={() => void act(name)} className="op-action w-full px-3 py-2 text-[12px]">
           {flow.busy && pending === name ? busyLabelFor(flow.status) : LABELS[name]}</button>

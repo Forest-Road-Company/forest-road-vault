@@ -15,6 +15,7 @@ import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
 import {CONTROLLER_ABI, ERC20_ABI, TEST_STABLE_ABI} from "@/lib/abi";
 import {fmtAmount} from "@/lib/format";
 import {useWriteFlow} from "@/components/app/useWriteFlow";
+import {useReportBusy} from "@/components/app/useReportBusy";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/app/WriteBits";
 import {ACCOUNT_POLL} from "@/lib/polling";
 
@@ -57,6 +58,9 @@ export function MintForm({
   chainBlockReason,
   onRecheckRpc,
   onShowBuy,
+  onBusyChange,
+  active = true,
+  tabBusy = false,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
@@ -64,6 +68,12 @@ export function MintForm({
   onRecheckRpc?: () => void;
   /** Selects the Buy tab, the route for addresses the mint gate turns away. */
   onShowBuy?: () => void;
+  /** Reports an in-flight write so tabs lock until it resolves. */
+  onBusyChange?: (busy: boolean) => void;
+  /** Whether the Mint tab is showing; hidden tabs pause polling. */
+  active?: boolean;
+  /** True while any sibling tab has a write in flight. */
+  tabBusy?: boolean;
 }) {
   const {address} = useAccount();
   const chainBlockId = useId();
@@ -76,6 +86,7 @@ export function MintForm({
   }
   const flow = useWriteFlow();
   const faucet = useWriteFlow();
+  useReportBusy(flow.busy || faucet.busy, onBusyChange);
 
   const stable = CONTRACTS.USDC!;
   const controller = CONTRACTS.MintRedeemController!;
@@ -85,14 +96,14 @@ export function MintForm({
     abi: ERC20_ABI,
     functionName: "balanceOf",
     args: address ? [address] : undefined,
-    query: {enabled: Boolean(address), ...POLL},
+    query: {enabled: Boolean(address) && active, ...POLL},
   });
   const {data: allowance} = useReadContract({
     address: stable,
     abi: ERC20_ABI,
     functionName: "allowance",
     args: address ? [address, controller] : undefined,
-    query: {enabled: Boolean(address), ...POLL},
+    query: {enabled: Boolean(address) && active, ...POLL},
   });
 
   let parsed: bigint | null = null;
@@ -147,7 +158,7 @@ export function MintForm({
       {onShowBuy ? (
         <p className="mt-1.5 text-[13px] leading-snug text-ink-faint">
           Not KYC-verified? Any address can{" "}
-          <button type="button" onClick={onShowBuy} className="u-link text-ink">
+          <button type="button" disabled={flow.busy || faucet.busy || tabBusy} onClick={onShowBuy} className="u-link text-ink disabled:cursor-not-allowed disabled:opacity-50">
             buy USDfr in the Buy tab
           </button>
           , then stake it.

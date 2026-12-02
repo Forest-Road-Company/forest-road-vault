@@ -9,10 +9,10 @@
 
 export type CuratorVaultCluster = "devnet" | "mainnet-beta";
 
-const cluster = process.env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER;
-const programId = process.env.NEXT_PUBLIC_CURATOR_VAULT_PROGRAM_ID;
-const mint = process.env.NEXT_PUBLIC_CURATOR_VAULT_MINT;
-const rpcUrl = process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
+const cluster = process.env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim();
+const programId = process.env.NEXT_PUBLIC_CURATOR_VAULT_PROGRAM_ID?.trim();
+const mint = process.env.NEXT_PUBLIC_CURATOR_VAULT_MINT?.trim();
+const rpcUrl = process.env.NEXT_PUBLIC_SOLANA_RPC_URL?.trim() || undefined;
 
 if (cluster && cluster !== "devnet" && cluster !== "mainnet-beta") {
   throw new Error("NEXT_PUBLIC_CURATOR_VAULT_CLUSTER must be devnet or mainnet-beta");

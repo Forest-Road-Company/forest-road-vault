@@ -57,7 +57,7 @@ afterEach(()=>{cleanup();vi.unstubAllEnvs();vi.restoreAllMocks();});
 describe("actual legacy position panel embeds the separate BSC position",()=>{
   it("renders independent Ethereum and BSC units and direct-deposit gain",async()=>{
     render(<YieldPositionPanel/>);await screen.findByText(/^\+2(?:\.0+)? USDfr$/);
-    const bsc=screen.getByLabelText("BNB Chain sUSDfr position");expect(within(bsc).getByText("1.5 sUSDfr")).toBeInTheDocument();expect(within(bsc).getByText("1.6 USDfr")).toBeInTheDocument();
+    const bsc=await screen.findByLabelText("BNB Chain sUSDfr position");expect(await within(bsc).findByText("1.5 sUSDfr")).toBeInTheDocument();expect(within(bsc).getByText("1.6 USDfr")).toBeInTheDocument();
     expect(screen.getByText(/^10(?:\.0+)? sUSDfr$/)).toBeInTheDocument();expect(screen.getByText("Your sUSDfr position")).toBeInTheDocument();expect(screen.getByText("Immediate")).toBeInTheDocument();
     expect(bridgeRequest).toHaveBeenCalledWith(`/api/bsc/buy/position?account=${ALICE}`,undefined,expect.anything());
   });
@@ -67,7 +67,7 @@ describe("actual legacy position panel embeds the separate BSC position",()=>{
   });
   it("does not request or invent a disconnected wallet's BSC position",async()=>{
     h.owner=undefined;render(<YieldPositionPanel/>);await screen.findByText(/Connect a wallet to see sUSDfr held/);
-    expect(screen.getByText("Connect to view")).toBeInTheDocument();expect(bridgeRequest).not.toHaveBeenCalled();
+    expect(await screen.findByText("Connect to view")).toBeInTheDocument();expect(bridgeRequest).not.toHaveBeenCalled();
   });
   it("keeps live balances available while Ethereum history fails",async()=>{
     h.client.getContractEvents.mockRejectedValue(new Error("history unavailable"));render(<YieldPositionPanel/>);

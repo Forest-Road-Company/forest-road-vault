@@ -12,7 +12,7 @@ const h=vi.hoisted(()=>({disabled:false,serverOff:false,config:null as unknown,c
 vi.mock("@/lib/bscBuy.server",async original=>{
   const actual=await original<typeof import("./bscBuy.server")>();
   // `disabled`: the build switch is off. `serverOff`: only BSC_BUY_ENABLED is off (W-D4 (1)): tracking stays available.
-  return {...actual,loadBscBuyConfig:()=>{if(h.disabled||h.serverOff)throw new Error("Disabled");return h.config;},loadBscBuyTrackingConfig:()=>{if(h.disabled)throw new Error("Disabled");return h.config;},bridgeClients:()=>{h.calls++;if(h.throwProvider)throw new Error("https://rpc.invalid/credential-must-not-leak");return h.clients;},bridgeReader:(client:unknown)=>client};
+  return {...actual,ensureBscRpcChainId:async()=>{},loadBscBuyConfig:()=>{if(h.disabled||h.serverOff)throw new Error("Disabled");return h.config;},loadBscBuyTrackingConfig:()=>{if(h.disabled)throw new Error("Disabled");return h.config;},bridgeClients:()=>{h.calls++;if(h.throwProvider)throw new Error("https://rpc.invalid/credential-must-not-leak");return h.clients;},bridgeReader:(client:unknown)=>client};
 });
 vi.mock("@/lib/bscBuyStatus.server",()=>({statusReader:()=>({receipt:async()=>{h.calls++;if(h.throwProvider)throw new Error("https://rpc.invalid/credential-must-not-leak");return null;}})}));
 import {GET as configGET,POST as quotePOST} from "@/app/api/bsc/buy/route";

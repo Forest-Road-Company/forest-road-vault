@@ -15,7 +15,7 @@ export function primaryFixture(){
     async storage(at:Address,_slot:Hex,_block:bigint){return this.slotOverride??pad(PRIMARY_CORE_ROLES.map(k=>policy.core[k]).find(x=>x.address.toLowerCase()===at.toLowerCase())!.implementation,{size:32});}
     async read<T>(at:Address,abi:Abi,name:string,args:readonly unknown[],block:bigint):Promise<T>{
       if(this.overrides.has(at.toLowerCase()+':'+name))return super.read<T>(at,abi,name,args,block);
-      const fixed:Record<string,unknown>={senderAllowed:true,isAllowed:true,controller:addresses.controller,modules:[ctx.usdfr,ctx.compliance,addresses.reserves],usdc:ctx.usdc,asset:ctx.usdfr,backingDeficit:0n,requireAccrualFresh:undefined,fee:500};
+      const fixed:Record<string,unknown>={senderAllowed:true,isAllowed:true,controller:addresses.controller,modules:[ctx.usdfr,ctx.compliance,addresses.reserves],usdc:ctx.usdc,asset:ctx.usdfr,backingDeficit:0n,idleCustodyShortfall:0n,requireAccrualFresh:undefined,fee:500};
       if(name in fixed){this.calls.push({at,name,args,block});return fixed[name] as T;}
       return super.read<T>(at,abi,name,args,block);
     }

@@ -3,9 +3,9 @@
  * 86% LLTV, priced by Forest Road's `SUSDfrMorphoOracle` (`loanDecimals = 6`, `priceScale = 10^6`).
  * Operational switches strictly default OFF (`=== "true"` only).
  */
-import {getAddress, isAddress, parseAbi, type Address, type Hex} from "viem";
+import {decodeErrorResult, getAddress, isAddress, parseAbi, type Address, type Hex} from "viem";
 import {ceilDiv, morphoMarketId, WAD, type MarketAction, type MarketLaunch, type MorphoMarketParams} from "./morphoMarket";
-import {bpsPercent1, couponStepLines, MORPHO_REASONS, percent1} from "./bscMorphoMarket";
+import {bpsPercent1, couponStepLines, MORPHO_REVERT_ABI, MORPHO_REASONS, percent1} from "./bscMorphoMarket";
 import {isWalletRefusal} from "./walletRefusal";
 
 /** Base produces 2-second blocks; 60 blocks = 120 seconds of wallet-vs-server drift headroom (`WEB-C01`). */
@@ -219,29 +219,52 @@ export function baseLenderLossDisclosure(): string {
   return `A borrower who borrows at this market's ${percent1(BASE_MORPHO.lltv)}% line before such a fall, then liquidates their own position, leaves lenders about ${n(BASE_LENDER_LOSS.firstFallUsdc)} USDC of bad debt for every ${n(BASE_LENDER_LOSS.perUsdcLent)} USDC lent at the first fall, and about ${n(BASE_LENDER_LOSS.singleFallUsdc)} USDC for a single ${bpsPercent1(BASE_COUPON_STEPS.day21Bps)}% fall.`;
 }
 
-/** Plain-English Base Morpho Blue & oracle error mapping using shared `isWalletRefusal` (`BP-W2-01`). */
+/** Plain-English Base Morpho Blue & oracle error mapping using shared `isWalletRefusal` (`BP-W2-01`) and raw eth_call hex decode. */
 export function baseMarketErrorMessage(error: unknown): string {
   if (isWalletRefusal(error)) return "The wallet request was rejected.";
-  let current: unknown = error;
-  for (let depth = 0; depth < 12 && current && typeof current === "object"; depth++) {
-    const e = current as {code?: unknown; data?: unknown; reason?: unknown; shortMessage?: unknown; cause?: unknown; errorName?: unknown};
-    if (e.code === 4001) return "The wallet request was rejected.";
-    const data = e.data as {errorName?: unknown; args?: unknown} | undefined;
-    const name = typeof e.errorName === "string" ? e.errorName : data && typeof data === "object" && typeof data.errorName === "string" ? data.errorName : null;
+  const staleMsg = "The Base sUSDfr price is stale. New borrowing and collateral withdrawals with debt are stopped until a fresh price arrives.";
+  const mapName = (name: string, args?: readonly unknown[]): string | null => {
     if (name === "MorphoOracle_GuardianFrozen") return baseOracleStateMessage({status: "guardian-frozen", ethTimestamp: 0n});
     if (name === "MorphoOracle_Uninitialised") return baseOracleStateMessage({status: "uninitialised"});
     if (name === "MorphoOracle_Frozen") return baseOracleStateMessage({status: "source-frozen", ethTimestamp: 0n});
-    if (name === "MorphoOracle_Stale") return "The Base sUSDfr price is stale. New borrowing and collateral withdrawals with debt are stopped until a fresh price arrives.";
+    if (name === "MorphoOracle_Stale") return staleMsg;
+    if (name === "ERC20InsufficientBalance") return "Your token balance is below this amount.";
+    if (name === "ERC20InsufficientAllowance") return "Your token allowance is below this amount. Approve the market first.";
+    if (name === "AddressBlocked") return "This address is subject to a compliance hold.";
+    if (name === "EnforcedPause") return "Transfers are currently paused.";
+    if (name === "Panic") return "The Base market contract reverted with an internal arithmetic error. Refresh and try again.";
+    if (name === "Error" && Array.isArray(args) && typeof args[0] === "string" && args[0].trim()) {
+      const mapped = MORPHO_REASONS[args[0]];
+      if (mapped) return mapped.replace(/\bUSDT\b/g, "USDC");
+      return args[0].replace(/https?:\/\/\S+/gi, "[provider]").trim().slice(0, 300);
+    }
+    return null;
+  };
+  let current: unknown = error;
+  for (let depth = 0; depth < 12 && current && typeof current === "object"; depth++) {
+    const e = current as {code?: unknown; data?: unknown; raw?: unknown; reason?: unknown; shortMessage?: unknown; cause?: unknown; error?: unknown; errorName?: unknown; args?: unknown};
+    if (e.code === 4001) return "The wallet request was rejected.";
+    const dataObj = e.data && typeof e.data === "object" ? e.data as {errorName?: unknown; args?: unknown; data?: unknown; originalError?: unknown} : undefined;
+    const name = typeof e.errorName === "string" ? e.errorName : typeof dataObj?.errorName === "string" ? dataObj.errorName : null;
+    if (name) {
+      const decoded = mapName(name, Array.isArray(e.args) ? e.args : Array.isArray(dataObj?.args) ? dataObj.args : undefined);
+      if (decoded) return decoded;
+    }
     if (typeof e.reason === "string" && MORPHO_REASONS[e.reason]) {
       return MORPHO_REASONS[e.reason].replace(/\bUSDT\b/g, "USDC");
     }
-    if (name === "Error" && data && Array.isArray(data.args) && typeof data.args[0] === "string" && MORPHO_REASONS[data.args[0]]) {
-      return MORPHO_REASONS[data.args[0]].replace(/\bUSDT\b/g, "USDC");
+    const rawHex = typeof e.raw === "string" ? e.raw : typeof e.data === "string" ? e.data : typeof dataObj?.data === "string" ? dataObj.data : undefined;
+    if (typeof rawHex === "string" && /^0x[0-9a-fA-F]{8,}$/.test(rawHex)) {
+      try {
+        const d = decodeErrorResult({abi: MORPHO_REVERT_ABI, data: rawHex as Hex}) as {errorName: string; args?: readonly unknown[]};
+        const decoded = mapName(d.errorName, d.args);
+        if (decoded) return decoded;
+      } catch {/* Unknown selector falls through below. */}
     }
-    current = e.cause;
+    current = e.cause ?? e.error ?? dataObj?.originalError;
   }
   const text = error instanceof Error ? ((error as {shortMessage?: string}).shortMessage ?? error.message) : "The Base market action could not be completed.";
-  return text.replace(/https?:\/\/\S+/g, "[provider]").slice(0, 300);
+  return text.replace(/https?:\/\/\S+/gi, "[provider]").slice(0, 300);
 }
 
 /**

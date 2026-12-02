@@ -75,12 +75,20 @@ export default function LegalPage() {
           decentralization is a roadmap item, not a present fact.
         </p>
         <p>
-          <span className="text-ink">One sector is a related-party facility.</span>{" "}
-          The digital-assets sector finances Forest Road&apos;s own
-          trading subsidiary. That conflict of interest is disclosed
-          here and on the risk page, is subject to on-chain concentration
-          limits and arm&apos;s-length-terms review, and is an explicit item in
+          <span className="text-ink">Related-party facilities exist in the loan book.</span>{" "}
+          The digital-assets sector finances Forest Road&apos;s own trading subsidiary, and
+          Renewables facility 16 (USD 500,000 mixed cash+PIK, funded 30 November 2026) is also a
+          related-party facility. Those conflicts of interest are disclosed here, on the status
+          page, and on the risk page, are subject to on-chain concentration limits and
+          arm&apos;s-length-terms review, and remain explicit items in
           {IS_MAINNET ? " ongoing economic and governance review." : " the launch economic review."}
+        </p>
+        <p>
+          <span className="text-ink">External lending markets and cross-chain bridges carry independent risk.</span>{" "}
+          Secondary markets (such as Uniswap, Curve, and Meteora), third-party lending venues
+          (such as Morpho Blue and planned Solana lending integrations), and cross-chain messaging
+          layers (LayerZero V2 and Circle CCTP) operate outside the core Ethereum vault contracts
+          and carry separate smart-contract, liquidity, oracle-relay, and execution risks.
         </p>
         <p>
           Nothing on this site is legal, tax, accounting, or investment advice.

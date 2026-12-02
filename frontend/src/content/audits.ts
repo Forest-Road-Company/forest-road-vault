@@ -278,7 +278,7 @@ export const AUDITS: AuditReport[] = [
       "Dual-prong Corrovera engagement combining an automated 7-pass engine pilot (38 calls, 11 adjudicated claims) with independent manual/fork verification: 5 independent Foundry fork suites (26 tests), 42 supplied Foundry regressions, 3 isolated mutation controls, 160 Python tooling checks, disposable Postgres 16 integration tests, and off-chain keeper/bot suites. Verified 11 prior remediation targets (including LMV-09 and LMV-18 in candidate code) and challenged 24 reachability hypotheses.",
     archive: "audit-reports/corrovera-frv-full-audit-2026-11-21/",
     summary:
-      "Verdict: CONDITIONAL_GO_WITH_OPERATIONAL_AND_LOW_MEDIUM_FIXES. Zero Critical and zero High findings across all 22 workstreams. Confirmed two Medium findings — double points-hook gas exhaustion under the 16.78M transaction gas cap (FRV-NEW-01) and production Railway liquidation-bot rollout lag missing HV-01 and JO-08 fixes (FRV-NEW-02) — plus five Low contract findings (FRV-NEW-03 through FRV-NEW-07) and nine carried-forward prior/accepted items. All six contract findings (FRV-NEW-01 and FRV-NEW-03 through FRV-NEW-07) were remediated in successor candidate commits 74ac92a7 and ee9b228a (pending Stage 2 governance activation). The audited ee9b228a liquidation-bot image was rolled out and live-verified on 25 November 2026 (startup guard, live RPC stateOverride, SEND/KMS/journal/singleton verified); FRV-NEW-02 is retained Open in the register pending independent Corrovera confirmation and live liquidation telemetry.",
+      "Verdict: CONDITIONAL_GO_WITH_OPERATIONAL_AND_LOW_MEDIUM_FIXES. Zero Critical and zero High findings across all 22 workstreams. Confirmed two Medium findings (double points-hook gas exhaustion under the 16.78M transaction gas cap, FRV-NEW-01, and production Railway liquidation-bot rollout lag missing HV-01 and JO-08 fixes, FRV-NEW-02) plus five Low contract findings (FRV-NEW-03 through FRV-NEW-07) and nine carried-forward prior/accepted items. All six contract findings (FRV-NEW-01 and FRV-NEW-03 through FRV-NEW-07) were remediated in successor candidate commits 74ac92a7 and ee9b228a (pending Stage 2 governance activation). The audited ee9b228a liquidation-bot image was rolled out and live-verified on 25 November 2026 (startup guard, live RPC stateOverride, SEND/KMS/journal/singleton verified); FRV-NEW-02 is retained Open in the register pending independent Corrovera confirmation and live liquidation telemetry.",
     findings: [
       {
         id: "FRV-NEW-01",
@@ -764,7 +764,7 @@ export const AUDITS: AuditReport[] = [
     method:
       "Fork-reproduced and adversarially cross-examined. A harness binds to the live mainnet addresses and drives the deployed contracts from genesis through mint, deposit, origination, funding, default and settlement, so every code finding is a passing Foundry test against PRODUCTION BYTECODE rather than a source argument. Four independent reviewers read all 23 contracts in full under four distinct adversarial lenses, economic sequencing, cross-contract invariants, accounting and state machines, and authority and voting. Every surviving candidate was re-examined by a skeptic instructed to refute it. The engagement lead independently traced every value-moving path. EXPLICITLY NOT RUN, per the report: coverage-guided fuzzing, symbolic execution or formal proof, model qualification benchmarking, and live-fire governance rehearsal beyond the fork. AI-assisted, and explicitly NOT a maximum-assurance audit.",
     summary:
-      "Historical Ethereum V1 mainnet audit (V1 was subsequently superseded by Ethereum V2 in September 2026; see newer V2 reviews above and /docs/status for live state). Supersedes the same-day deployment audit by closing its two declared gaps—fork reproduction and independent adversarial cross-examination. Three Medium and five Low code findings were reproduced or verified against V1 bytecode, plus deployment-configuration and disclosure items carried forward. None of the findings permitted permissionless fund theft: the three Mediums were two privileged-operator liveness traps and one launch-sequencing gap. At that 16 August 2026 V1 launch snapshot, DV-03 recorded that both junior cascade layers were empty on chain (layer one was subsequently funded on V1 on 28 August, and curator first-loss capital is live on V2), and DV-01 recorded an upward exit-price discontinuity from a fixed 200,000-gas recovery probe (subsequently closed in V2 by DB-M2 in the 17 September 2026 diff review). The full report is published at github.com/Forest-Road-Company/forest-road-vault under audit-reports/.",
+      "Historical Ethereum V1 mainnet audit (V1 was subsequently superseded by Ethereum V2 in September 2026; see newer V2 reviews above and /docs/status for live state). Supersedes the same-day deployment audit by closing its two declared gaps: fork reproduction and independent adversarial cross-examination. Three Medium and five Low code findings were reproduced or verified against V1 bytecode, plus deployment-configuration and disclosure items carried forward. None of the findings permitted permissionless fund theft: the three Mediums were two privileged-operator liveness traps and one launch-sequencing gap. At that 16 August 2026 V1 launch snapshot, DV-03 recorded that both junior cascade layers were empty on chain (layer one was subsequently funded on V1 on 28 August, and curator first-loss capital is live on V2), and DV-01 recorded an upward exit-price discontinuity from a fixed 200,000-gas recovery probe (subsequently closed in V2 by DB-M2 in the 17 September 2026 diff review). The full report is published at github.com/Forest-Road-Company/forest-road-vault under audit-reports/.",
     findings: [
       {
         id: "DV-01",
@@ -2411,7 +2411,7 @@ export const AUDITS: AuditReport[] = [
     title: "Clean mainnet-v1 defensive audit",
     eyebrow: "Round 5",
     date: "2026-07-27",
-    dateLabel: "27–28 July 2026",
+    dateLabel: "27 to 28 July 2026",
     scope:
       "The ADR-0030 clean mainnet-v1 source, deployment scripts, storage namespaces, accounting, attestations, pause paths, compliance exemptions, and economic interactions.",
     method:
@@ -2498,9 +2498,9 @@ export const AUDITS: AuditReport[] = [
     slug: "2026-07-20-pre-mainnet",
     file: "audits/2026-07-20-pre-mainnet.md",
     title: "Pre-mainnet campaign",
-    eyebrow: "Rounds 3–4",
+    eyebrow: "Rounds 3 to 4",
     date: "2026-07-20",
-    dateLabel: "20–25 July 2026",
+    dateLabel: "20 to 25 July 2026",
     scope:
       "The whole codebase, contracts, deployment, validation and QA scripts, invariant harnesses, the frontend, and the governing documents, assessed against both a Sepolia redeploy and mainnet readiness.",
     method:

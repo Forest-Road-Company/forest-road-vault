@@ -8,12 +8,12 @@ import {BSC_WALLET_RPC_METHODS, validateBscWalletRpc} from "@/lib/bscWalletRpc.s
 const h = vi.hoisted(() => ({requests: [] as {method: string; params: unknown}[], chains: [] as number[], fail: false}));
 vi.mock("@/lib/bscBuy.server", async original => {
   const actual = await original<typeof import("@/lib/bscBuy.server")>();
-  return {...actual, bridgeClients: (config: {bindings: {profile?: string}}) => {
+  return {...actual, ensureBscRpcChainId: async () => {}, bridgeClients: (config: {bindings: {profile?: string}}) => {
     h.chains.push(bridgeNetworkFor(config.bindings.profile).bscChainId);
     return {bsc: {request: async (r: {method: string; params: unknown}) => {
       h.requests.push(r);
       if (h.fail) throw new Error("upstream https://bsc.invalid/credential-must-not-leak said no");
-      return r.method === "eth_blockNumber" ? "0x80b2c3" : {hash: `0x${"ab".repeat(32)}`, number: "0x80b2c3"};
+      return r.method === "eth_blockNumber" ? "0x800b2c3" : {hash: `0x${"ab".repeat(32)}`, number: "0x800b2c3"};
     }}};
   }};
 });
@@ -49,12 +49,12 @@ describe("/api/bsc/rpc, the WalletConnect session's BNB Chain read route (owner 
   it.each([["mainnet", mainnet, 56], ["testnet", testnet, 97]] as const)("forwards exactly the two probe reads on the %s profile, to chain %s", async (_name, setup, chain) => {
     setup();
     const head = await POST(rpc(call("eth_blockNumber", [])));
-    expect(await head.json()).toEqual({jsonrpc: "2.0", id: 7, result: "0x80b2c3"});
-    for (const tag of ["latest", "0x80b2c3"]) {
+    expect(await head.json()).toEqual({jsonrpc: "2.0", id: 7, result: "0x800b2c3"});
+    for (const tag of ["latest", "0x800b2c3"]) {
       const block = await POST(rpc(call("eth_getBlockByNumber", [tag, false])));
       expect((await block.json()).result.hash).toBe(`0x${"ab".repeat(32)}`);
     }
-    expect(h.requests).toEqual([{method: "eth_blockNumber", params: []}, {method: "eth_getBlockByNumber", params: ["latest", false]}, {method: "eth_getBlockByNumber", params: ["0x80b2c3", false]}]);
+    expect(h.requests).toEqual([{method: "eth_blockNumber", params: []}, {method: "eth_getBlockByNumber", params: ["latest", false]}, {method: "eth_getBlockByNumber", params: ["0x800b2c3", false]}]);
     expect(new Set(h.chains)).toEqual(new Set([chain]));
   });
   it.each([

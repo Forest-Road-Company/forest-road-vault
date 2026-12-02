@@ -14,6 +14,7 @@ const h = vi.hoisted(() => {
     }};
   return state;
 });
+vi.mock("./ConnectControl", () => ({ConnectControl: () => <span>Connect</span>}));
 vi.mock("./MorphoMarketSurface", () => ({MorphoMarketSurface: h.stub("Ethereum market")}));
 vi.mock("./BscMorphoMarketSurface", () => ({BscMorphoMarketSurface: h.stub("BNB Chain market")}));
 vi.mock("./BscRedeemPanel", () => ({BscRedeemPanel: h.stub("BNB Chain redemption")}));
@@ -40,11 +41,11 @@ describe("markets page", () => {
     expect(screen.getByText("Ethereum market")).toBeInTheDocument();
     expect(screen.queryByRole("group", {name: "Market network"})).toBeNull();
   });
-  it("adds the BNB Chain market behind NEXT_PUBLIC_BSC_MORPHO on the mainnet profile only", () => {
+  it("adds the BNB Chain market behind NEXT_PUBLIC_BSC_MORPHO on the mainnet profile only", async () => {
     mainnet(); vi.stubEnv("NEXT_PUBLIC_BSC_MORPHO", "true");
     render(<MarketsSurface />);
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain · USDT"}));
-    expect(screen.getByText("BNB Chain market")).toBeInTheDocument();
+    expect(await screen.findByText("BNB Chain market")).toBeInTheDocument();
     cleanup();
     vi.stubEnv("NEXT_PUBLIC_BSC_BRIDGE_PROFILE", "sepolia-bsc-testnet"); vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "11155111");
     render(<MarketsSurface />);
@@ -58,19 +59,19 @@ describe("redeem card", () => {
     render(<RedeemCard writesEnabled chainOk />);
     expect(screen.queryByRole("group", {name: "Redemption network"})).toBeNull();
   });
-  it("offers BNB Chain behind NEXT_PUBLIC_BSC_REDEEM", () => {
+  it("offers BNB Chain behind NEXT_PUBLIC_BSC_REDEEM", async () => {
     mainnet(); vi.stubEnv("NEXT_PUBLIC_BSC_REDEEM", "true");
     render(<RedeemCard writesEnabled chainOk />);
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain"}));
-    expect(screen.getByText("BNB Chain redemption")).toBeInTheDocument();
+    expect(await screen.findByText("BNB Chain redemption")).toBeVisible();
     fireEvent.click(screen.getByRole("button", {name: "Ethereum"}));
-    expect(screen.queryByText("BNB Chain redemption")).toBeNull();
+    expect(screen.getByText("BNB Chain redemption")).not.toBeVisible();
   });
 });
 
 describe("network tabs stay put while a transaction is in flight (Corrovera BP-W3-02)", () => {
   const hint = "Finish or wait for the pending transaction before switching networks.";
-  it("markets: a busy surface disables both tabs until it settles, in either direction", () => {
+  it("markets: a busy surface disables both tabs until it settles, in either direction", async () => {
     mainnet(); vi.stubEnv("NEXT_PUBLIC_BSC_MORPHO", "true");
     render(<MarketsSurface />);
     fireEvent.click(screen.getByRole("button", {name: "Ethereum market goes busy"}));
@@ -79,17 +80,17 @@ describe("network tabs stay put while a transaction is in flight (Corrovera BP-W
     expect(screen.getByText(hint)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "Ethereum market settles"}));
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain · USDT"}));
-    fireEvent.click(screen.getByRole("button", {name: "BNB Chain market goes busy"}));
+    fireEvent.click(await screen.findByRole("button", {name: "BNB Chain market goes busy"}));
     expect(screen.getByRole("button", {name: "Ethereum · USDC"})).toBeDisabled();
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain market settles"}));
     expect(screen.getByRole("button", {name: "Ethereum · USDC"})).toBeEnabled();
     expect(screen.queryByText(hint)).toBeNull();
   });
-  it("redeem card: a busy BNB Chain panel disables Ethereum, and a busy Ethereum card disables BNB Chain", () => {
+  it("redeem card: a busy BNB Chain panel disables Ethereum, and a busy Ethereum card disables BNB Chain", async () => {
     mainnet(); vi.stubEnv("NEXT_PUBLIC_BSC_REDEEM", "true");
     render(<RedeemCard writesEnabled chainOk />);
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain"}));
-    fireEvent.click(screen.getByRole("button", {name: "BNB Chain redemption goes busy"}));
+    fireEvent.click(await screen.findByRole("button", {name: "BNB Chain redemption goes busy"}));
     expect(screen.getByRole("button", {name: "Ethereum"})).toBeDisabled();
     expect(screen.getByText(hint)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain redemption settles"}));

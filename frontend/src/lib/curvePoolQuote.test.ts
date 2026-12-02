@@ -68,6 +68,8 @@ function makeCurveReader(
     adapterCode?: Hex;
     reorg?: boolean;
     blockTimestamp?: bigint;
+    paused?: boolean;
+    blocked?: boolean;
   } = {},
 ): BridgeReader {
   let blockCalls = 0;
@@ -101,6 +103,8 @@ function makeCurveReader(
         return (idx === 0n ? bal0 : bal1) as unknown as T;
       }
       if (name === "fee") return 4_000_000n as unknown as T; // 4 bps
+      if (name === "paused") return Boolean(overrides.paused) as unknown as T;
+      if (name === "isBlocked") return Boolean(overrides.blocked) as unknown as T;
       if (name === "get_dy") {
         if (overrides.getDy !== undefined) return overrides.getDy as unknown as T;
         const i = args[0] as bigint;
@@ -223,6 +227,24 @@ describe("curvePoolQuote (Base & BSC shared Curve StableSwap-NG quote engine)", 
         () => NOW_MS,
       ),
     ).rejects.toThrow(/block changed/);
+
+    await expect(
+      prepareCurveSwapQuote(
+        BASE_DESC,
+        {account: ALICE, direction: "buy", amountIn: 10_000_000n, slippageBps: 50n},
+        makeCurveReader(BASE_DESC, {paused: true}),
+        () => NOW_MS,
+      ),
+    ).rejects.toThrow(/currently paused/);
+
+    await expect(
+      prepareCurveSwapQuote(
+        BASE_DESC,
+        {account: ALICE, direction: "buy", amountIn: 10_000_000n, slippageBps: 50n},
+        makeCurveReader(BASE_DESC, {blocked: true}),
+        () => NOW_MS,
+      ),
+    ).rejects.toThrow(/restricted from transferring/);
   });
 
   it("refuses tampered calldata, tampered minOut, and expired browser-clock validUntil", async () => {

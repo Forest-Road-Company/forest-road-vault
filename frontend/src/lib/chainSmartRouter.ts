@@ -26,9 +26,11 @@ export type SmartRouteCandidate = {
   /** Native gas/bridge message fee in wei (0n for single-tx local Curve swaps). */
   nativeFeeWei: bigint;
   nativeSymbol: "ETH" | "BNB";
-  /** Estimated USD value (18 decimals) of bridge/message fees deducted when ranking net efficiency. */
+  /** Estimated USD value (18 decimals) of bridge/message fees for display and net efficiency ranking. */
   feeUsd18: bigint;
-  /** Net USD value (18 decimals) = max(0, grossOutUsd18 - feeUsd18). */
+  /** Optional portion of `feeUsd18` already deducted from `expectedOut`/`grossOutUsd18` (e.g., CCTP `maxFeeUsdc`), so `rankSmartRoutes` never double-deducts it. */
+  feeAlreadyInGrossUsd18?: bigint;
+  /** Net USD value (18 decimals) = max(0, grossOutUsd18 - (feeUsd18 - feeAlreadyInGrossUsd18)). */
   netOutUsd18: bigint;
   /** Signed price impact in bps relative to oracle NAV (negative = worse than NAV; null if N/A). */
   priceImpactBps: number | null;
@@ -141,10 +143,18 @@ export function rankSmartRoutes(
   candidates: readonly SmartRouteCandidate[],
   direction: SmartRouteDirection,
 ): SmartRouteRanking {
-  const withNet = candidates.map((c) => ({
-    ...c,
-    netOutUsd18: c.available ? netOutputUsd18(c.grossOutUsd18, c.feeUsd18) : 0n,
-  }));
+  const withNet = candidates.map((c) => {
+    const extraFee =
+      c.feeAlreadyInGrossUsd18 !== undefined && c.feeAlreadyInGrossUsd18 > 0n
+        ? c.feeUsd18 > c.feeAlreadyInGrossUsd18
+          ? c.feeUsd18 - c.feeAlreadyInGrossUsd18
+          : 0n
+        : c.feeUsd18;
+    return {
+      ...c,
+      netOutUsd18: c.available ? netOutputUsd18(c.grossOutUsd18, extraFee) : 0n,
+    };
+  });
 
   const available = withNet.filter((c) => c.available && c.expectedOut > 0n);
   if (available.length === 0) {

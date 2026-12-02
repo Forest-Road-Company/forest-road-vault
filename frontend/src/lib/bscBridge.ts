@@ -1,6 +1,7 @@
 /** Exact BSC bridge amounts and calldata. No wallet, transport or deployment side effects. */
 import {encodeAbiParameters, encodeFunctionData, encodePacked, getAddress, isAddress, keccak256, pad, parseAbi, zeroAddress, type Address, type Hex} from "viem";
 import {getBridgeNetwork, TESTNET_ASSETS, type BridgeNetwork} from './bscNetworks';
+export {bscBuyBuildEnabled, bscRedeemBuildEnabled, bscMorphoBuildEnabled, bscBridgeBuildEnabled} from "./multichainFlags";
 
 export const BRIDGE = {
   ethereumChain: 1, bscChain: 56, ethereumEid: 30101, bscEid: 30102,
@@ -50,25 +51,6 @@ export type BridgeBindings = {
   protocol?: TestnetProtocol;
   protocolCodeHashes?: Record<TestnetProtocolRole, Hex>;
 };
-
-export function bscBuyBuildEnabled(): boolean {
-  // Keep the Ethereum protocol client pinned to its existing chain. BSC uses explicit clients.
-  return process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY === "true" && process.env.NEXT_PUBLIC_CHAIN_ID === String(getBridgeNetwork().ethereumChainId);
-}
-/** BNB Chain redemption UI (build switch, default OFF). Mainnet bridge profile only: no testnet composer exists. */
-export function bscRedeemBuildEnabled(): boolean {
-  const network = getBridgeNetwork();
-  return process.env.NEXT_PUBLIC_BSC_REDEEM === "true" && !network.testnet && process.env.NEXT_PUBLIC_CHAIN_ID === String(network.ethereumChainId);
-}
-/** BNB Chain Morpho market UI (build switch, default OFF). Mainnet bridge profile only. */
-export function bscMorphoBuildEnabled(): boolean {
-  const network = getBridgeNetwork();
-  return process.env.NEXT_PUBLIC_BSC_MORPHO === "true" && !network.testnet && process.env.NEXT_PUBLIC_CHAIN_ID === String(network.ethereumChainId);
-}
-/** Any BNB Chain surface is built: the wallet session must then include BNB Chain, and the position panel shows. */
-export function bscBridgeBuildEnabled(): boolean {
-  return bscBuyBuildEnabled() || bscRedeemBuildEnabled() || bscMorphoBuildEnabled();
-}
 
 export function supportedBscAssets(network: BridgeNetwork = getBridgeNetwork()): readonly BscAsset[] {
   return network.testnet ? ['USDT'] : ['USDC', 'USDT'];
@@ -202,8 +184,11 @@ export function parseBindings(value: unknown, network: BridgeNetwork = getBridge
   const directRouteId = uint(v.directRouteId, "direct route").toString();
   const stakeRouteId = uint(v.stakeRouteId, "stake route").toString();
   if (directRouteId === stakeRouteId) throw new Error("Route identifiers overlap.");
-  const ethereumStartBlock = uint(v.ethereumStartBlock, "Ethereum start block", 64).toString();
-  const bscStartBlock = uint(v.bscStartBlock, "BSC start block", 64).toString();
+  const ethStart = uint(v.ethereumStartBlock, "Ethereum start block", 64);
+  const bscStart = uint(v.bscStartBlock, "BSC start block", 64);
+  if (ethStart === 0n || bscStart === 0n) throw new Error("Bridge start blocks must be positive.");
+  const ethereumStartBlock = ethStart.toString();
+  const bscStartBlock = bscStart.toString();
   const base = {...addresses, codeHashes, directRouteId, stakeRouteId, ethereumStartBlock, bscStartBlock};
   if (!network.testnet) {
     if (v.profile !== undefined && v.profile !== network.id) throw new Error('The bridge deployment belongs to another network profile.');

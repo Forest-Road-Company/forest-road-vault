@@ -22,7 +22,12 @@ export async function GET(request: Request) {
   const refused = solanaRouteGuard(request);
   if (refused) return refused;
   return new Response(
-    bridgeJson({ok: true, bindings: cfg.bindings, primaryMintEnabled: cfg.primaryMintEnabled}),
+    bridgeJson({
+      ok: true,
+      bindings: cfg.bindings,
+      secondaryBuyEnabled: cfg.secondaryBuyEnabled,
+      primaryMintEnabled: cfg.primaryMintEnabled,
+    }),
     {headers: {...SOLANA_RESPONSE_HEADERS, "content-type": "application/json"}},
   );
 }

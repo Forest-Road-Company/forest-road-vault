@@ -717,7 +717,7 @@ export const cases = [
     name: "BSC redemption records the send only after the wallet opens",
     file: "src/components/app/BscRedeemPanel.tsx", testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "records it before the wallet opens",
-    needle: '          setRecords(journal.add({version: 1, account: owner, createdAt, phase: "wallet", amount: q.amount, floor: q.floor}));',
+    needle: '          const saved = journal.add({version: 1, account, createdAt, phase: "wallet", amount: q.amount, floor: q.floor});\n          if (isCurrentOwner()) setRecords(saved);',
     replacement: "          void journal;",
   },
   {
@@ -1038,8 +1038,8 @@ export const cases = [
     file: "src/components/app/BscRedeemPanel.tsx",
     testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "warns while it is frozen and keeps Send disabled until that is acknowledged",
-    needle: "(floorWarning && !floorAcknowledged) || (frozen && !freezeAcknowledged)} className",
-    replacement: "(floorWarning && !floorAcknowledged)} className",
+    needle: "(floorWarning && !floorAcknowledged) || (frozen && !freezeAcknowledged)))} className",
+    replacement: "(floorWarning && !floorAcknowledged)))} className",
   },
   {
     name: "BSC freeze read treats an unlisted queue as open",
@@ -1222,8 +1222,8 @@ export const cases = [
     file: "src/components/app/BscRedeemPanel.tsx",
     testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "reports a busy row to the network tabs",
-    needle: "  const busy = flow.busy || rowsBusy.size > 0;",
-    replacement: "  const busy = flow.busy;",
+    needle: "  const busy = flow.busy || submitting || rowsBusy.size > 0;",
+    replacement: "  const busy = flow.busy || submitting;",
   },
   {
     name: "BSC stop waiting drops the hash",
@@ -1238,8 +1238,8 @@ export const cases = [
     file: "src/components/app/BscRedeemPanel.tsx",
     testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "asks the server once and saves an id as an id",
-    needle: ": {version: 1, account: owner, createdAt: Date.now(), phase: \"tracking\", guid: (s.guid ?? value.toLowerCase()) as Hex};",
-    replacement: ": {version: 1, account: owner, createdAt: Date.now(), phase: \"tracking\", sourceHash: value.toLowerCase() as Hex};",
+    needle: ": {version: 1, account, createdAt: Date.now(), phase: \"tracking\", guid: (s.guid ?? value.toLowerCase()) as Hex};",
+    replacement: ": {version: 1, account, createdAt: Date.now(), phase: \"tracking\", sourceHash: value.toLowerCase() as Hex};",
   },
   {
     name: "BSC status lookup reports an unknown value as a redemption id",
@@ -1630,8 +1630,8 @@ export const cases = [
     file: "src/components/app/BscRedeemPanel.tsx",
     testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "keeps Redeem disabled on another network",
-    needle: "disabled={!active || !live || !onBsc || flow.busy || !termsAccepted",
-    replacement: "disabled={!active || !live || flow.busy || !termsAccepted",
+    needle: "disabled={!active || !onBsc || busy || (!activeCurveQuote && (!live || !termsAccepted",
+    replacement: "disabled={!active || busy || (!activeCurveQuote && (!live || !termsAccepted",
   },
   {
     name: "BSC write skips the wallet re-check before the handoff (lens W1 W1)",
@@ -1643,11 +1643,11 @@ export const cases = [
   },
   {
     name: "BSC buy build switch opens unless it says false (lens W2 S1)",
-    file: "src/lib/bscBridge.ts",
+    file: "src/lib/multichainFlags.ts",
     testFile: "src/lib/bscSwitches.test.ts",
     test: "NEXT_PUBLIC_CROSS_CHAIN_BUY stays closed at",
-    needle: "  return process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY === \"true\" &&",
-    replacement: "  return process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY !== \"false\" &&",
+    needle: "  const flag = env ? env.NEXT_PUBLIC_CROSS_CHAIN_BUY : process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY;\n  return flag === \"true\" &&",
+    replacement: "  const flag = env ? env.NEXT_PUBLIC_CROSS_CHAIN_BUY : process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY;\n  return flag !== \"false\" &&",
   },
   {
     name: "BSC buy server switch opens unless it says false (lens W2 S2)",
@@ -1662,8 +1662,8 @@ export const cases = [
     file: "src/lib/bscBuy.server.ts",
     testFile: "src/lib/bscSwitches.test.ts",
     test: "leave a primary mint closed without its own server switch",
-    needle: "  const primary=env.BSC_PRIMARY_MINT_ENABLED===\"true\"&&primaryMintBuildEnabled();",
-    replacement: "  const primary=primaryMintBuildEnabled();",
+    needle: "  const primary=env.BSC_PRIMARY_MINT_ENABLED===\"true\"&&primaryMintBuildEnabled(env);",
+    replacement: "  const primary=primaryMintBuildEnabled(env);",
   },
   {
     name: "BSC buy refunds to the composer (lens W2 B4)",

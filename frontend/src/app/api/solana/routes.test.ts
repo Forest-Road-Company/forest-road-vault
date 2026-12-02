@@ -132,19 +132,20 @@ describe("/api/solana/* fail-closed routes, kill-switches, RPC allowlisting, and
       NEXT_PUBLIC_SOLANA_KAMINO_MARKET: "true",
       SOLANA_BRIDGE_BINDINGS_JSON: SAMPLE_BINDINGS,
       SOLANA_MARKETS_CONFIG_JSON: JSON.stringify({
-        susdfrMint: "CPygCXUqhUiaXb2DDucmJC9RdgPeDGiMQx1qzW8w6Xui",
-        rateStatePda: "G1nBUrxsjE9vzYr6rkSSoqUBXAzdLsKCiLeLangKbqht",
+        susdfrMint: (JSON.parse(SAMPLE_BINDINGS) as {susdfrMint: string}).susdfrMint,
+        rateStatePda: (JSON.parse(SAMPLE_BINDINGS) as {rateStatePda: string}).rateStatePda,
         kamino: {
-          lendingMarket: "4VDjp6XQaxoZf5RGwiPU9NR1EXSZn2TP4ATMmiSzLfhb",
-          susdfrReserve: "F7gu9kLcpn4bSTZn183mhn2RXUuMy7zckdxJZdUjuALw",
-          usdcReserve: "Eu5QZdmHQvs7WtL2fzzHP9NEHvz38Hh9cTDToHojNaYJ",
-          scopePriceFeed: "FPWuCr7CXVAbGRAUcTYygs1vCEwQGL5X2wZuYGUYBbZd",
+          lendingMarket: "2qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          susdfrReserve: "3qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          usdcReserve: "5qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          scopePriceFeed: "6qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
           liquidationThresholdBps: 8600,
           borrowLtvBps: 8200,
           lendingOpen: true,
           borrowingOpen: true,
         },
       }),
+      SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com",
     };
 
     // Runtime switches unset -> buy, new redeems, and markets all refuse!

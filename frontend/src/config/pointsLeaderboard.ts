@@ -49,9 +49,27 @@ export const POINTS_VENUES: readonly {key: string; label: string; address: Addre
   },
   {
     key: "bsc-oft-lockbox",
-    label: "sUSDfr LayerZero OFT lockbox (BSC & Base)",
+    label: "sUSDfr LayerZero OFT lockbox (BSC, Base & Solana)",
     address: "0x9022D706D15273865DbF3deAa34d0DdC465524aB",
-    note: "Ethereum escrow locking sUSDfr bridged to BNB Smart Chain and Base. Individual BSC holders are credited separately via BSC points checkpoints.",
+    note: "Ethereum escrow locking sUSDfr bridged to BNB Smart Chain, Base, and Solana. Individual BSC holders are credited separately via BSC points checkpoints.",
+  },
+  {
+    key: "bsc-deposit-composer",
+    label: "BNB Chain Deposit Composer",
+    address: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1",
+    note: "Cross-chain subscription router bridging BNB Chain USDC or USDT into sUSDfr; any transient balance or bridge dust held here is not a ranked participant.",
+  },
+  {
+    key: "bsc-buy-composer",
+    label: "BNB Chain Buy Composer",
+    address: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7",
+    note: "Cross-chain market-buy router swapping BNB Chain USDC or USDT into sUSDfr; any transient balance or bridge dust held here is not a ranked participant.",
+  },
+  {
+    key: "bsc-redeem-composer",
+    label: "BNB Chain Redeem Composer",
+    address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C",
+    note: "Cross-chain redemption router holding BNB Chain sUSDfr shares awaiting Ethereum queue admission or settlement; not a ranked participant.",
   },
   {
     key: "base-cctp-deposit-composer",
@@ -70,6 +88,24 @@ export const POINTS_VENUES: readonly {key: string; label: string; address: Addre
     label: "Base Redeem Composer",
     address: "0x035297Eff0e3512353CE14603aD5D058D6A208c8",
     note: "Cross-chain redemption router holding Base sUSDfr shares awaiting Ethereum queue admission or settlement; not a ranked participant.",
+  },
+  {
+    key: "solana-cctp-deposit-composer",
+    label: "Solana CCTP Deposit Composer",
+    address: "0xca76b0d8B90e7EA867e41A9921e4Dd98F69E74CC",
+    note: "Cross-chain subscription router bridging Solana USDC into sUSDfr; any transient balance or bridge dust held here is not a ranked participant.",
+  },
+  {
+    key: "solana-cctp-buy-composer",
+    label: "Solana CCTP Buy Composer",
+    address: "0x4b028316499E4Af5a668759183cc652812f9B266",
+    note: "Cross-chain market-buy router swapping Solana USDC into sUSDfr; any transient balance or bridge dust held here is not a ranked participant.",
+  },
+  {
+    key: "solana-redeem-composer",
+    label: "Solana Redeem Composer",
+    address: "0x3e8119c9f9Dce49B6098210a188C51B034867b0F",
+    note: "Cross-chain redemption router holding Solana sUSDfr shares awaiting Ethereum queue admission or settlement; not a ranked participant.",
   },
 ]);
 

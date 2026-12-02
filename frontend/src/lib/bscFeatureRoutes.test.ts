@@ -6,7 +6,7 @@ import {BSC_ORACLE_ABI, bscMorphoMarketId} from "./bscMorphoMarket";
 const h = vi.hoisted(() => ({clients: null as unknown, calls: 0, throwProvider: false, revert: null as null | string}));
 vi.mock("@/lib/bscBuy.server", async original => {
   const actual = await original<typeof import("./bscBuy.server")>();
-  return {...actual, bridgeReader: (client: unknown) => client, bridgeClients: () => {
+  return {...actual, ensureBscRpcChainId: async () => {}, bridgeReader: (client: unknown) => client, bridgeClients: () => {
     h.calls++;
     if (h.throwProvider) throw new Error("https://rpc.invalid/credential-must-not-leak");
     return h.clients;

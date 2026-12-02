@@ -142,6 +142,10 @@ describe("Base Next.js API routes", () => {
         new Response(JSON.stringify({messages: [{status: "complete", message: msg, attestation: VALID_ATT}]}), {status: 200}),
       )
       .mockResolvedValueOnce(
+        // Base RPC chainId verification (`ensureBaseRpcChainId`)
+        new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x2105"}), {status: 200}),
+      )
+      .mockResolvedValueOnce(
         // Base MessageTransmitterV2.usedNonces(nonce) -> 1 (already minted on Base)
         new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${"00".repeat(31)}01`}), {status: 200}),
       );
@@ -160,6 +164,7 @@ describe("Base Next.js API routes", () => {
         nonce: expectedNonce,
         finalityThresholdExecuted: 1000,
         expirationBlock: "0",
+        composer: A7,
         baseMinted: true,
       },
     });
@@ -214,6 +219,7 @@ describe("Base Next.js API routes", () => {
         nonce: expectedNonce,
         finalityThresholdExecuted: 1000,
         expirationBlock: "0",
+        composer: A7,
         baseMinted: false,
       },
     });
@@ -242,9 +248,11 @@ describe("Base Next.js API routes", () => {
       body: JSON.stringify({jsonrpc: "2.0", id: 2, method: "eth_call", params: []}),
     }));
     expect((await rpcDenied.json()).error.code).toBe(-32601);
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x3b31130"}), {status: 200}),
-    );
+    vi.spyOn(globalThis, "fetch")
+      // ensureBaseRpcChainId already verified and cached Base mainnet (0x2105) above for this URL
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x3b31130"}), {status: 200}),
+      );
     const rpcOk = await postRpc(new Request("https://app.example.invalid/api/base/rpc", {
       method: "POST",
       headers: {"content-type": "application/json"},

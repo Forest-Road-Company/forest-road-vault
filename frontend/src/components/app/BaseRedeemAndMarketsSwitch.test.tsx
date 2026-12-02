@@ -42,7 +42,7 @@ vi.mock("./MorphoMarketSurface", () => ({
   },
 }));
 vi.mock("./BscRedeemPanel", () => ({
-  BscRedeemPanel: ({onBusyChange}: {active: boolean; onBusyChange?: (busy: boolean) => void}) => {
+  BscRedeemPanel: ({active, onBusyChange}: {active: boolean; onBusyChange?: (busy: boolean) => void}) => {
     const busy = BUSY.bsc;
     useEffect(() => {
       BUSY.mountBscRedeem();
@@ -52,7 +52,7 @@ vi.mock("./BscRedeemPanel", () => ({
       onBusyChange?.(busy);
       return () => { onBusyChange?.(false); };
     }, [busy, onBusyChange]);
-    return <p>BNB Chain redemption</p>;
+    return <p data-active={String(active)}>BNB Chain redemption</p>;
   },
 }));
 vi.mock("./BscMorphoMarketSurface", () => ({BscMorphoMarketSurface: () => <p>BNB Chain market</p>}));
@@ -84,7 +84,7 @@ afterEach(() => {
 });
 
 describe("BS-FE-02: RedeemCard and MarketsSurface keep Ethereum mounted and lock network switches while busy", () => {
-  it("RedeemCard keeps EthereumRedeemCard mounted across Base/BSC clicks and disables switches while busy", () => {
+  it("RedeemCard keeps EthereumRedeemCard mounted across Base/BSC clicks and disables switches while busy", async () => {
     vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
     vi.stubEnv("NEXT_PUBLIC_BSC_REDEEM", "true");
 
@@ -94,18 +94,24 @@ describe("BS-FE-02: RedeemCard and MarketsSurface keep Ethereum mounted and lock
 
     // Switch to Base then BNB Chain while idle: Ethereum DOM node & typed amount remain mounted (hidden).
     fireEvent.click(screen.getAllByRole("button", {name: "Base"})[0]!);
-    expect(screen.getByTestId("base-redeem-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("base-redeem-panel")).toBeInTheDocument();
     expect(screen.getByLabelText("Amount in USDfr")).toBe(ethInput);
     expect(ethInput.value).toBe("42");
 
+    expect(BUSY.mountBscRedeem).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getAllByRole("button", {name: "BNB Chain"})[0]!);
-    expect(screen.getByText("BNB Chain redemption")).toBeInTheDocument();
+    const bscPanel = await screen.findByText("BNB Chain redemption");
+    expect(bscPanel).toBeVisible();
+    expect(bscPanel).toHaveAttribute("data-active", "true");
+    expect(BUSY.mountBscRedeem).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Amount in USDfr")).toBe(ethInput);
 
-    // Switching back to Ethereum while BSC is idle unmounts BSC cleanly.
+    // Switching back to Ethereum while BSC is idle hides BSC and pauses it (`active=false`) while keeping state mounted.
     fireEvent.click(screen.getAllByRole("button", {name: "Ethereum"})[0]!);
-    expect(screen.queryByText("BNB Chain redemption")).toBeNull();
-    expect(BUSY.unmountBscRedeem).toHaveBeenCalledTimes(1);
+    expect(bscPanel).not.toBeVisible();
+    expect(bscPanel).toHaveAttribute("data-active", "false");
+    expect(BUSY.unmountBscRedeem).not.toHaveBeenCalled();
 
     // When Ethereum write flow is busy, Base and BNB Chain buttons are disabled.
     BUSY.eth = true;
@@ -119,6 +125,7 @@ describe("BS-FE-02: RedeemCard and MarketsSurface keep Ethereum mounted and lock
     BUSY.eth = false;
     view.rerender(withQuery(<RedeemCard writesEnabled chainOk />));
     fireEvent.click(screen.getAllByRole("button", {name: "BNB Chain"})[0]!);
+    expect(await screen.findByText("BNB Chain redemption")).toBeInTheDocument();
     BUSY.bsc = true;
     view.rerender(withQuery(<RedeemCard writesEnabled chainOk />));
     for (const btn of screen.getAllByRole("button", {name: "Ethereum"})) expect(btn).toBeDisabled();
@@ -126,7 +133,7 @@ describe("BS-FE-02: RedeemCard and MarketsSurface keep Ethereum mounted and lock
     expect(screen.getByText("BNB Chain redemption")).toBeInTheDocument();
   });
 
-  it("MarketsSurface keeps MorphoMarketSurface mounted across Base/BSC switches and disables switches while busy", () => {
+  it("MarketsSurface keeps MorphoMarketSurface mounted across Base/BSC switches and disables switches while busy", async () => {
     vi.stubEnv("NEXT_PUBLIC_BASE_MORPHO", "true");
     vi.stubEnv("NEXT_PUBLIC_BSC_MORPHO", "true");
 
@@ -135,12 +142,12 @@ describe("BS-FE-02: RedeemCard and MarketsSurface keep Ethereum mounted and lock
     fireEvent.change(ethInput, {target: {value: "99"}});
 
     fireEvent.click(screen.getByRole("button", {name: "Base · USDC"}));
-    expect(screen.getByTestId("base-morpho-surface")).toBeInTheDocument();
+    expect(await screen.findByTestId("base-morpho-surface")).toBeInTheDocument();
     expect(screen.getByLabelText("Ethereum market sentinel input")).toBe(ethInput);
     expect(ethInput.value).toBe("99");
 
     fireEvent.click(screen.getByRole("button", {name: "BNB Chain · USDT"}));
-    expect(screen.getByText("BNB Chain market")).toBeInTheDocument();
+    expect(await screen.findByText("BNB Chain market")).toBeInTheDocument();
     expect(screen.getByLabelText("Ethereum market sentinel input")).toBe(ethInput);
 
     fireEvent.click(screen.getByRole("button", {name: "Ethereum · USDC"}));

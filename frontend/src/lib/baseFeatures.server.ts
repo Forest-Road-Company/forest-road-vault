@@ -35,6 +35,7 @@ import type {BridgeReader} from "./bscBuyQuote";
 import type {CurvePoolDescriptor} from "./curvePoolQuote";
 import {readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
 import {rpcProxyOriginAllowed} from "./rpcProxy.server";
+import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -84,6 +85,22 @@ const CCTP_ATTESTATION_SIGNATURE_BYTES = 65;
 const CCTP_MIN_ATTESTATION_BYTES = CCTP_ATTESTATION_SIGNATURE_BYTES * 2;
 const CCTP_MAX_ATTESTATION_BYTES = 4_096;
 
+/** Dedicated 405 Method Not Allowed for GET-only `/api/base/*` endpoints (`Allow: GET, HEAD`). */
+export function baseGetMethodNotAllowed(): Response {
+  return Response.json(
+    {ok: false, message: "Only GET is accepted."},
+    {status: 405, headers: {...BRIDGE_RESPONSE_HEADERS, Allow: "GET, HEAD"}},
+  );
+}
+
+/** Dedicated 405 Method Not Allowed for POST-only `/api/base/*` endpoints (`Allow: POST`). */
+export function basePostMethodNotAllowed(): Response {
+  return Response.json(
+    {ok: false, message: "Only POST is accepted."},
+    {status: 405, headers: {...BRIDGE_RESPONSE_HEADERS, Allow: "POST"}},
+  );
+}
+
 /** Server-only origin guard for every `/api/base/*` handler (mirroring `bscRouteGuard.server.ts`, WEB-C01). */
 export function baseRouteGuard(request: Request): Response | null {
   if (rpcProxyOriginAllowed(request)) return null;
@@ -95,29 +112,7 @@ export function baseRouteGuard(request: Request): Response | null {
 
 /** Rejects private, loopback, link-local, carrier-grade NAT, non-global IPv6, and cloud-metadata hosts for server-side URLs. */
 function isPrivateOrMetadataHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (
-    host === "" || host === "localhost" || host.endsWith(".localhost") ||
-    host === "metadata.google.internal" || host === "0.0.0.0"
-  ) return true;
-  if (host.includes(":")) {
-    // Allowlist only public global unicast IPv6 literals (2000::/3), rejecting documentation (2001:db8::/32),
-    // Teredo (2001::/32), 6to4 (2002::/16), loopback (::1), IPv4-compat/mapped (::/96, ::ffff:), and NAT64 (64:ff9b::).
-    if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
-    if (/^2001:(0?db8|0{0,4})(:|$)/.test(host) || /^2002:/.test(host)) return true;
-    return false;
-  }
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-    const parts = host.split(".").map(Number);
-    const [a, b] = parts;
-    if (parts.some((n) => n > 255)) return true;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b! >= 16 && b! <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b! >= 64 && b! <= 127) return true;
-  }
-  return false;
+  return isPrivateOrReservedHost(hostname);
 }
 
 function parseServerUrl(raw: string | undefined, label: string, env: Env): string {
@@ -164,11 +159,44 @@ export function parseIrisApiOrigin(raw: string | undefined, env: Env = process.e
  * `BASE_BUY_DEPLOYMENT_JSON` using `parseBaseCoreBindings`, so Base Redeem & Morpho work cleanly in Phase 1
  * before the Phase-2 Curve pool exists.
  */
+function assertBaseCoreBuyAgreement(env: Env): void {
+  const rawCore = env.BASE_CORE_DEPLOYMENT_JSON?.trim();
+  const rawBuy = env.BASE_BUY_DEPLOYMENT_JSON?.trim();
+  if (!rawCore || !rawBuy) return;
+  if (rawCore.length > 8192 || rawBuy.length > 8192) {
+    throw new BridgeUnavailable("The Base bridge deployment JSON exceeds size limits.");
+  }
+  let core: BaseCoreBindings;
+  let buy: BaseBridgeBindings;
+  try {
+    core = parseBaseCoreBindings(JSON.parse(rawCore));
+    buy = parseBaseBindings(JSON.parse(rawBuy));
+  } catch {
+    throw new BridgeUnavailable("The Base bridge deployment JSON is invalid.");
+  }
+  if (
+    core.oft.toLowerCase() !== buy.oft.toLowerCase() ||
+    core.codeHashes.oft !== buy.codeHashes.oft ||
+    core.codeHashes.adapter !== buy.codeHashes.adapter ||
+    core.ethereumStartBlock !== buy.ethereumStartBlock ||
+    core.baseStartBlock !== buy.baseStartBlock ||
+    (core.buyComposer && core.buyComposer.toLowerCase() !== buy.buyComposer.toLowerCase()) ||
+    (core.depositComposer && core.depositComposer.toLowerCase() !== buy.depositComposer.toLowerCase()) ||
+    (core.curvePool && core.curvePool.toLowerCase() !== buy.curvePool.toLowerCase()) ||
+    (core.curveAdapter && core.curveAdapter.toLowerCase() !== buy.curveAdapter.toLowerCase())
+  ) {
+    throw new BridgeUnavailable("BASE_CORE_DEPLOYMENT_JSON disagrees with BASE_BUY_DEPLOYMENT_JSON.");
+  }
+}
+
 export function loadBaseCoreBase(env: Env = process.env): BaseCoreBaseConfig {
   if (env.NEXT_PUBLIC_CHAIN_ID !== String(BASE_BRIDGE.ethereumChain)) {
     throw new BridgeUnavailable("Base features require the Ethereum mainnet build profile.");
   }
-  const raw = env.BASE_CORE_DEPLOYMENT_JSON?.trim() || env.BASE_BUY_DEPLOYMENT_JSON?.trim();
+  assertBaseCoreBuyAgreement(env);
+  // Prefer BASE_BUY_DEPLOYMENT_JSON when both are configured (already cross-validated above) so downstream
+  // overlap checks (redeem composer, Morpho oracle/rateFeed) always see Phase-2 buy/Curve addresses too.
+  const raw = env.BASE_BUY_DEPLOYMENT_JSON?.trim() || env.BASE_CORE_DEPLOYMENT_JSON?.trim();
   if (!raw || raw.length > 8192) throw new BridgeUnavailable("The Base bridge deployment has not been configured.");
   let bindings: BaseCoreBindings;
   try { bindings = parseBaseCoreBindings(JSON.parse(raw)); }
@@ -186,6 +214,7 @@ export function loadBaseBridgeBase(env: Env = process.env): BaseBridgeBaseConfig
   if (env.NEXT_PUBLIC_CHAIN_ID !== String(BASE_BRIDGE.ethereumChain)) {
     throw new BridgeUnavailable("Base features require the Ethereum mainnet build profile.");
   }
+  assertBaseCoreBuyAgreement(env);
   const raw = env.BASE_BUY_DEPLOYMENT_JSON;
   if (!raw || raw.length > 8192) throw new BridgeUnavailable("The Base bridge deployment has not been configured.");
   let bindings: BaseBridgeBindings;
@@ -197,6 +226,18 @@ export function loadBaseBridgeBase(env: Env = process.env): BaseBridgeBaseConfig
     baseRpc: env.BASE_RPC_URL?.trim() ? parseServerUrl(env.BASE_RPC_URL, "Base RPC", env) : null,
     irisApiUrl: parseIrisApiOrigin(env.BASE_IRIS_API_URL, env),
   };
+}
+
+/**
+ * Tracking-only Base buy/mint loader (W-D4(1)): gated ONLY on `NEXT_PUBLIC_BASE_BUY=true`
+ * (NOT `BASE_BUY_ENABLED`), so pausing new Base purchases never bricks Step-2 Ethereum execution
+ * or permissionless `recoverViaCctp` recovery for in-flight Base CCTP burns.
+ */
+export function loadBaseBuyTrackingConfig(env: Env = process.env): BaseBridgeBaseConfig {
+  if (!baseBuyBuildEnabled(env)) {
+    throw new BridgeUnavailable("Base purchase tracking is not enabled.");
+  }
+  return loadBaseBridgeBase(env);
 }
 
 /** Requires both BASE_BUY_ENABLED=true (server) and NEXT_PUBLIC_BASE_BUY=true (build). */
@@ -317,9 +358,9 @@ export function loadBaseReadTargets(env: Env = process.env): {config: BaseCoreBa
   const targets = new Set<Address>();
   let config: BaseCoreBaseConfig | null = null;
   try {
-    const buy = loadBaseBuyConfig(env);
+    const buy = loadBaseBuyTrackingConfig(env);
     config ??= buy;
-    for (const addr of [BASE_BRIDGE.baseUsdc, BASE_BRIDGE.tokenMessengerV2, buy.bindings.oft, buy.bindings.curvePool, buy.bindings.curveAdapter]) {
+    for (const addr of [BASE_BRIDGE.baseUsdc, BASE_BRIDGE.tokenMessengerV2, BASE_BRIDGE.messageTransmitterV2, buy.bindings.oft]) {
       targets.add(addr);
     }
   } catch { /* Off or unconfigured. */ }
@@ -336,30 +377,100 @@ export function loadBaseReadTargets(env: Env = process.env): {config: BaseCoreBa
     for (const addr of baseMorphoReadTargets(morpho.market)) targets.add(addr);
   } catch { /* Off or unconfigured. */ }
   if (!config) throw new BridgeUnavailable("Base reads are unavailable.");
+  // Include optional Phase-2 Base Curve pool & adapter whenever any Base feature is active
+  // (e.g. redeem-only deployments serving instant Curve sells via optionalBaseCurveDescriptor).
+  const curve = optionalBaseCurveDescriptor(env);
+  if (curve) {
+    targets.add(curve.pool);
+    targets.add(curve.adapter);
+  }
   return {config, targets: [...targets]};
 }
 
-/** Access gate for `/api/base/rpc` (`WEB-A01`): active only when a Base feature is enabled and `BASE_RPC_URL` is configured. */
-export function loadBaseReadAccess(env: Env = process.env): {config: BaseCoreBaseConfig; baseRpc: string} {
-  const {config} = loadBaseReadTargets(env);
+/** Access gate for `/api/base/rpc` and `/api/base/read` (`WEB-A01`): active only when a Base feature is enabled and `BASE_RPC_URL` is configured. */
+export function loadBaseReadAccess(env: Env = process.env): {config: BaseCoreBaseConfig; baseRpc: string; targets: Address[]} {
+  const {config, targets} = loadBaseReadTargets(env);
   if (!config.baseRpc) throw new BridgeUnavailable("Base reads are unavailable.");
-  return {config, baseRpc: config.baseRpc};
+  return {config, baseRpc: config.baseRpc, targets};
 }
 
-/** Bounded Base/Ethereum server RPC clients for `/api/base/rpc` and `/api/base/redeem/status`. */
-export function createBaseRpcClient(baseRpcUrl: string) {
-  return createPublicClient({
-    transport: http(baseRpcUrl, {timeout: BASE_RPC_TIMEOUT_MS, retryCount: 0}),
+const verifiedBaseChainByUrl = new Set<string>();
+const pendingBaseChainChecks = new Map<string, Promise<void>>();
+
+/** Verifies and caches upstream `eth_chainId` once per URL so mispointed RPCs fail closed. */
+export async function ensureBaseRpcChainId(
+  rpcUrl: string,
+  expectedChainId: number = BASE_BRIDGE.baseChain,
+  signal?: AbortSignal,
+): Promise<void> {
+  const cacheKey = `${expectedChainId}:${rpcUrl}`;
+  if (verifiedBaseChainByUrl.has(cacheKey)) return;
+  if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+  let pending = pendingBaseChainChecks.get(cacheKey);
+  if (!pending) {
+    // Decouple shared chain-ID probe from any single caller's AbortSignal so one disconnect cannot poison siblings.
+    pending = (async () => {
+      const actual = await createBaseRpcClient(rpcUrl, AbortSignal.timeout(BASE_RPC_TIMEOUT_MS)).getChainId();
+      if (actual !== expectedChainId) {
+        throw new BridgeUnavailable("Base RPC provider returned an unexpected chain ID.");
+      }
+      verifiedBaseChainByUrl.add(cacheKey);
+    })().finally(() => {
+      pendingBaseChainChecks.delete(cacheKey);
+    });
+    pending.catch(() => {});
+    pendingBaseChainChecks.set(cacheKey, pending);
+  }
+  if (!signal) {
+    await pending;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, {once: true});
+    pending!.then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
   });
 }
 
-export function createBaseEthRpcClient(ethRpcUrl: string) {
-  return createPublicClient({
-    transport: http(ethRpcUrl, {timeout: BASE_RPC_TIMEOUT_MS, retryCount: 0}),
+function makeBoundedTransport(rpcUrl: string, signal?: AbortSignal) {
+  return http(rpcUrl, {
+    timeout: BASE_RPC_TIMEOUT_MS,
+    retryCount: 0,
+    fetchFn: (input, init) =>
+      bridgeFetch(input, {
+        ...init,
+        signal: signal ? AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal,
+      }),
   });
 }
 
-/** Bounded Base + Ethereum `BridgeReader` instances with strict chain-id and block consistency checks. */
+/** Bounded Base/Ethereum server RPC clients routed through `bridgeFetch` (no redirects, 1 MiB body cap). */
+export function createBaseRpcClient(baseRpcUrl: string, signal?: AbortSignal) {
+  return createPublicClient({
+    transport: makeBoundedTransport(baseRpcUrl, signal),
+  });
+}
+
+export function createBaseEthRpcClient(ethRpcUrl: string, signal?: AbortSignal) {
+  return createPublicClient({
+    transport: makeBoundedTransport(ethRpcUrl, signal),
+  });
+}
+
+/** Bounded Base + Ethereum `BridgeReader` instances with cached per-request chain-id and block consistency checks. */
 export function createBaseBridgeReaders(
   ethRpcUrl: string,
   baseRpcUrl: string,
@@ -367,21 +478,21 @@ export function createBaseBridgeReaders(
 ): {ethereum: BridgeReader; base: BridgeReader} {
   const makeReader = (url: string, chainId: number): BridgeReader => {
     const client = createPublicClient({
-      transport: http(url, {
-        timeout: BASE_RPC_TIMEOUT_MS,
-        retryCount: 0,
-        fetchFn: (input, init) =>
-          bridgeFetch(input, {
-            ...init,
-            signal: signal ? AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal,
-          }),
-      }),
+      transport: makeBoundedTransport(url, signal),
     });
+    let chainCheck: Promise<number> | null = null;
+    const verifiedChain = () => {
+      chainCheck ??= client.getChainId().catch((err) => {
+        chainCheck = null;
+        throw err;
+      });
+      return chainCheck;
+    };
     return {
       chainId,
       async block(number) {
         const [actual, block] = await Promise.all([
-          client.getChainId(),
+          verifiedChain(),
           client.getBlock(number === undefined ? {blockTag: "latest"} : {blockNumber: number}),
         ]);
         if (actual !== chainId || block.number === null || !block.hash || (number !== undefined && block.number !== number)) {
@@ -425,8 +536,9 @@ export function baseCurveDescriptorFromBindings(bindings: BaseBridgeBindings): C
   };
 }
 
-/** Optional Phase-2 Base Curve pool descriptor for `/api/base/redeem/quote` (null in Phase 1). */
+/** Optional Phase-2 Base Curve pool descriptor for `/api/base/redeem/quote` (null in Phase 1 or when BASE_CURVE_ENABLED=false). */
 export function optionalBaseCurveDescriptor(env: Env = process.env): CurvePoolDescriptor | null {
+  if (env.BASE_CURVE_ENABLED === "false") return null;
   try {
     const full = loadBaseBridgeBase(env);
     return baseCurveDescriptorFromBindings(full.bindings);
@@ -435,14 +547,34 @@ export function optionalBaseCurveDescriptor(env: Env = process.env): CurvePoolDe
   }
 }
 
-/** Reads Ethereum head block number (best-effort helper for CCTP V2 Fast-attestation `expirationBlock` check). */
-export async function readBaseEthBlockNumber(ethRpcUrl: string): Promise<bigint> {
-  return createBaseEthRpcClient(ethRpcUrl).getBlockNumber();
+/** Reads Ethereum head block number (destination chain for Base -> Ethereum CCTP V2 Fast-attestation `expirationBlock`). */
+export async function readBaseEthBlockNumber(ethRpcUrl: string, signal?: AbortSignal): Promise<bigint> {
+  await ensureBaseRpcChainId(ethRpcUrl, BASE_BRIDGE.ethereumChain, signal);
+  return createBaseEthRpcClient(ethRpcUrl, signal).getBlockNumber();
+}
+
+/** Reads Base head block number (destination chain for Ethereum -> Base CCTP V2 Fast-attestation `expirationBlock`). */
+export async function readBaseBlockNumber(baseRpcUrl: string, signal?: AbortSignal): Promise<bigint> {
+  await ensureBaseRpcChainId(baseRpcUrl, BASE_BRIDGE.baseChain, signal);
+  return createBaseRpcClient(baseRpcUrl, signal).getBlockNumber();
 }
 
 /** Reads Base `MessageTransmitterV2.usedNonces(bytes32)` (`0x81D40F21F12A8F0E3252Bccb954D722d4c464B64`) to report `baseMinted`. */
-export async function readBaseCctpNonceUsed(baseRpcUrl: string, nonce: Hex): Promise<boolean> {
-  const used = await createBaseRpcClient(baseRpcUrl).readContract({
+export async function readBaseCctpNonceUsed(baseRpcUrl: string, nonce: Hex, signal?: AbortSignal): Promise<boolean> {
+  await ensureBaseRpcChainId(baseRpcUrl, BASE_BRIDGE.baseChain, signal);
+  const used = await createBaseRpcClient(baseRpcUrl, signal).readContract({
+    address: BASE_BRIDGE.messageTransmitterV2,
+    abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+    functionName: "usedNonces",
+    args: [nonce],
+  });
+  return used !== 0n;
+}
+
+/** Reads Ethereum `MessageTransmitterV2.usedNonces(bytes32)` to report whether a Base -> Ethereum CCTP burn was executed/recovered. */
+export async function readEthCctpNonceUsed(ethRpcUrl: string, nonce: Hex, signal?: AbortSignal): Promise<boolean> {
+  await ensureBaseRpcChainId(ethRpcUrl, BASE_BRIDGE.ethereumChain, signal);
+  const used = await createBaseEthRpcClient(ethRpcUrl, signal).readContract({
     address: BASE_BRIDGE.messageTransmitterV2,
     abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
     functionName: "usedNonces",
@@ -452,8 +584,9 @@ export async function readBaseCctpNonceUsed(baseRpcUrl: string, nonce: Hex): Pro
 }
 
 /** Reads Ethereum LMV & reserve-loss exit freeze state for Base panels (`SIM-ORACLE-LMV-01` / `WEB-D02`). */
-export async function readBaseEthereumSettlementFreeze(ethRpcUrl: string): Promise<SettlementFreeze> {
-  const client = createBaseEthRpcClient(ethRpcUrl);
+export async function readBaseEthereumSettlementFreeze(ethRpcUrl: string, signal?: AbortSignal): Promise<SettlementFreeze> {
+  await ensureBaseRpcChainId(ethRpcUrl, BASE_BRIDGE.ethereumChain, signal);
+  const client = createBaseEthRpcClient(ethRpcUrl, signal);
   const block = await client.getBlockNumber();
   const reader: BridgeReader = {
     chainId: BASE_BRIDGE.ethereumChain,
@@ -480,6 +613,11 @@ export type BaseIrisStatus =
     finalityThresholdExecuted: number;
     expirationBlock: string;
     baseMinted?: boolean;
+    ethereumExecuted?: boolean;
+    composer?: Address;
+    hookData?: Hex;
+    amountUsdc?: string;
+    returnNativeFeeWei?: string;
   };
 
 /** Dedicated bounded fetch for Circle Iris V2 that returns HTTP 404 directly (unlike `bridgeFetch`, which throws on 404). */
@@ -541,6 +679,9 @@ type ValidatedIrisMessage = {
   expirationBlock: bigint;
   messageSender: string;
   mintRecipient: string;
+  destinationCaller: string;
+  amount: bigint;
+  hookData: Hex;
 };
 
 function validateIrisMessageEntry(
@@ -570,6 +711,11 @@ function validateIrisMessageEntry(
   const nonce = wordAt(messageHex, 12);
   const finalityThresholdExecuted = u32At(messageHex, 144);
   const expirationBlock = BigInt(wordAt(messageHex, 344));
+  const amount = BigInt(wordAt(messageHex, 216));
+  const destinationCaller = wordAt(messageHex, 108);
+  const hookData = (byteLen > CCTP_MIN_BURN_MESSAGE_BYTES
+    ? `0x${messageHex.slice(2 + CCTP_MIN_BURN_MESSAGE_BYTES * 2).toLowerCase()}`
+    : "0x") as Hex;
   if (
     u32At(messageHex, 0) !== 1 ||
     u32At(messageHex, 4) !== sourceDomain ||
@@ -578,9 +724,9 @@ function validateIrisMessageEntry(
     ZERO_HASH.test(nonce) ||
     wordAt(messageHex, 44) !== messengerWord ||
     wordAt(messageHex, 76) !== messengerWord ||
-    (sourceDomain === 0 && !ZERO_HASH.test(wordAt(messageHex, 108))) ||
+    (sourceDomain === 0 && !ZERO_HASH.test(destinationCaller)) ||
     wordAt(messageHex, 152) !== burnTokenWord ||
-    BigInt(wordAt(messageHex, 216)) === 0n
+    amount === 0n
   ) {
     throw new BridgeUnavailable("Circle Iris V2 message header did not match expected CCTP V2 domains.");
   }
@@ -589,7 +735,6 @@ function validateIrisMessageEntry(
       throw new BridgeUnavailable("Circle Iris V2 redeem message carried unexpected hookData.");
     }
     const minFin = u32At(messageHex, 140);
-    const amount = BigInt(wordAt(messageHex, 216));
     const maxFee = BigInt(wordAt(messageHex, 280));
     const feeExecuted = BigInt(wordAt(messageHex, 312));
     if (
@@ -609,6 +754,9 @@ function validateIrisMessageEntry(
     expirationBlock,
     messageSender: wordAt(messageHex, 248),
     mintRecipient: wordAt(messageHex, 184),
+    destinationCaller,
+    amount,
+    hookData,
   };
 }
 
@@ -660,6 +808,7 @@ export function baseStatusClientKey(
 export function checkBaseRedeemStatusRateLimit(
   clientKey: string,
   now = Date.now(),
+  maxPerMinute = BASE_STATUS_RATE_MAX,
 ): {allowed: boolean; retryAfterSec: number} {
   const cutoff = now - BASE_STATUS_RATE_WINDOW_MS;
   if (!baseStatusRateBuckets.has(clientKey) && baseStatusRateBuckets.size >= BASE_STATUS_RATE_MAX_BUCKETS) {
@@ -679,7 +828,7 @@ export function checkBaseRedeemStatusRateLimit(
   }
   const history = (baseStatusRateBuckets.get(clientKey) ?? []).filter((ts) => ts > cutoff);
   baseStatusRateBuckets.delete(clientKey);
-  if (history.length >= BASE_STATUS_RATE_MAX) {
+  if (history.length >= maxPerMinute) {
     baseStatusRateBuckets.set(clientKey, history);
     const oldest = history[0]!;
     return {
@@ -690,6 +839,23 @@ export function checkBaseRedeemStatusRateLimit(
   history.push(now);
   baseStatusRateBuckets.set(clientKey, history);
   return {allowed: true, retryAfterSec: 0};
+}
+
+/** Shared per-IP sliding-window rate-limit guard for Base, BSC & Solana quote/read/RPC routes. */
+export function checkBridgeRouteRateLimit(
+  request: Request,
+  bucket: string,
+  maxPerMinute = 60,
+  now = Date.now(),
+  env: Env = process.env,
+): Response | null {
+  const key = `${bucket}:${baseStatusClientKey(request, env)}`;
+  const limit = checkBaseRedeemStatusRateLimit(key, now, maxPerMinute);
+  if (limit.allowed) return null;
+  return Response.json(
+    {ok: false, message: "Too many requests; slow down and retry shortly."},
+    {status: 429, headers: {...BRIDGE_RESPONSE_HEADERS, "retry-after": String(limit.retryAfterSec)}},
+  );
 }
 
 export function resetBaseRedeemStatusRateLimits(): void {
@@ -706,13 +872,25 @@ export async function fetchBaseIrisStatus(
   sourceDomain: 0 | 6,
   txHash: string,
   fetchFn: typeof fetch = irisFetch,
-  filter?: {composer?: Address; owner?: Address; currentSourceBlock?: bigint},
+  filter?: {
+    composer?: Address;
+    allowedComposers?: readonly Address[];
+    owner?: Address;
+    /** Destination-chain head block number (`expirationBlock` is enforced against destination `block.number` per Circle CCTP V2). */
+    currentDestinationBlock?: bigint;
+    signal?: AbortSignal;
+  },
 ): Promise<BaseIrisStatus> {
   if (!TX_HASH.test(txHash) || ZERO_HASH.test(txHash)) throw new Error("Invalid transaction hash.");
   const url = `${irisOrigin}/v2/messages/${sourceDomain}?transactionHash=${txHash.toLowerCase()}`;
   let response: Response;
   try {
-    response = await fetchFn(url, {method: "GET", headers: {accept: "application/json"}, redirect: "error"});
+    response = await fetchFn(url, {
+      method: "GET",
+      headers: {accept: "application/json"},
+      redirect: "error",
+      ...(filter?.signal ? {signal: filter.signal} : {}),
+    });
   } catch (err) {
     if (err instanceof BridgeUnavailable) throw err;
     throw new BridgeUnavailable("Circle Iris V2 attestation service is unavailable.");
@@ -755,39 +933,70 @@ export async function fetchBaseIrisStatus(
         item.message,
         item.attestation,
         sourceDomain,
-        sourceDomain === 0 && Boolean(filter?.composer),
+        sourceDomain === 0 && Boolean(filter?.composer || filter?.allowedComposers?.length),
       );
       complete.push({message: item.message as Hex, attestation: item.attestation as Hex, ...parsed});
     } catch (err) {
-      if (filter?.composer && err instanceof BridgeUnavailable) {
-        // Ignore non-Base or non-matching sibling CCTP burns in multi-burn Ethereum transactions.
+      if ((filter?.composer || filter?.allowedComposers?.length) && err instanceof BridgeUnavailable) {
+        // Ignore non-Base or non-matching sibling CCTP burns in multi-burn transactions.
         continue;
       }
       throw err;
     }
   }
   if (complete.length === 0) {
-    if (filter?.composer && !sawPending && body.messages.length > 0) {
-      throw new BridgeUnavailable("Circle Iris V2 response did not contain a message from the configured BaseRedeemComposer.");
+    if ((filter?.composer || filter?.allowedComposers?.length) && !sawPending && body.messages.length > 0) {
+      throw new BridgeUnavailable("Circle Iris V2 response did not contain a message matching the configured Base composer.");
     }
     return {status: "pending"};
   }
 
   let selected: (ValidatedIrisMessage & {message: Hex; attestation: Hex});
-  if (filter?.composer) {
-    const composerWord = baseRecipientWord(filter.composer).toLowerCase();
+  let matchedComposer: Address | undefined;
+  if (sourceDomain === 0 && (filter?.composer || filter?.allowedComposers?.length)) {
+    const list = filter.composer ? [filter.composer] : filter.allowedComposers!;
+    const byWord = new Map(list.map((c) => [baseRecipientWord(c).toLowerCase(), c]));
     const ownerWord = filter.owner ? baseRecipientWord(filter.owner).toLowerCase() : null;
     const matches = complete.filter(
-      (entry) => entry.messageSender === composerWord && (ownerWord === null || entry.mintRecipient === ownerWord),
+      (entry) => byWord.has(entry.messageSender) && (ownerWord === null || entry.mintRecipient === ownerWord),
     );
     if (matches.length === 1) {
       selected = matches[0]!;
+      matchedComposer = byWord.get(selected.messageSender);
     } else if (matches.length > 1) {
-      throw new BaseIrisAmbiguousError("Circle Iris V2 returned multiple Base redemption burns for this transaction; specify owner to disambiguate.");
+      throw new BaseIrisAmbiguousError("Circle Iris V2 returned multiple Base burns for this transaction; specify owner to disambiguate.");
     } else if (sawPending) {
       return {status: "pending"};
     } else {
-      throw new BridgeUnavailable("Circle Iris V2 response did not contain a matching message from the configured BaseRedeemComposer.");
+      throw new BridgeUnavailable("Circle Iris V2 response did not contain a matching message from the configured Base composer.");
+    }
+  } else if (sourceDomain === 6 && filter?.allowedComposers?.length) {
+    // Base -> Ethereum CCTP V2 buy/mint burns pin BOTH mintRecipient and destinationCaller to the Ethereum composer.
+    const byWord = new Map(filter.allowedComposers.map((c) => [baseRecipientWord(c).toLowerCase(), c]));
+    const ownerWord = filter.owner ? baseRecipientWord(filter.owner).toLowerCase() : null;
+    const matches = complete.filter((entry) => {
+      if (!byWord.has(entry.mintRecipient)) return false;
+      if (entry.destinationCaller !== entry.mintRecipient) return false;
+      const hookBytes = (entry.hookData.length - 2) / 2;
+      if (hookBytes !== 96 && hookBytes !== 128) return false;
+      if (ownerWord !== null) {
+        // 96-byte deposit hookData: [recipient(0..32), minShares(32..64), deadline(64..96)]
+        // 128-byte buy hookData:    [routeId(0..32), recipient(32..64), minShares(64..96), deadline(96..128)]
+        const recipientOffset = hookBytes === 96 ? 0 : 32;
+        const recipientWord = `0x${entry.hookData.slice(2 + recipientOffset * 2, 2 + (recipientOffset + 32) * 2).toLowerCase()}`;
+        if (recipientWord !== ownerWord && entry.messageSender !== ownerWord) return false;
+      }
+      return true;
+    });
+    if (matches.length === 1) {
+      selected = matches[0]!;
+      matchedComposer = byWord.get(selected.mintRecipient);
+    } else if (matches.length > 1) {
+      throw new BaseIrisAmbiguousError("Circle Iris V2 returned multiple Base purchase burns for this transaction.");
+    } else if (sawPending) {
+      return {status: "pending"};
+    } else {
+      throw new BridgeUnavailable("Circle Iris V2 response did not contain a burn targeting a configured Base composer.");
     }
   } else if (complete.length > 1) {
     throw new BaseIrisAmbiguousError("Circle Iris V2 returned multiple complete CCTP burns for this transaction.");
@@ -795,13 +1004,13 @@ export async function fetchBaseIrisStatus(
     selected = complete[0]!;
   }
 
-  // WEB-E04: Fast Transfer attestations carry an `expirationBlock`; once reached, MessageTransmitterV2 rejects them
-  // until Circle re-attests at Standard finality (2000). Never report an expired Fast attestation as `"complete"`.
+  // WEB-E04: Fast Transfer attestations carry a destination-chain `expirationBlock`; once reached on the
+  // destination chain, MessageTransmitterV2 rejects them until re-attested at Standard finality (2000).
   if (
     selected.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality &&
     selected.expirationBlock > 0n &&
-    filter?.currentSourceBlock !== undefined &&
-    filter.currentSourceBlock >= selected.expirationBlock
+    filter?.currentDestinationBlock !== undefined &&
+    filter.currentDestinationBlock >= selected.expirationBlock
   ) {
     return {status: "expired", expirationBlock: selected.expirationBlock.toString()};
   }
@@ -813,6 +1022,8 @@ export async function fetchBaseIrisStatus(
     nonce: selected.nonce,
     finalityThresholdExecuted: selected.finalityThresholdExecuted,
     expirationBlock: selected.expirationBlock.toString(),
+    ...(matchedComposer ? {composer: matchedComposer} : {}),
+    ...(sourceDomain === 6 ? {hookData: selected.hookData, amountUsdc: selected.amount.toString()} : {}),
   };
 }
 

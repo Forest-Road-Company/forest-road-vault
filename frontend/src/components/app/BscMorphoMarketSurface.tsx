@@ -7,7 +7,7 @@
  * writes through the connected wallet's own BNB Chain provider.
  */
 import Link from "next/link";
-import {useRef, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {useAccount} from "wagmi";
 import {decodeFunctionResult, encodeFunctionData, formatUnits, type Address, type Hex} from "viem";
@@ -66,7 +66,13 @@ export function bscMarketDisabledReason(o: {action: MarketAction; snapshot?: Bsc
 }
 
 /** `onBusyChange` (Corrovera BP-W3-02): reports a pending transaction to the network tabs above. */
-export function BscMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boolean) => void} = {}) {
+export function BscMorphoMarketSurface({
+  onBusyChange,
+  active = true,
+}: {
+  onBusyChange?: (busy: boolean) => void;
+  active?: boolean;
+} = {}) {
   const {address: wallet, chainId, connector} = useAccount();
   const cache = useQueryClient();
   const [action, setAction] = useState<MarketAction>("supplyCollateral");
@@ -76,14 +82,48 @@ export function BscMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: bo
   const [couponAccepted, setCouponAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const locked = useRef(false);
+  const submitGenRef = useRef(0);
+  const walletRef = useRef(wallet);
   const [preparing, setPreparing] = useState(false);
-  const flow = useBscWriteFlow();
-  const now = useNowSeconds(1_000);
-  const configQuery = useQuery({queryKey: ["bsc-morpho-config"], queryFn: loadBscMarket, staleTime: 0, retry: 1, ...BSC_MARKET_POLL});
+  const flow = useBscWriteFlow(wallet);
+  const walletScope = wallet?.toLowerCase() ?? "";
+  const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
+  if (prevWalletScope !== walletScope) {
+    setPrevWalletScope(walletScope);
+    setAmount("");
+    setAll(false);
+    setRiskAccepted(false);
+    setCouponAccepted(false);
+    setError(null);
+    setPreparing(false);
+  }
+  useEffect(() => {
+    walletRef.current = wallet;
+    submitGenRef.current += 1;
+    locked.current = false;
+  }, [wallet]);
+  useEffect(() => () => { submitGenRef.current += 1; }, []);
+  const now = useNowSeconds(1_000, active);
+  const configQuery = useQuery({
+    queryKey: ["bsc-morpho-config"],
+    queryFn: loadBscMarket,
+    enabled: active,
+    staleTime: 0,
+    retry: 1,
+    ...BSC_MARKET_POLL,
+    refetchInterval: active ? BSC_MARKET_POLL.refetchInterval : false,
+  });
   const loaded = configQuery.data;
   const launch = !configQuery.isError ? loaded?.launch ?? CLOSED_BSC_MARKET_LAUNCH : CLOSED_BSC_MARKET_LAUNCH;
-  const marketQuery = useQuery({queryKey: ["bsc-morpho-market", loaded?.config.marketId ?? null, wallet ?? null],
-    queryFn: () => readBscMorphoMarket(bscReadClient(), loaded!.config, wallet), enabled: !!loaded, ...BSC_MARKET_POLL, staleTime: 10_000, retry: 1});
+  const marketQuery = useQuery({
+    queryKey: ["bsc-morpho-market", loaded?.config.marketId ?? null, wallet ?? null],
+    queryFn: () => readBscMorphoMarket(bscReadClient(), loaded!.config, wallet),
+    enabled: active && !!loaded,
+    ...BSC_MARKET_POLL,
+    refetchInterval: active ? BSC_MARKET_POLL.refetchInterval : false,
+    staleTime: 10_000,
+    retry: 1,
+  });
   const displayNow = now === null ? null : now * 1_000 + 999;
   const fresh = !!marketQuery.data && !marketQuery.isError && displayNow !== null && isMarketQuoteCurrent(marketQuery.data, displayNow) && displayNow - marketQuery.data.readAt < 30_000;
   const snapshot = fresh ? marketQuery.data : undefined;
@@ -116,13 +156,20 @@ export function BscMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: bo
 
   async function submit() {
     if (disabledReason || busy || locked.current || !wallet || !loaded) return;
+    const submitGen = ++submitGenRef.current;
+    const submitWallet = wallet;
+    const isCurrentSubmit = () =>
+      submitGenRef.current === submitGen &&
+      walletRef.current?.toLowerCase() === submitWallet.toLowerCase();
     locked.current = true; setPreparing(true); setError(null);
     try {
       const fresh = await loadBscMarket();
+      if (!isCurrentSubmit()) return;
       if (fresh.config.marketId !== loaded.config.marketId) throw new Error("The configured market changed. Refresh before continuing.");
       const read = bscReadClient();
-      const current = await readBscMorphoMarket(read, fresh.config, wallet);
-      const reason = bscMarketDisabledReason({action, snapshot: current, launch: fresh.launch, wallet, onBsc: true, amount: parsed, all, riskAccepted, couponAccepted});
+      const current = await readBscMorphoMarket(read, fresh.config, submitWallet);
+      if (!isCurrentSubmit()) return;
+      const reason = bscMarketDisabledReason({action, snapshot: current, launch: fresh.launch, wallet: submitWallet, onBsc: true, amount: parsed, all, riskAccepted, couponAccepted});
       if (reason) throw new Error(reason);
       assertMarketQuoteCurrent(current);
       const a = current.account!;
@@ -137,20 +184,24 @@ export function BscMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: bo
         throw new Error("The approval state changed; check the button and try again.");
       }
       const token = isCollateralAction(action) ? BSC_MORPHO.collateralToken : BSC_MORPHO.loanToken;
-      const target = marketAction(action, repayAll || withdrawAll ? 0n : parsed!, wallet,
+      const target = marketAction(action, repayAll || withdrawAll ? 0n : parsed!, submitWallet,
         repayAll ? a.position.borrowShares : withdrawAll ? a.position.supplyShares : 0n, bscMarketTarget(fresh.config));
       const call = approve
         ? {to: token, value: 0n, data: encodeFunctionData({abi: MARKET_TOKEN_ABI, functionName: "approve", args: [BSC_MORPHO.address, currentApproval]})}
         : {to: target.address, value: 0n, data: encodeFunctionData(target as Parameters<typeof encodeFunctionData>[0])};
-      await flow.run({call, account: wallet, provider: await provider(), read, describeError: bscMarketErrorMessage,
+      const p = await provider();
+      if (!isCurrentSubmit()) return;
+      await flow.run({call, account: submitWallet, provider: p, read, describeError: bscMarketErrorMessage,
         checkResult: approve ? (data: Hex) => {
           if (decodeFunctionResult({abi: MARKET_TOKEN_ABI, functionName: "approve", data}) !== true) throw new Error("The approval simulation did not confirm success.");
         } : undefined,
         assertBeforeWallet: () => assertMarketQuoteCurrent(current),
-        onSuccess: () => {void cache.invalidateQueries({queryKey: ["bsc-morpho-market"]}); if (!approve) {setAmount(""); setAll(false);}}});
+        onSuccess: () => {void cache.invalidateQueries({queryKey: ["bsc-morpho-market"]}); if (!approve && isCurrentSubmit()) {setAmount(""); setAll(false);}}});
     } catch (e) {
-      setError(bscMarketErrorMessage(e));
-    } finally {locked.current = false; setPreparing(false);}
+      if (isCurrentSubmit()) setError(bscMarketErrorMessage(e));
+    } finally {
+      if (isCurrentSubmit()) {locked.current = false; setPreparing(false);}
+    }
   }
 
   if (configQuery.isError) return <section aria-label="BNB Chain market" className="border-y border-line-strong py-6">
@@ -171,13 +222,13 @@ export function BscMorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: bo
         <Metric label="Lending APR · variable" value={snapshot ? apr(snapshot.supplyRate) : "—"} />
         <Metric label="Borrowing APR · variable" value={snapshot ? apr(snapshot.rate) : "—"} />
       </dl>
-      <p className="mt-5 text-xs text-ink-faint">{fresh ? `Read at BNB Chain block ${snapshot!.block.toLocaleString()}. Displayed rates are averages since the market's last update and change with utilization.` : notCreated ? "This market has not been created on Morpho yet." : "Current market figures are unavailable. Refresh before making a decision."}</p>
+      <p className="mt-5 text-xs text-ink-faint">{fresh ? `Read at BNB Chain block ${snapshot!.block.toLocaleString("en-US")}. Displayed rates are averages since the market's last update and change with utilization.` : notCreated ? "This market has not been created on Morpho yet." : "Current market figures are unavailable. Refresh before making a decision."}</p>
     </section>
     {o ? o.status === "live"
       ? <p role="status" className="text-sm text-ink-muted">sUSDfr price on BNB Chain: {fmtAmount(o.value, 18, 6)} USDT, read on Ethereum at {iso(o.ethTimestamp)}. It refreshes from Ethereum at least every six hours and is refused after 36 hours.</p>
       : <div role="alert" className="border-l-2 border-warn pl-4 text-sm leading-relaxed">{oracleStateMessage(o)} While it lasts nobody can be liquidated and interest keeps accruing; at full utilisation a position at 80% LTV passes the 86% limit after between about 3 and 24 days, depending on the rate. You can still repay, add collateral and withdraw lent USDT, subject to liquidity. New lending and borrowing are closed on this page.</div> : null}
     {wallet && !onBsc ? <div role="status" className="border-l-2 border-accent pl-4 text-sm text-ink-muted">Switch your wallet to BNB Chain to manage this position.
-      <button type="button" className="u-link ml-2 text-accent" onClick={() => {setError(null); void provider().then(switchToBsc).catch(e => setError(bscMarketErrorMessage(e)));}}>Switch to BNB Chain</button></div> : null}
+      <button type="button" disabled={busy} className="u-link ml-2 text-accent disabled:opacity-40" onClick={() => {setError(null); void provider().then(switchToBsc).catch(e => setError(bscMarketErrorMessage(e)));}}>Switch to BNB Chain</button></div> : null}
     {marketQuery.isError && !notCreated ? <div role="alert" className="text-sm text-danger">Market data could not be verified. No balances have been assumed. <button type="button" className="u-link" onClick={() => void marketQuery.refetch()}>Retry</button></div> : null}
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <section className="market-console__action panel min-w-0 p-6 sm:p-8" aria-label="Manage BNB Chain market position">

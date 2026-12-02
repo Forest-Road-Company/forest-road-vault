@@ -1,120 +1,123 @@
 # Forest Road Vault
 
-Forest Road Vault is a real-world-credit protocol built around identified credit facilities,
-continuous recognition of earned cash and PIK interest, and a three-layer loss cascade: curator
-capital, the protocol backstop (`sGROVE`), then senior principal (`sUSDfr`).
+Forest Road Vault is a real-world-credit protocol. On Ethereum it accepts canonical USDC, issues
+USDfr against recognized backing, and routes earned interest to the sUSDfr vault (24 decimals).
+Identified off-chain facilities sit behind a three-layer loss cascade: curator first-loss capital,
+sGROVE coverage, then senior principal.
 
-This public repository contains the verified Ethereum V2 genesis source (`contracts/src/`), the
-pre-deployment BNB Smart Chain credit-protocol source (`bsc/contracts/`), the Solana curator-vault
-program (`solana/curator-vault/`), their reviewable tests and build inputs, public architecture
-and security specifications (`ADR/`, `docs/`, `SECURITY.md`, `PHASE_A_ARCHITECTURE.md`), and the
-current Next.js application (`frontend/`). It is a curated source release assembled by explicit
-allowlist from private engineering repositories. Operational runbooks, signing material, mainnet
-role topology scripts, keeper/bot infrastructure, and raw working evidence remain outside the
-public tree.
+Off-chain facts enter through an m-of-n attestation oracle. The contracts enforce quorum, payload
+binding, expiry and replay protection; they cannot independently verify legal documents or
+real-world payments.
 
-## Deployment status (updated 2 December 2026)
+> **Regulatory notice (Directive 6):** Nothing in this repository is a securities-law
+> representation or an offer to sell any instrument; token characterization is a matter for counsel.
 
-| System | Status |
-|---|---|
-| **Ethereum V2** | Live on Ethereum mainnet (deployed September 2026, block `26,006,832`) with continuous cash and PIK accrual active from genesis and 16 active performing facilities (`11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans at block `26,530,474`). Live venues include Morpho Blue USDC/sUSDfr (`/markets`), Uniswap v4 (`USDfr/USDC` and `sUSDfr/USDC`) and Pendle SY wrappers. **Provenance note:** `contracts/src/` in this repository preserves the verified compiling 20 September 2026 V2 genesis snapshot (`8bb9a658`); subsequent governance upgrades (`FRV-005`–`FRV-010`, `ADR-0040`, `SUSDfrExitValueOracle`), Stage 1 release-history monitor (executed 29 November 2026, `0x8344...6b3e`), and the staged November 2026 LMV Stage 2 runtimes (`ee9b228a` + post-Facility-16 `LMVReleaseGuardV2` `0xF079...Ab88`) are verified `exact_match` on Sourcify. **Open findings:** `LMV-09` and `LMV-18` remain **Open** on live proxies pending Stage 2 governance execution (Stage 2 proposal `0x9392...3c1a` submitted 30 November 2026 in `0x6f4d...1719`, voted **FOR** `1B GROVE` on 1 December 2026 in `0x3783...284a`, earliest queue 3 December 20:30 UTC, earliest execution 5 December 2026 20:30 UTC); off-chain `FRV-NEW-02` (`ee9b228a` liquidation bot) was rolled out and live-verified on 25 November 2026 and is retained **Open** in the register pending independent Corrovera confirmation. See [Live Deployment Status](https://forestroadvault.com/docs/status) and the [Audit Register](https://forestroadvault.com/docs/audit). |
-| **Base Mainnet** | `FRV-BASE-01` executed 29 November 2026 (`0x54f5...c94d`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), and Morpho Blue 86% market (`0xfd1b...826e`) are live on chain. Companion gas-limit updates (`FRV-BASE-02`) execute 5-6 December 2026; all Base website switches remain default OFF until post-Stage-2 activation. |
-| **BNB Smart Chain** | **Two distinct surfaces:** (1) The Phase 1 Ethereum↔BSC LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` ↔ `SUSDfrOFT`, `ADR/0045`) launched in November 2026, with companion `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) executing 6 December 2026 (all BSC website switches default OFF); (2) the separate standalone BSC credit protocol under `bsc/contracts/` (`ADR/0037`) has **not** been deployed to BSC mainnet. See `bsc/README.md`. |
-| **Solana (Day-0 paused bridge & devnet curator vault)** | **Two distinct surfaces:** (1) Solana Native Stack Day-0 paused bridge programs (`susdfr_rate_receiver` `3aGd4sDx...`, paused `susdfr_oft` `9sdSA6pd...`, SPL `sUSDfr` mint `9NEJopis...`, handed off to 5-day Squads v4 Vault `4GTKuxTk...zk4P7`, plus four paused Sourcify-verified Ethereum Solana-bridge contracts) deployed 2 December 2026 ahead of timelocked proposal `FRV-SOL-01` (all Solana website switches default OFF); (2) the separate Solana curator subscription vault program (`solana/curator-vault/`) remains active on Solana devnet at `3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh` (committed 475,824-byte ELF SHA-256 `c3f365f888cda2daf06bbf8339c7e8ea89cd090b2dac030367f346e78f3b450e`, IDL SHA-256 `0f3c9bab4669da0f45a804bf97419c7957c836b9d384fe585a4ad0d61b9661e5`) with no mainnet curator-vault deployment. |
-| **Frontend** | Current production source under `frontend/` (synced 2 December 2026 from private commit `0d686227`). Includes Base & BSC multi-venue Curve/smart routing (`PR #88`), Solana Native Stack UI/API surfaces (`PR #81`, all switches default OFF), and 2 December `/docs/status` refresh. Production builds on `https://forestroadvault.com` expose `/api/revision` binding the served site to its Git commit, route browser JSON-RPC through `/api/rpc`, and persist history/points caches in private Vercel Blob. |
+## Current deployment status (2 December 2026)
 
-Token characterization is a matter for counsel. Nothing in this repository is a securities-law
-representation or represents any instrument as a non-security.
+**Ethereum V2 is live on mainnet** (deployed block `26,006,832`, September 2026) with continuous
+cash and PIK interest accrual active from genesis and bootstrap administration surrendered to
+timelocked governance.
 
-## Repository layout
+| Surface | Status (2 December 2026) |
+| --- | --- |
+| **Ethereum V2 core** | Live on mainnet: 16 active performing facilities (`11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans, `500,001 USDfr` curator first-loss, `10,000 USDfr` sGROVE coverage, `0.00%` net default rate at block `26,530,474`, including Renewables Facility #16 mixed cash+PIK funded 30 Nov). |
+| **Morpho Blue market** | Live USDC/sUSDfr market (`https://forestroadvault.com/markets`, lending/borrowing/Treasury switches ON; `50,009.87 USDC` lent, `7,763.27 USDC` available liquidity on 30 Nov). |
+| **Uniswap v4 & Pendle** | Live `USDfr/USDC` and `sUSDfr/USDC` Uniswap v4 pools plus Pendle SY wrappers (`SY-sUSDfr`, `SY-USDfr`). |
+| **Base Mainnet stack** | `FRV-BASE-01` executed 29 Nov (`0x54f5...c94d`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), and Morpho Blue 86% market (`0xfd1b...826e`) are live on chain with 3 Railway keepers in `BOT_MODE=send`. `FRV-BASE-02` gas bumps execute 5-6 Dec; all Base frontend switches remain OFF until post-Stage-2 activation. |
+| **BNB Smart Chain** | Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`) live since 9 Nov 2026 (`ADR-0045`), with BSC Curve/Morpho & keepers in `watch` mode and `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) executing 6 Dec (all BSC frontend switches OFF). The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |
+| **Solana Mainnet (Day-0 paused) & curator vault** | **Two distinct surfaces:** (1) Solana Native Stack Day-0 paused bridge programs (`susdfr_rate_receiver` `3aGd4sDx...`, paused `susdfr_oft` `9sdSA6pd...`, SPL `sUSDfr` mint `9NEJopis...` on 5-day Squads v4 Vault `4GTKuxTk...zk4P7`, plus 4 paused Sourcify-verified ETH contracts and 4 Railway `watch` keepers) deployed 2 Dec ahead of `FRV-SOL-01` governance (earliest execute 7 Dec; all switches OFF); (2) the separate Solana curator subscription vault (`3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh`, ELF SHA-256 `c3f365f8...`) remains devnet-only. |
+| **Staged LMV upgrade (`ee9b228a`)** | Corrovera delta re-audit `PASS` & hosted CI `66/66` green (24 Nov); all 38 Stage 2 runtimes and post-Facility-16 `LMVReleaseGuardV2` (`0xF079...Ab88`) verified `exact_match` on Sourcify. Stage 1 executed 29 Nov (`0x8344...6b3e`, block `26,523,513`). Stage 2 (`0x9392...3c1a`) submitted 30 Nov (`0x6f4d...1719`) and voted **FOR** 1 Dec (`1B GROVE`, `0x3783...284a`); `queue()` >= 3 Dec 20:30 UTC, `execute()` >= 5 Dec 20:30 UTC. **`LMV-09` and `LMV-18` remain Open** on live proxies until Stage 2 executes (`FRV-NEW-02` deployed & live-verified 25 Nov; retained Open pending external confirmation). Post-Stage-2 US 30/360 accrual candidate passed Corrovera fix-check (`0 C / 0 H / 0 M / 0 L`, 1 Dec) and is held until after Stage 2. |
+| **Addresses & live ops** | Live addresses: `contracts/deployments/1-production-v2.json` and `https://forestroadvault.com/docs/addresses`. Operations manual: `docs/operations/OPERATIONS_MANUAL.md`. |
+| **Website** | Production deploys from `main` via Vercel Git integration (`https://forestroadvault.com`), bound to `VERCEL_GIT_COMMIT_SHA` via `/api/revision` and routing browser JSON-RPC through `/api/rpc`. Base & BSC multi-venue smart routing (`PR #88`, `0e6a2575`) is live with all Base/BSC switches default OFF. |
+
+The configured **USD 100 million value is a bootstrap concentration floor, not a deposit cap**.
+While the real credit book is smaller, it supplies the reference size for borrower, state and
+class exposure limits. It does not permit unbacked minting or bypass a concentration check.
+
+## Continuous interest accounting
+
+Ethereum V2 recognizes earned but unreceived cash and PIK interest continuously from each
+facility's frozen basis (ADR-0038), with mixed cash+PIK support (ADR-0039) and a Timelock-gated
+borrower payout allowlist (ADR-0040). The protocol interest allocation and vault performance fee
+are applied as income streams. Receipt and scheduled PIK capitalization checkpoint the same accrued
+value so it is not counted twice. Default declaration stops further earning and records any
+completed legacy PIK first.
+
+Read paths use constant-time aggregates. Facility lifecycle operations checkpoint before changing
+a basis, rate or earning status. The loss cascade runs curator first-loss, then sGROVE coverage
+(uncapped per event per ADR-0035), then senior principal.
+
+## Assurance and audit history
+
+The public website's **[Audit Register](https://forestroadvault.com/docs/audit)** is the dated
+source for review scope, material findings and current dispositions, spanning:
+
+- **August 2026 V1 external engagements:** Corrovera V1 full audit (`2026-08-16`) and Cantina
+  managed review (`2026-08-27`);
+- **September 2026 dual-chain & curator reviews:** Corrovera dual-chain ensemble (`2026-09-13`, 317
+  unverified single-file claims with recorded limits), diff reviews (`2026-09-17`), and Solana
+  curator-vault audit + 2 re-verifications (`2026-09-20`);
+- **November 2026 Corrovera LMV reviews:** full-system 22-workstream pre-upgrade audit of
+  `1a26a72b` (`2026-11-21`, 0C/0H, `FRV-NEW-01` to `FRV-NEW-07`), delta audit of `58e651f1` (`2026-11-23`),
+  and independent delta re-audit `PASS` on `ee9b228a` (`2026-11-24`, alongside hosted CI Run #753
+  `66/66` green).
+
+Evidence reduces risk; it does not prove that contracts, governance, custody, keepers, signers or
+loan facts cannot fail. Material open items and retained limits include:
+
+- **`LMV-09` & `LMV-18` (Open on live pre-Stage-2 proxies):** fixed in `ee9b228a`; Stage 1
+  executed 29 November 2026, pending Stage 2 governance execution (earliest 5 December 2026
+  20:30 UTC) prior to 21 January 2027;
+- **`FRV-NEW-02` (Rolled out & live-verified 25 Nov; retained Open in external register):**
+  audited `ee9b228a` `liquidation-bot` (`9b678f0d`, `HV-01` `coldReliefGasOverride()` + `JO-08`,
+  Guard V2 & live RPC `stateOverride` verified) deployed on Railway; retained Open pending
+  independent Corrovera confirmation and live liquidation execution;
+- after an extreme loss exhausts all three loss-bearing layers, a sub-USDC-unit rounding remainder
+  (`roundingLossUnabsorbed()`) fails closed until supplied via the rate-limited correction path;
+- both marked-to-market keepers share Railway under an owner-accepted hosting topology; and
+- the module-wide Guardian pause/unpause has fork evidence but no recorded live Safe drill.
+
+## Repository layout (private repository)
 
 ```text
-contracts/              Ethereum V2 genesis contracts (`8bb9a658`), tests, generic scripts & pinned submodules
-bsc/contracts/          Standalone BNB Smart Chain credit-protocol source (unlaunched) & pinned build config
-solana/curator-vault/   Solana program, tests, deterministic build inputs & public devnet evidence
-frontend/               Next.js application, /api/rpc proxy, contract interfaces & public docs/audit register
-ADR/                    Architecture Decision Records (0001–0048) suitable for public review
-docs/                   Threat model, access-control matrix, invariants, formal-methods & recovery specs
-audit-reports/          Published historical August 2026 V1 external audit PDFs (see audit-reports/README.md)
+contracts/                 Ethereum Solidity contracts, Foundry tests, scripts and deployment manifests
+frontend/                  Next.js application, /api/rpc proxy, Blob stores and public docs
+ADR/                       Architecture Decision Records (0001-0048)
+docs/                      Security specs, runbooks, operations manual (private) and remediation archives
+solana/curator-vault/      Solana curator-vault Anchor program, tests and devnet evidence
+config/                    Privilege topology and funding-recipient allowlist
+tools/                     Build, release, threat-model, origination and public-export tooling
+queue-keeper/              RedemptionQueue settlement keeper (AWS KMS signer)
+mtm-keeper/                Marked-to-market Class 5 keepers (A & B)
+mtm-feed/                  Private MTM bundle feed
+valuation-renewer/         Class 5 daily valuation renewal policy & Lambda signer
+liquidation-bot/           Morpho USDC/sUSDfr liquidation bot (AWS KMS signer)
+activity-keeper/           On-chain activity watcher, Telegram alerts & PIK payoff CLI
+keeper-receivers/          Alert/heartbeat/pause webhook receiver (Postgres-backed)
+frv007-executor/           FRV-007 historical proposal executor
+governance-executor/       FRV-008 historical proposal executor
+handoff/                   Origination, attester KMS, Railway and DeFiLlama handoff docs
 ```
 
-The BSC package reuses the exact dependency revisions pinned as root contract submodules. Its
-public `foundry.toml` and `remappings.txt` only redirect dependency paths to those shared pins; its
-Solidity source is unchanged from the reviewed BSC commit recorded in `bsc/README.md`.
+The public repository (`Forest-Road-Company/forest-road-vault`) is exported strictly by allowlist
+via `tools/publish-public-repo.mjs` (`CLAUDE.md §4.3.1`). Secrets belong in environment variables
+and must never be committed. Mainnet deployment, governance and value movement are human-controlled
+operations; a passing local test does not authorize them.
 
-## Security posture
+## Building and testing
 
-The repository publishes the threat model (`docs/threat-model.md`), access-control matrix
-(`docs/access-control-matrix.md`), invariant specification (`docs/invariants.md`), formal-methods
-scope (`docs/formal-methods-amenability.md`), architecture decisions (`ADR/`), source, and tests
-that do not depend on withheld operational scripts. The web application renders the complete dated
-review register at `https://forestroadvault.com/docs/audit` and live status at
-`https://forestroadvault.com/docs/status`.
+Solidity uses Foundry with solc 0.8.30, optimizer runs 100, Cancun and no IR:
 
-This source release is not an unqualified production clearance for any network. Open findings
-(`LMV-09`, `LMV-18`, `FRV-NEW-02`), counsel review, per-asset admission review, authority setup,
-and chain-specific external reviews remain explicit release controls. For Solana, production
-Squads, the emergency signer, counsel review, and a specialist Solana review remain pre-mainnet
-gates.
-
-See [SECURITY.md](SECURITY.md) or email **jevans@forestroad.com** to report suspected defects
-privately. Test against your own deployment, a testnet, or a local fork. Do not test against live
-assets or degrade public services.
-
-## What is deliberately withheld
-
-| Withheld | Reason |
-|---|---|
-| Mainnet deployment, validation, handover, and upgrade transaction scripts | They expose live role topology, CREATE ordering, and operational sequencing. Generic build and local-validation helpers required by the published tests are included. |
-| Tests that import withheld scripts | Solidity compilation is all-or-nothing. The publisher excludes tests whose imports depend on withheld scripts so the published suite compiles cleanly. |
-| Mainnet control-wallet probes, deployment manifests, and ceremony receipts | These are operational records. Deployed Ethereum bytecode and upgrades remain verified on Etherscan and Sourcify. |
-| Keeper services, liquidation bot, private bundle feeds, and launch/incident runbooks | They disclose relay, credential-boundary, and response details unrelated to reviewing contract logic. |
-| Raw working reports and remediation archives | They contain reproduction and operational detail beyond the curated public review register (`audit-reports/` retains only the two owner-carved-out August 2026 V1 PDFs). |
-| Solana signing and deployment entrypoints | The public package includes program source, deterministic build tooling, tests, canonical artifact, and read-only devnet evidence. |
-
-No `.env` file, private key, mnemonic, KMS credential, or signing payload is part of this release.
-
-## Build and test
-
-Initialize the pinned dependencies first:
-
-```sh
-git submodule update --init --recursive
-```
-
-Ethereum V2 (genesis source closure):
-
-```sh
+```bash
 cd contracts
 forge build
-forge test --offline
+forge test -j 4
 ```
 
-Some fork suites additionally require explicitly configured RPC endpoints. The published tree omits
-tests whose only path to compilation imports a withheld operational script.
+The website runs type-check, lint, logic, contract-UI sync, Vitest render, 229 sequential mutation
+controls, webpack bundle secret scan and server route suites:
 
-BNB Smart Chain source:
-
-```sh
-cd bsc/contracts
-forge build --sizes
-```
-
-Solana curator vault:
-
-```sh
-cd solana/curator-vault
-npm ci
-npm run build:program
-npm run test:program
-npm run test:surface
-npm run test:ops
-npm run typecheck
-```
-
-Frontend:
-
-```sh
+```bash
 cd frontend
 npm ci
 npx tsc --noEmit
@@ -122,11 +125,18 @@ npm run lint
 npm test
 npm run test:mutations
 npm run test:server
+npm run build
 ```
 
-See `frontend/README.md` for production environment variables (`NEXT_PUBLIC_RPC_URL=/api/rpc`,
-`RPC_PROXY_UPSTREAM_URL`, `BLOB_READ_WRITE_TOKEN`, `VERCEL_GIT_COMMIT_SHA`). Browser configuration
-is public by construction; secrets do not belong in `NEXT_PUBLIC_*` variables.
+See `frontend/README.md` and `frontend/.env.example` for production build variables. Every
+`NEXT_PUBLIC_*` value is compiled into the browser bundle and must never contain a secret.
+
+## Reporting a vulnerability
+
+See [SECURITY.md](SECURITY.md) or email **jevans@forestroad.com**. Include the affected contract
+or service, preconditions, likely impact and a minimal local or fork reproduction. Do not test by
+moving another person's assets, accessing data that is not yours or degrading the live service.
+There is no bug bounty at this stage.
 
 ## License
 

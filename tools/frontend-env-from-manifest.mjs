@@ -80,6 +80,39 @@ if (verifyBuildEnv) {
   await verifyReownOriginPolicy();
 }
 
+function isPrivateOrReservedHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    host === "" || host === "localhost" || host.endsWith(".localhost") ||
+    host.endsWith(".local") || host.endsWith(".internal") || host === "0.0.0.0" ||
+    host === "example.com" || host.endsWith(".example.com") || host.endsWith(".example") ||
+    (process.env.VERCEL === "1" && host.endsWith(".invalid"))
+  ) return true;
+  if (host.includes(":")) {
+    if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
+    if (/^2001:(0?db8|0{0,4}|0{0,3}2|0{0,2}[12][0-9a-f])(:|$)/.test(host) || /^2002:/.test(host) || /^3fff:/.test(host)) return true;
+    return false;
+  }
+  if (!host.includes(".")) return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split(".").map(Number);
+    const [a, b, c] = parts;
+    if (parts.some((n) => n > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 192 && b === 88 && c === 99) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+
 // BNB Chain bindings (Corrovera BP-W2-03, 19 Nov 2026; BSC round E spec v2 section 10.3). On a chain-1 build the three
 // BSC deployment variables (BSC_BUY_DEPLOYMENT_JSON, BSC_REDEEM_DEPLOYMENT_JSON, BSC_MORPHO_MARKET_JSON) and the
 // primary-mint policy pair (BSC_PRIMARY_MINT_POLICY_JSON, NEXT_PUBLIC_BSC_PRIMARY_POLICY_HASH) must each be unset or
@@ -91,6 +124,503 @@ if (verifyBuildEnv && buildChainId === 1) {
     process.stdout.write(
       `BSC manifest gate: ${bsc.checked.join(", ")} match the pinned BSC manifest ${bsc.manifestSha256}.\n`,
     );
+  }
+  const {encodeAbiParameters, getAddress, isAddress, keccak256} = requireFromFrontend("viem");
+  const {PublicKey} = requireFromFrontend("@solana/web3.js");
+  const checkedExtra = [];
+  const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+  const EMPTY_CODE = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+  const BASE_ETH_SHARE_ADAPTER = "0x9022D706D15273865DbF3deAa34d0DdC465524aB";
+  const BASE_MORPHO_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  const BASE_MORPHO_IRM = "0x46415998764C29aB2a25CbeA6254146D50D22687";
+  const BASE_MORPHO_LLTV = 860_000_000_000_000_000n;
+  const SOLANA_RESERVED_ADDRS = new Set([
+    "11111111111111111111111111111111",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+    "SysvarRent111111111111111111111111111111111",
+    "SysvarC1ock11111111111111111111111111111111",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+    "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+    "76y77prsiCMvXMjuoZ5VRrhG5qYBrUMYTE5WgHqgjEn6",
+    "7a4WjyR8VZ7yZz5XJAKm39BUGn5iT9CKcv2pmG9tdXVH",
+    "6doghB248px58JSSwG4qejQ46kFMW4AMj7vzJnWZHNZn",
+    "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+    "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+    "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+    "jup3YeL8QhtSx1e253b2FDvsMNC87fDrgQZivbrndc9",
+    "jupeiUmn818Jg1ekPURTpr4mFo29p46vygyykFJ3wZC",
+    "jupr81YtYssSyPt8jbnGuiWon5f6x9TcDEFxYe3Bdzi",
+    "jupnw4B6Eqs7ft6rxpzYLJZYSnrpRgPcr589n5Kv4oc",
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "AybcEps9z8eUug3ct6L7KkLMH3SVG2Ss3dRVya7ave9n",
+    "EbQvdfaBD4XvLRstremkjNdTtkKVBkR6av1kwRaXLEn4",
+    "4GTKuxTkBEedqaNzL6uvfKJtgmFgmsyyD8SJpySzk4P7",
+  ]);
+  const ETH_RESERVED_ADDRS = new Set([
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "0xcc07e7c4e5e35affd47b351e420a22c667d7f83d",
+    "0xaf559d1d59b33ca4b950ab2091372af8a773e234",
+    "0x50ac018eb6400f247ffe0fa7f1d4e0e900cdb47c",
+    "0xa3a91cf083b76bcc1a963c81a2977c8f7350d1f8",
+    "0xa60a8c2824a2696d9d3ff05870cfa3c01bf9c4eb",
+    "0x1f9491817a039a0cc9781994f7b9e507ebaee062",
+    "0x28b36b6a48ed3f7409464c811a9ed538a824120e",
+    "0x297e88c997c2e0edf70a5f817aadca2858aa6c04",
+    "0x0687a13c490b2573d4666fb3a7c21826a621215e",
+    "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d",
+    "0x81d40f21f12a8f0e3252bccb954d722d4c464b64",
+    "0x1a44076050125825900e736c501f859c50fe728c",
+    "0x9022d706d15273865dbf3deaa34d0ddc465524ab",
+  ]);
+  const BSC_CANONICAL_FORBIDDEN = new Set([
+    "0x55d398326f99059ff775485246999027b3197955",
+    "0x138eb30f73bc423c6455c53df6d89cb01d9ebc63",
+    "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+    "0x962bd449e630b0d928f308ce63f1a21f02576057",
+    "0x1a44076050125825900e736c501f859c50fe728c",
+    "0xde6ddbfebbee79b5261a728d227ab3068fb21794",
+    "0x9022d706d15273865dbf3deaa34d0ddc465524ab",
+    "0xd7e72f3615aa65b92a4dbdc211e296a35512988b",
+  ]);
+  const BASE_CANONICAL_FORBIDDEN = new Set([
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "0xcc07e7c4e5e35affd47b351e420a22c667d7f83d",
+    "0xaf559d1d59b33ca4b950ab2091372af8a773e234",
+    "0x50ac018eb6400f247ffe0fa7f1d4e0e900cdb47c",
+    "0xa3a91cf083b76bcc1a963c81a2977c8f7350d1f8",
+    "0xa60a8c2824a2696d9d3ff05870cfa3c01bf9c4eb",
+    "0x28b36b6a48ed3f7409464c811a9ed538a824120e",
+    "0x297e88c997c2e0edf70a5f817aadca2858aa6c04",
+    "0x0687a13c490b2573d4666fb3a7c21826a621215e",
+    "0x000000000004444c5dc75cb358380d2e3de08a90",
+    "0x1f9491817a039a0cc9781994f7b9e507ebaee062",
+    "0x1a44076050125825900e736c501f859c50fe728c",
+    "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d",
+    "0x81d40f21f12a8f0e3252bccb954d722d4c464b64",
+    "0xd2002373543ce3527023c75e7518c274a51ce712",
+    "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+    "0x46415998764c29ab2a25cbea6254146d50d22687",
+  ]);
+  // Strict EIP-55 checksummed non-zero EVM address (matches runtime `baseAddress` / `solanaEthAddress`).
+  const isEvmAddr = (v) =>
+    typeof v === "string" && isAddress(v) && getAddress(v) === v && v.toLowerCase() !== ZERO_ADDR;
+  const isCodeHash = (v) =>
+    typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v) && !/^0x0{64}$/.test(v) && v.toLowerCase() !== EMPTY_CODE;
+  // Canonical 32-byte non-default Solana Base58 pubkey (matches runtime `solanaPubkey`).
+  const isBase58Pk = (v) => {
+    if (typeof v !== "string" || v.length < 32 || v.length > 44) return false;
+    try {
+      const pk = new PublicKey(v);
+      return pk.toBase58() === v && !pk.equals(PublicKey.default);
+    } catch {
+      return false;
+    }
+  };
+  // String-only canonical uint64 (no leading zeros, matches runtime `baseUint(..., 64)`).
+  const MAX_U64 = (1n << 64n) - 1n;
+  const isPositiveStringUint = (v) => {
+    try { return typeof v === "string" && /^[1-9][0-9]*$/.test(v) && BigInt(v) <= MAX_U64; }
+    catch { return false; }
+  };
+  const requirePinnedIrisIfSet = (name) => {
+    const raw = process.env[name]?.trim();
+    if (!raw) return;
+    let u;
+    try { u = new URL(raw); } catch { throw new Error(`${name} must be a valid HTTPS URL`); }
+    if (
+      u.origin !== "https://iris-api.circle.com" ||
+      (u.pathname !== "" && u.pathname !== "/") ||
+      u.search || u.hash || u.username || u.password
+    ) {
+      throw new Error(`${name} must be the bare production origin https://iris-api.circle.com on mainnet`);
+    }
+    checkedExtra.push(name);
+  };
+  const requireHttps = (name) => {
+    const raw = process.env[name]?.trim();
+    if (!raw) throw new Error(`${name} is required when its mainnet chain feature is enabled`);
+    let u;
+    try { u = new URL(raw); } catch { throw new Error(`${name} must be a valid HTTPS URL`); }
+    if (u.protocol !== "https:" || u.username || u.password || u.hash || u.hostname.endsWith(".")) {
+      throw new Error(`${name} must be a credential-free HTTPS URL`);
+    }
+    if (isPrivateOrReservedHost(u.hostname)) {
+      throw new Error(`${name} must target a public remote mainnet RPC host`);
+    }
+  };
+  const parseJsonEnv = (name, maxBytes = 8192) => {
+    const raw = process.env[name]?.trim();
+    if (!raw) return null;
+    if (raw.length > maxBytes) throw new Error(`${name} exceeds ${maxBytes} byte limit`);
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new Error(`${name} is not valid JSON`); }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`${name} must be a JSON object`);
+    }
+    return parsed;
+  };
+
+  // Enforce required BSC RPCs & deployment/policy JSONs when BSC switches are ON on Vercel
+  if (process.env.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT === "true" && process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY !== "true") {
+    throw new Error("NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT=true requires NEXT_PUBLIC_CROSS_CHAIN_BUY=true");
+  }
+  const bscOn =
+    process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY === "true" ||
+    process.env.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT === "true" ||
+    process.env.NEXT_PUBLIC_BSC_REDEEM === "true" ||
+    process.env.NEXT_PUBLIC_BSC_MORPHO === "true";
+  if (bscOn) {
+    requireHttps("BSC_BUY_BSC_RPC_URL");
+    requireHttps("BSC_BUY_ETHEREUM_RPC_URL");
+    checkedExtra.push("BSC_BUY_BSC_RPC_URL", "BSC_BUY_ETHEREUM_RPC_URL");
+  }
+  if (process.env.VERCEL === "1" && bscOn) {
+    if (!process.env.BSC_APPROVED_MANIFEST_SHA256?.trim()) {
+      throw new Error("BSC_APPROVED_MANIFEST_SHA256 is required on Vercel when any BSC mainnet feature is enabled");
+    }
+    if (process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY === "true" && !process.env.BSC_BUY_DEPLOYMENT_JSON?.trim()) {
+      throw new Error("BSC_BUY_DEPLOYMENT_JSON is required on Vercel when NEXT_PUBLIC_CROSS_CHAIN_BUY=true");
+    }
+    if (process.env.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT === "true") {
+      if (!process.env.BSC_BUY_DEPLOYMENT_JSON?.trim() || !process.env.BSC_PRIMARY_MINT_POLICY_JSON?.trim() || !process.env.NEXT_PUBLIC_BSC_PRIMARY_POLICY_HASH?.trim()) {
+        throw new Error("BSC_BUY_DEPLOYMENT_JSON, BSC_PRIMARY_MINT_POLICY_JSON, and NEXT_PUBLIC_BSC_PRIMARY_POLICY_HASH are required on Vercel when NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT=true");
+      }
+    }
+    if (process.env.NEXT_PUBLIC_BSC_REDEEM === "true" && (!process.env.BSC_BUY_DEPLOYMENT_JSON?.trim() || !process.env.BSC_REDEEM_DEPLOYMENT_JSON?.trim())) {
+      throw new Error("BSC_BUY_DEPLOYMENT_JSON and BSC_REDEEM_DEPLOYMENT_JSON are required on Vercel when NEXT_PUBLIC_BSC_REDEEM=true");
+    }
+    if (process.env.NEXT_PUBLIC_BSC_MORPHO === "true" && (!process.env.BSC_BUY_DEPLOYMENT_JSON?.trim() || !process.env.BSC_MORPHO_MARKET_JSON?.trim())) {
+      throw new Error("BSC_BUY_DEPLOYMENT_JSON and BSC_MORPHO_MARKET_JSON are required on Vercel when NEXT_PUBLIC_BSC_MORPHO=true");
+    }
+  }
+
+  // Validate BSC_CURVE_POOL_JSON whenever set (including non-overlap with canonical BSC & BSC deployment contracts)
+  const bscCurve = parseJsonEnv("BSC_CURVE_POOL_JSON", 4096);
+  const bscBuyParsed = parseJsonEnv("BSC_BUY_DEPLOYMENT_JSON", 8192);
+  const bscRedeemParsed = parseJsonEnv("BSC_REDEEM_DEPLOYMENT_JSON", 4096);
+  const bscMorphoParsed = parseJsonEnv("BSC_MORPHO_MARKET_JSON", 4096);
+  if (bscCurve) {
+    if (
+      !bscCurve || typeof bscCurve !== "object" || Array.isArray(bscCurve) ||
+      !isEvmAddr(bscCurve.pool) || !isEvmAddr(bscCurve.adapter) ||
+      !isCodeHash(bscCurve.poolCodeHash) || !isCodeHash(bscCurve.adapterCodeHash) ||
+      bscCurve.poolCodeHash.toLowerCase() === bscCurve.adapterCodeHash.toLowerCase() ||
+      bscCurve.pool.toLowerCase() === bscCurve.adapter.toLowerCase() ||
+      (bscCurve.stableAsset !== "USDT" && bscCurve.stableAsset !== "USDC") ||
+      (bscCurve.stableIndex !== 0 && bscCurve.stableIndex !== 1) ||
+      (bscCurve.susdfrIndex !== 0 && bscCurve.susdfrIndex !== 1) ||
+      bscCurve.stableIndex === bscCurve.susdfrIndex
+    ) {
+      throw new Error("BSC_CURVE_POOL_JSON failed structural validation");
+    }
+    const forbidden = new Set(BSC_CANONICAL_FORBIDDEN);
+    if (bscBuyParsed) {
+      for (const k of ["adapter", "oft", "buyComposer", "depositComposer", "directRoute", "stakeRoute", "usdtSwapper", "v3Quoter"]) {
+        if (typeof bscBuyParsed[k] === "string") forbidden.add(bscBuyParsed[k].toLowerCase());
+      }
+    }
+    if (bscRedeemParsed && typeof bscRedeemParsed.composer === "string") {
+      forbidden.add(bscRedeemParsed.composer.toLowerCase());
+    }
+    if (bscMorphoParsed) {
+      if (typeof bscMorphoParsed.oracle === "string") forbidden.add(bscMorphoParsed.oracle.toLowerCase());
+      if (typeof bscMorphoParsed.rateFeed === "string") forbidden.add(bscMorphoParsed.rateFeed.toLowerCase());
+    }
+    if (forbidden.has(bscCurve.pool.toLowerCase()) || forbidden.has(bscCurve.adapter.toLowerCase())) {
+      throw new Error("BSC_CURVE_POOL_JSON pool or adapter overlaps another bridge or canonical contract");
+    }
+    checkedExtra.push("BSC_CURVE_POOL_JSON");
+  }
+
+  // Validate Base RPCs, Circle Iris origin, and deployment JSONs
+  if (process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" && process.env.NEXT_PUBLIC_BASE_BUY !== "true") {
+    throw new Error("NEXT_PUBLIC_BASE_PRIMARY_MINT=true requires NEXT_PUBLIC_BASE_BUY=true");
+  }
+  const baseOn =
+    process.env.NEXT_PUBLIC_BASE_BUY === "true" ||
+    process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" ||
+    process.env.NEXT_PUBLIC_BASE_REDEEM === "true" ||
+    process.env.NEXT_PUBLIC_BASE_MORPHO === "true";
+  if (baseOn) {
+    requireHttps("BASE_RPC_URL");
+    requireHttps("BASE_ETHEREUM_RPC_URL");
+    checkedExtra.push("BASE_RPC_URL", "BASE_ETHEREUM_RPC_URL");
+  }
+  requirePinnedIrisIfSet("BASE_IRIS_API_URL");
+  const baseBuy = parseJsonEnv("BASE_BUY_DEPLOYMENT_JSON", 8192);
+  const baseCore = parseJsonEnv("BASE_CORE_DEPLOYMENT_JSON", 8192);
+  const baseRedeem = parseJsonEnv("BASE_REDEEM_DEPLOYMENT_JSON", 4096);
+  const baseMorpho = parseJsonEnv("BASE_MORPHO_MARKET_JSON", 4096);
+  if (
+    process.env.VERCEL === "1" &&
+    (process.env.NEXT_PUBLIC_BASE_BUY === "true" || process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true") &&
+    !baseBuy
+  ) {
+    throw new Error("BASE_BUY_DEPLOYMENT_JSON is required on Vercel when Base buy or primary mint is enabled");
+  }
+  if (process.env.VERCEL === "1" && process.env.NEXT_PUBLIC_BASE_REDEEM === "true" && (!baseRedeem || (!baseCore && !baseBuy))) {
+    throw new Error("BASE_REDEEM_DEPLOYMENT_JSON and BASE_{CORE,BUY}_DEPLOYMENT_JSON are required on Vercel when NEXT_PUBLIC_BASE_REDEEM=true");
+  }
+  if (process.env.VERCEL === "1" && process.env.NEXT_PUBLIC_BASE_MORPHO === "true" && (!baseMorpho || (!baseCore && !baseBuy))) {
+    throw new Error("BASE_MORPHO_MARKET_JSON and BASE_{CORE,BUY}_DEPLOYMENT_JSON are required on Vercel when NEXT_PUBLIC_BASE_MORPHO=true");
+  }
+  if (baseBuy) {
+    const ch = baseBuy.codeHashes && typeof baseBuy.codeHashes === "object" ? baseBuy.codeHashes : null;
+    if (
+      !isEvmAddr(baseBuy.adapter) || !isEvmAddr(baseBuy.oft) ||
+      !isEvmAddr(baseBuy.buyComposer) || !isEvmAddr(baseBuy.depositComposer) ||
+      !isEvmAddr(baseBuy.curvePool) || !isEvmAddr(baseBuy.curveAdapter) ||
+      baseBuy.adapter !== BASE_ETH_SHARE_ADAPTER ||
+      !ch || !isCodeHash(ch.adapter) || !isCodeHash(ch.oft) || !isCodeHash(ch.buyComposer) ||
+      !isCodeHash(ch.depositComposer) || !isCodeHash(ch.curvePool) || !isCodeHash(ch.curveAdapter) ||
+      (baseBuy.usdcIndex !== 0 && baseBuy.usdcIndex !== 1) ||
+      (baseBuy.susdfrIndex !== 0 && baseBuy.susdfrIndex !== 1) ||
+      baseBuy.usdcIndex === baseBuy.susdfrIndex ||
+      !isPositiveStringUint(baseBuy.stakeRouteId) ||
+      !isPositiveStringUint(baseBuy.ethereumStartBlock) || !isPositiveStringUint(baseBuy.baseStartBlock)
+    ) {
+      throw new Error("BASE_BUY_DEPLOYMENT_JSON failed structural validation");
+    }
+    const buyAddrs = [baseBuy.adapter, baseBuy.oft, baseBuy.buyComposer, baseBuy.depositComposer, baseBuy.curvePool, baseBuy.curveAdapter].map((a) => a.toLowerCase());
+    if (new Set(buyAddrs).size !== buyAddrs.length || buyAddrs.some((a) => BASE_CANONICAL_FORBIDDEN.has(a))) {
+      throw new Error("BASE_BUY_DEPLOYMENT_JSON contains duplicate or canonical protocol addresses");
+    }
+    const buyHashes = [ch.adapter, ch.oft, ch.buyComposer, ch.depositComposer, ch.curvePool, ch.curveAdapter].map((h) => h.toLowerCase());
+    if (new Set(buyHashes).size !== buyHashes.length) {
+      throw new Error("BASE_BUY_DEPLOYMENT_JSON contains duplicate code hashes");
+    }
+    checkedExtra.push("BASE_BUY_DEPLOYMENT_JSON");
+  }
+  if (baseCore) {
+    const ch = baseCore.codeHashes && typeof baseCore.codeHashes === "object" ? baseCore.codeHashes : null;
+    const optPhase2 = ["buyComposer", "depositComposer", "curvePool", "curveAdapter"]
+      .filter((k) => baseCore[k] !== undefined && baseCore[k] !== null && baseCore[k] !== "");
+    if (
+      !isEvmAddr(baseCore.adapter) || !isEvmAddr(baseCore.oft) ||
+      baseCore.adapter !== BASE_ETH_SHARE_ADAPTER ||
+      baseCore.adapter.toLowerCase() === baseCore.oft.toLowerCase() ||
+      optPhase2.some((k) => !isEvmAddr(baseCore[k])) ||
+      !ch || !isCodeHash(ch.adapter) || !isCodeHash(ch.oft) ||
+      ch.adapter.toLowerCase() === ch.oft.toLowerCase() ||
+      !isPositiveStringUint(baseCore.ethereumStartBlock) || !isPositiveStringUint(baseCore.baseStartBlock)
+    ) {
+      throw new Error("BASE_CORE_DEPLOYMENT_JSON failed structural validation");
+    }
+    const coreAddrs = [baseCore.adapter, baseCore.oft, ...optPhase2.map((k) => baseCore[k])].map((a) => a.toLowerCase());
+    if (new Set(coreAddrs).size !== coreAddrs.length || coreAddrs.some((a) => BASE_CANONICAL_FORBIDDEN.has(a))) {
+      throw new Error("BASE_CORE_DEPLOYMENT_JSON contains duplicate or canonical protocol addresses");
+    }
+    checkedExtra.push("BASE_CORE_DEPLOYMENT_JSON");
+  }
+  if (baseCore && baseBuy) {
+    if (
+      baseCore.oft !== baseBuy.oft ||
+      baseCore.codeHashes.oft.toLowerCase() !== baseBuy.codeHashes.oft.toLowerCase() ||
+      baseCore.codeHashes.adapter.toLowerCase() !== baseBuy.codeHashes.adapter.toLowerCase() ||
+      baseCore.ethereumStartBlock !== baseBuy.ethereumStartBlock ||
+      baseCore.baseStartBlock !== baseBuy.baseStartBlock ||
+      (baseCore.buyComposer && baseCore.buyComposer !== baseBuy.buyComposer) ||
+      (baseCore.depositComposer && baseCore.depositComposer !== baseBuy.depositComposer) ||
+      (baseCore.curvePool && baseCore.curvePool !== baseBuy.curvePool) ||
+      (baseCore.curveAdapter && baseCore.curveAdapter !== baseBuy.curveAdapter)
+    ) {
+      throw new Error("BASE_CORE_DEPLOYMENT_JSON disagrees with BASE_BUY_DEPLOYMENT_JSON");
+    }
+  }
+  const baseKnownContracts = new Set(BASE_CANONICAL_FORBIDDEN);
+  for (const src of [baseCore, baseBuy]) {
+    if (!src) continue;
+    for (const k of ["adapter", "oft", "buyComposer", "depositComposer", "curvePool", "curveAdapter"]) {
+      if (typeof src[k] === "string") baseKnownContracts.add(src[k].toLowerCase());
+    }
+  }
+  if (baseRedeem) {
+    if (
+      !isEvmAddr(baseRedeem.composer) ||
+      !isCodeHash(baseRedeem.composerCodeHash) ||
+      !isPositiveStringUint(baseRedeem.ethereumStartBlock)
+    ) {
+      throw new Error("BASE_REDEEM_DEPLOYMENT_JSON failed structural validation");
+    }
+    if (baseKnownContracts.has(baseRedeem.composer.toLowerCase())) {
+      throw new Error("BASE_REDEEM_DEPLOYMENT_JSON composer overlaps another Base or canonical contract");
+    }
+    checkedExtra.push("BASE_REDEEM_DEPLOYMENT_JSON");
+  }
+  if (baseMorpho) {
+    if (
+      !isEvmAddr(baseMorpho.susdfr) || !isEvmAddr(baseMorpho.oracle) || !isEvmAddr(baseMorpho.rateFeed) ||
+      !isCodeHash(baseMorpho.marketId) || !isCodeHash(baseMorpho.oracleCodeHash) ||
+      !isCodeHash(baseMorpho.rateFeedCodeHash) || !isPositiveStringUint(baseMorpho.fromBlock)
+    ) {
+      throw new Error("BASE_MORPHO_MARKET_JSON failed structural validation");
+    }
+    const morphoAddrs = [baseMorpho.susdfr, baseMorpho.oracle, baseMorpho.rateFeed].map((a) => a.toLowerCase());
+    if (
+      new Set(morphoAddrs).size !== morphoAddrs.length ||
+      baseMorpho.oracleCodeHash.toLowerCase() === baseMorpho.rateFeedCodeHash.toLowerCase() ||
+      morphoAddrs.some((a) => BASE_CANONICAL_FORBIDDEN.has(a))
+    ) {
+      throw new Error("BASE_MORPHO_MARKET_JSON contains overlapping or canonical addresses/code hashes");
+    }
+    const coreOft = baseCore?.oft ?? baseBuy?.oft;
+    if (coreOft && baseMorpho.susdfr.toLowerCase() !== coreOft.toLowerCase()) {
+      throw new Error("BASE_MORPHO_MARKET_JSON susdfr does not match BASE_{CORE,BUY}_DEPLOYMENT_JSON oft");
+    }
+    const morphoForbidden = new Set(baseKnownContracts);
+    if (baseRedeem) morphoForbidden.add(baseRedeem.composer.toLowerCase());
+    if (morphoForbidden.has(baseMorpho.oracle.toLowerCase()) || morphoForbidden.has(baseMorpho.rateFeed.toLowerCase())) {
+      throw new Error("BASE_MORPHO_MARKET_JSON oracle or rateFeed overlaps another Base or canonical contract");
+    }
+    const expectedMarketId = keccak256(
+      encodeAbiParameters(
+        [{type: "address"}, {type: "address"}, {type: "address"}, {type: "address"}, {type: "uint256"}],
+        [BASE_MORPHO_USDC, baseMorpho.susdfr, baseMorpho.oracle, BASE_MORPHO_IRM, BASE_MORPHO_LLTV],
+      ),
+    );
+    if (baseMorpho.marketId.toLowerCase() !== expectedMarketId.toLowerCase()) {
+      throw new Error("BASE_MORPHO_MARKET_JSON marketId does not match pinned Base Morpho parameters");
+    }
+    checkedExtra.push("BASE_MORPHO_MARKET_JSON");
+  }
+
+  // Validate Solana Native Stack RPC, Circle Iris origin, & deployment JSONs
+  const solOn =
+    process.env.NEXT_PUBLIC_SOLANA_BUY === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_REDEEM === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true";
+  if (solOn) {
+    requireHttps("SOLANA_RPC_URL");
+    checkedExtra.push("SOLANA_RPC_URL");
+  }
+  requirePinnedIrisIfSet("SOLANA_IRIS_API_URL");
+  const solBindings = parseJsonEnv("SOLANA_BRIDGE_BINDINGS_JSON", 8192);
+  const solMarkets = parseJsonEnv("SOLANA_MARKETS_CONFIG_JSON", 8192);
+  const solBridgeOn =
+    process.env.NEXT_PUBLIC_SOLANA_BUY === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_REDEEM === "true";
+  const solMarketsOn =
+    process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ||
+    process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true";
+  if (process.env.VERCEL === "1" && solBridgeOn && !solBindings) {
+    throw new Error("SOLANA_BRIDGE_BINDINGS_JSON is required on Vercel when Solana buy/mint/redeem is enabled");
+  }
+  if (process.env.VERCEL === "1" && solMarketsOn && !solMarkets) {
+    throw new Error("SOLANA_MARKETS_CONFIG_JSON is required on Vercel when Solana lending markets are enabled");
+  }
+  if (solBindings) {
+    const hasOptionalMeteora = solBindings.meteoraPool !== undefined && solBindings.meteoraPool !== null && solBindings.meteoraPool !== "";
+    const hasOptionalBuyComposer = solBindings.ethereumBuyComposer !== undefined && solBindings.ethereumBuyComposer !== null && solBindings.ethereumBuyComposer !== "";
+    if (
+      !isBase58Pk(solBindings.susdfrMint) || !isBase58Pk(solBindings.oftProgram) ||
+      !isBase58Pk(solBindings.oftStorePda) || !isBase58Pk(solBindings.rateReceiverProgram) ||
+      !isBase58Pk(solBindings.rateStatePda) || !isEvmAddr(solBindings.ethereumDepositComposer) ||
+      !isEvmAddr(solBindings.ethereumRedeemComposer) || !isEvmAddr(solBindings.ethereumRateSender) ||
+      !isCodeHash(solBindings.primaryPolicyHash) ||
+      (hasOptionalMeteora && !isBase58Pk(solBindings.meteoraPool)) ||
+      (hasOptionalBuyComposer && !isEvmAddr(solBindings.ethereumBuyComposer))
+    ) {
+      throw new Error("SOLANA_BRIDGE_BINDINGS_JSON failed structural validation");
+    }
+    const solAddrs = [
+      solBindings.susdfrMint,
+      solBindings.oftProgram,
+      solBindings.oftStorePda,
+      solBindings.rateReceiverProgram,
+      solBindings.rateStatePda,
+      ...(hasOptionalMeteora ? [solBindings.meteoraPool] : []),
+    ];
+    if (new Set(solAddrs).size !== solAddrs.length || solAddrs.some((a) => SOLANA_RESERVED_ADDRS.has(a))) {
+      throw new Error("SOLANA_BRIDGE_BINDINGS_JSON contains overlapping or reserved Solana addresses");
+    }
+    const ethAddrs = [
+      solBindings.ethereumDepositComposer,
+      ...(hasOptionalBuyComposer ? [solBindings.ethereumBuyComposer] : []),
+      solBindings.ethereumRedeemComposer,
+      solBindings.ethereumRateSender,
+    ].map((a) => a.toLowerCase());
+    if (new Set(ethAddrs).size !== ethAddrs.length || ethAddrs.some((a) => ETH_RESERVED_ADDRS.has(a))) {
+      throw new Error("SOLANA_BRIDGE_BINDINGS_JSON contains overlapping or reserved Ethereum addresses");
+    }
+    checkedExtra.push("SOLANA_BRIDGE_BINDINGS_JSON");
+  }
+  if (solMarkets) {
+    if (!isBase58Pk(solMarkets.susdfrMint) || !isBase58Pk(solMarkets.rateStatePda)) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON failed structural validation");
+    }
+    if (solBindings && (solMarkets.susdfrMint !== solBindings.susdfrMint || solMarkets.rateStatePda !== solBindings.rateStatePda)) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON susdfrMint/rateStatePda does not match SOLANA_BRIDGE_BINDINGS_JSON");
+    }
+    const isValidLtv = (v) =>
+      typeof v.liquidationThresholdBps === "number" &&
+      typeof v.borrowLtvBps === "number" &&
+      Number.isInteger(v.liquidationThresholdBps) &&
+      Number.isInteger(v.borrowLtvBps) &&
+      v.borrowLtvBps > 0 &&
+      v.borrowLtvBps < v.liquidationThresholdBps &&
+      v.liquidationThresholdBps <= 9500;
+    const marketAddrs = [solMarkets.susdfrMint, solMarkets.rateStatePda];
+    let hasKamino = false;
+    if (solMarkets.kamino !== undefined && solMarkets.kamino !== null) {
+      const k = solMarkets.kamino;
+      if (
+        typeof k !== "object" || Array.isArray(k) || !isValidLtv(k) ||
+        !isBase58Pk(k.lendingMarket) || !isBase58Pk(k.susdfrReserve) ||
+        !isBase58Pk(k.usdcReserve) || !isBase58Pk(k.scopePriceFeed)
+      ) {
+        throw new Error("SOLANA_MARKETS_CONFIG_JSON kamino block failed structural validation");
+      }
+      marketAddrs.push(k.lendingMarket, k.susdfrReserve, k.usdcReserve, k.scopePriceFeed);
+      hasKamino = true;
+    }
+    let hasJupiter = false;
+    if (solMarkets.jupiter !== undefined && solMarkets.jupiter !== null) {
+      const j = solMarkets.jupiter;
+      if (
+        typeof j !== "object" || Array.isArray(j) || !isValidLtv(j) ||
+        !isBase58Pk(j.vaultAddress) || !isBase58Pk(j.vaultConfig) || !isBase58Pk(j.oracleFeed)
+      ) {
+        throw new Error("SOLANA_MARKETS_CONFIG_JSON jupiter block failed structural validation");
+      }
+      marketAddrs.push(j.vaultAddress, j.vaultConfig, j.oracleFeed);
+      hasJupiter = true;
+    }
+    if (!hasKamino && !hasJupiter) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON must configure kamino or jupiter");
+    }
+    if (new Set(marketAddrs).size !== marketAddrs.length || marketAddrs.some((a) => SOLANA_RESERVED_ADDRS.has(a))) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON contains overlapping or reserved Solana addresses");
+    }
+    if (solBindings) {
+      const bridgeOnly = new Set([
+        solBindings.oftProgram,
+        solBindings.oftStorePda,
+        solBindings.rateReceiverProgram,
+        ...(solBindings.meteoraPool ? [solBindings.meteoraPool] : []),
+      ]);
+      const venueOnly = marketAddrs.slice(2);
+      if (venueOnly.some((a) => bridgeOnly.has(a))) {
+        throw new Error("SOLANA_MARKETS_CONFIG_JSON venue address overlaps SOLANA_BRIDGE_BINDINGS_JSON");
+      }
+    }
+    if (process.env.VERCEL === "1" && process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" && !hasKamino) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON must include kamino when NEXT_PUBLIC_SOLANA_KAMINO_MARKET=true");
+    }
+    if (process.env.VERCEL === "1" && process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" && !hasJupiter) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON must include jupiter when NEXT_PUBLIC_SOLANA_JUPITER_MARKET=true");
+    }
+    checkedExtra.push("SOLANA_MARKETS_CONFIG_JSON");
+  }
+  if (checkedExtra.length > 0) {
+    process.stdout.write(`Multichain build env gate: verified ${checkedExtra.join(", ")}.\n`);
   }
 }
 
@@ -138,17 +668,7 @@ function requireMainnetRpcUrl(value, variable = "NEXT_PUBLIC_RPC_URL") {
   if (parsed.username || parsed.password || parsed.hash) {
     throw new Error(`${variable} must not contain URL credentials or a fragment`);
   }
-  const hostname = parsed.hostname.toLowerCase();
-  if (
-    hostname === "localhost" ||
-    hostname.startsWith("127.") ||
-    hostname === "0.0.0.0" ||
-    hostname === "::1" ||
-    hostname === "[::1]" ||
-    hostname.endsWith(".example") ||
-    hostname === "example.com" ||
-    hostname.endsWith(".example.com")
-  ) {
+  if (parsed.hostname.endsWith(".") || isPrivateOrReservedHost(parsed.hostname)) {
     throw new Error(`${variable} must be a real remote mainnet endpoint`);
   }
   return parsed.toString();
@@ -175,6 +695,7 @@ async function rpcCall(rpcUrl, method, params = []) {
         method,
         params,
       }),
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {

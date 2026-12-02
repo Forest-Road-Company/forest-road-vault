@@ -3,7 +3,7 @@
  * Base 1:1 FIFO queue redemption (`BaseRedeemComposer`) quote preparation & browser re-verification.
  * Fail-closed on paused contracts, compliance blocks, changed code hashes, enforced options, and reorgs.
  */
-import {keccak256, zeroAddress, type Abi, type Address, type Hex} from "viem";
+import {keccak256, parseAbi, zeroAddress, type Abi, type Address, type Hex} from "viem";
 import {
   BASE_BRIDGE,
   BASE_COMPOSER_VIEW_ABI,
@@ -45,6 +45,14 @@ type OftQuote = readonly [
   {amountSentLD: bigint; amountReceivedLD: bigint},
 ];
 type Fee = {nativeFee: bigint; lzTokenFee: bigint};
+
+const BASE_PRIMARY_CORE_ABI = parseAbi([
+  "function paused() view returns (bool)",
+  "function modules() view returns (address usdfr, address compliance, address reserves)",
+  "function backingDeficit() view returns (uint256)",
+  "function idleCustodyShortfall() view returns (uint256)",
+  "function requireAccrualFresh() view",
+]);
 
 export class BaseQuoteUnavailable extends Error {}
 
@@ -171,6 +179,10 @@ export function assertBaseCctpBuyQuote(
     q.minimumShares24 === recomputedMin && q.minimumBaseShares18 === baseSharesFromEthereum(recomputedMin),
     "The Base slippage bound changed.",
   );
+  requireThat(
+    q.deadline === q.ethereumBlock.timestamp + BASE_BRIDGE.cctpDeadlineSeconds && q.returnNativeFeeWei > 0n,
+    "The Base quote deadline or Ethereum return fee is invalid.",
+  );
   const expectedHook =
     input.route === "mint"
       ? baseDepositHookData(input.account, recomputedMin, q.deadline)
@@ -287,18 +299,46 @@ export async function prepareBaseCctpBuyQuote(
   let routeId = 0n;
 
   if (input.route === "mint") {
-    const [kycAllowed, senderAllowed] = await Promise.all([
-      ev<boolean>(BASE_BRIDGE.compliance, "isAllowed", [input.account]),
-      er<boolean>(composer, BASE_COMPOSER_VIEW_ABI, "senderAllowed", [input.account]),
+    const [kycAllowed, composerKyc, senderAllowed, controllerPaused, vaultPaused, usdfrPaused, modules, deficit] =
+      await Promise.all([
+        ev<boolean>(BASE_BRIDGE.compliance, "isAllowed", [input.account]),
+        ev<boolean>(BASE_BRIDGE.compliance, "isAllowed", [composer]),
+        er<boolean>(composer, BASE_COMPOSER_VIEW_ABI, "senderAllowed", [input.account]),
+        er<boolean>(BASE_BRIDGE.controller, BASE_PRIMARY_CORE_ABI, "paused"),
+        er<boolean>(BASE_BRIDGE.vault, BASE_PRIMARY_CORE_ABI, "paused"),
+        er<boolean>(BASE_BRIDGE.usdfr, BASE_PRIMARY_CORE_ABI, "paused"),
+        er<readonly [Address, Address, Address]>(BASE_BRIDGE.controller, BASE_PRIMARY_CORE_ABI, "modules"),
+        er<bigint>(BASE_BRIDGE.controller, BASE_PRIMARY_CORE_ABI, "backingDeficit"),
+      ]);
+    const [modUsdfr, modCompliance, reserves] = modules;
+    requireThat(
+      same(modUsdfr, BASE_BRIDGE.usdfr) && same(modCompliance, BASE_BRIDGE.compliance) && !same(reserves, zeroAddress),
+      "Ethereum primary mint modules changed.",
+    );
+    const [reservesPaused, custodyShortfall] = await Promise.all([
+      er<boolean>(reserves, BASE_PRIMARY_CORE_ABI, "paused"),
+      er<bigint>(reserves, BASE_PRIMARY_CORE_ABI, "idleCustodyShortfall"),
     ]);
+    requireThat(!controllerPaused && !vaultPaused && !usdfrPaused && !reservesPaused, "Ethereum primary minting is paused.");
+    requireThat(composerKyc, "Base 1:1 deposit composer is not allowlisted on Ethereum.");
     requireThat(kycAllowed && senderAllowed, "This wallet is not allowlisted for Base 1:1 primary mint.");
+    requireThat(deficit === 0n, "Primary minting is closed while backing has a deficit.");
+    requireThat(custodyShortfall === 0n, "Primary minting is closed while reserve custody is under reconciliation.");
+    try {
+      await er<void>(reserves, BASE_PRIMARY_CORE_ABI, "requireAccrualFresh");
+    } catch {
+      throw new BaseQuoteUnavailable("Ethereum reserve accrual is stale; primary minting is temporarily closed.");
+    }
     rawShares24 = await ev<bigint>(BASE_BRIDGE.vault, "previewDeposit", [netUsdc * 10n ** 12n]);
   } else {
     routeId = baseUint(bindings.stakeRouteId, "stakeRouteId");
-    const [composerKyc, routeInfo] = await Promise.all([
+    const [composerKyc, vaultPaused, usdfrPaused, routeInfo] = await Promise.all([
       ev<boolean>(BASE_BRIDGE.compliance, "isAllowed", [composer]),
+      ev<boolean>(BASE_BRIDGE.vault, "paused"),
+      ev<boolean>(BASE_BRIDGE.usdfr, "paused"),
       er<readonly [Address, boolean, number]>(composer, BASE_COMPOSER_VIEW_ABI, "routes", [routeId]),
     ]);
+    requireThat(!vaultPaused && !usdfrPaused, "Ethereum vault or USDfr transfers are paused.");
     const [target, enabled, minNavBps] = routeInfo;
     requireThat(!composerKyc, "The public Base buy composer must not be on the primary allowlist.");
     requireThat(enabled && !same(target, zeroAddress) && Number(minNavBps) >= 9500, "The Base market buy route is unavailable.");
@@ -363,7 +403,7 @@ export async function prepareBaseCctpBuyQuote(
   requireThat(returnFee.nativeFee > 0n && returnFee.lzTokenFee === 0n, "Could not quote LayerZero return fee.");
 
   const minFinalityThreshold = input.finality === "fast" ? BASE_BRIDGE.cctpFastFinality : BASE_BRIDGE.cctpStandardFinality;
-  const deadline = e.timestamp + 3_600n;
+  const deadline = e.timestamp + BASE_BRIDGE.cctpDeadlineSeconds;
   const hookData =
     input.route === "mint"
       ? baseDepositHookData(input.account, minimumShares24, deadline)
@@ -551,11 +591,19 @@ export function assertBaseRedeemQuote(q: BaseRedeemQuote, composer: Address, inp
   }
   const expectedSend = buildBaseRedeemSendParam(composer, input.amount, input, options);
   const amount = baseRedeemableShares(input.amount);
+  const expectedParUsdc = q.estimatedClaimUsdfr18 / BASE_REDEEM.usdScale;
+  const expectedMaxCctpFeeUsdc =
+    q.maxCctpFeeBps === 0n ? 0n : (expectedParUsdc * q.maxCctpFeeBps + 9_999n) / 10_000n;
+  const expectedParReceiptUsdc = expectedParUsdc > expectedMaxCctpFeeUsdc ? expectedParUsdc - expectedMaxCctpFeeUsdc : 0n;
   requireThat(
     q.amount === amount &&
       q.dustRemainder === input.amount - amount &&
       q.ethereumShares24 === amount * 10n ** 6n &&
       q.nativeFeeWei > 0n &&
+      expectedParUsdc > 0n &&
+      q.parUsdc === expectedParUsdc &&
+      q.maxCctpFeeUsdc === expectedMaxCctpFeeUsdc &&
+      q.parReceiptUsdc === expectedParReceiptUsdc &&
       q.minimumReceiptUsdc === baseFloorUsdc(q.estimatedClaimUsdfr18, q.floor) &&
       q.parMeetsFloor === (q.parReceiptUsdc >= q.minimumReceiptUsdc) &&
       (["dstEid", "to", "amountLD", "minAmountLD", "extraOptions", "composeMsg", "oftCmd"] as const).every(

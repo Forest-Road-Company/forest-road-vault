@@ -28,7 +28,7 @@ exposure is zero.
 
 | Sector | Facilities | Current principal (USDfr) | Outstanding with accrued interest | Rate | Loan-to-value | Next payment | Maturity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Renewables | 12: five USD 1m tranches to one borrower (each booked as a cash leg and a PIK leg, with 30 Sep PIK interest capitalized), one USD 176,577 PIK facility, and one USD 500,000 mixed cash+PIK facility (related party, 6.00% cash / 9.00% PIK, funded 30 Nov) | 5,683,422 | 5,828,635 | 16.60% blended fixed (16.75% on USD 5.18m; 15.00% on USD 0.50m) | 55% on USD 5.18m; 4.25% on USD 0.50m | 31 Dec 2026 (30 Sep paid), then every 92 days (first cash interest on mixed facility 30 Jan 2027) | 30 Nov 2028 (USD 0.50m) and 29 May 2029 (USD 5.18m) |
+| Renewables | 12: five USD 1m tranches to one borrower (each booked as a cash leg and a PIK leg, with 30 Sep PIK interest capitalized), one USD 176,577 mixed cash+PIK facility (9.00% cash / 7.75% PIK), and one USD 500,000 mixed cash+PIK facility (related party, 6.00% cash / 9.00% PIK, funded 30 Nov) | 5,683,422 | 5,828,635 | 16.60% blended fixed (16.75% on USD 5.18m; 15.00% on USD 0.50m) | 55% on USD 5.18m; 4.25% on USD 0.50m | 31 Dec 2026 (30 Sep paid), then every 92 days (first cash interest on mixed facility 16 due 30 Jan 2027) | 30 Nov 2028 (USD 0.50m) and 29 May 2029 (USD 5.18m) |
 | Digital Assets (related party) | 4: USD 20, USD 2.4m, USD 2.0m and USD 0.75m cash-pay facilities | 5,150,020 | 5,208,435 | 12.5% fixed | 31.58%: collateral valued at USD 16.49m on 30 Nov (01:58 UTC) | 20 Dec 2026 (USD 20 facility); 24 Jan, 26 Jan and 2 Feb 2027 (USD 5.15m tranches), then every 90 days | 21 Sep to 4 Nov 2027 |
 
 The global per-borrower limit is 15%, measured against the larger of the book and a USD 100 million
@@ -82,9 +82,10 @@ The rate reflects interest as it is earned, before cash arrives. On 30 September
 cash legs paid 7,948.59 USDC of interest for the period since funding, and the next coupons are
 due on 20 December 2026 (USD 20 Digital Assets facility), 31 December 2026 (Renewables), 24 January,
 26 January and 2 February 2027 (the USD 5.15 million Digital Assets tranches), and 30 January 2027
-(first cash interest on Renewables facility 16). Of total current principal, 23.0% sits in pure PIK
-legs and 27.7% includes the USD 500,000 mixed cash+PIK facility (whose 9.00% PIK portion is added
-to principal rather than paid in cash).
+(first cash interest on Renewables facility 16). Of total current principal, 21.4% sits in pure PIK
+legs and 27.7% includes the two mixed cash+PIK facilities (USD 176,577 at 9.00% cash / 7.75% PIK
+and USD 500,000 at 6.00% cash / 9.00% PIK, whose PIK portions are added to principal rather than
+paid in cash).
 
 ## Loss protection
 
@@ -219,7 +220,7 @@ the [audit register](/docs/audit).
 | 24 Nov | Stage 1 governance proposal submitted on Ethereum mainnet ([`0x83a8...f698`](https://etherscan.io/tx/0x83a86e829acec35568c6a1040f57dc4ebcb0dbe99f49d524232fc4044948f698)). All 38 new Stage 2 contracts and libraries from audited commit `ee9b228a` deployed and Sourcify-verified (`exact_match`). Live proxies remain unchanged until governance executes. |
 | 24 Nov | Corrovera Security completed independent delta re-audit of commit `ee9b228a` (`PASS` on delta remediation), and exact-commit hosted CI security gates completed `66/66` green. |
 | 20 Nov | All 15 Stage 1 preliminary release-monitor components deployed and verified on Ethereum mainnet. |
-| 17 Nov | Renewables facility 15 originated and funded (`176,577 USDfr` PIK leg at 16.75% fixed, maturing 29 May 2029). |
+| 17 Nov | Renewables facility 15 originated and funded (`176,577 USDfr` mixed cash+PIK facility at 16.75% fixed: 9.00% cash / 7.75% PIK, maturing 29 May 2029). |
 | 4 Nov | Digital Assets facility 14 originated and funded (`750,000 USDfr` at 12.5% fixed, maturing 4 November 2027). |
 | 28 Oct | Digital Assets facility 13 originated and funded (`2,000,000 USDfr` at 12.5% fixed, maturing 28 October 2027). |
 | 26 Oct | Digital Assets facility 12 originated and funded (`2,400,000 USDfr` at 12.5% fixed, maturing 26 October 2027). |

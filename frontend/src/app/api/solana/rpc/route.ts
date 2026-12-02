@@ -12,6 +12,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const HEADERS = {...SOLANA_RESPONSE_HEADERS, "content-type": "application/json"};
 const reply = (id: SolanaRpcId, body: {result: unknown} | {error: {code: number; message: string}}, status = 200) =>
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
   } catch {
     return reply(null, {error: {code: -32700, message: "Parse error."}}, 400);
   }
-  const call = validateSolanaWalletRpc(body, access.allowedAccounts, access.allowedMints);
+  const call = validateSolanaWalletRpc(body, access.allowedAccounts, access.allowedMints, access.largeAccounts);
   if ("error" in call) return reply(call.id, {error: call.error});
   try {
     const result = await forwardSolanaReadRpc(

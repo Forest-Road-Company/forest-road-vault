@@ -45,11 +45,25 @@ async function loadLaunch(): Promise<MarketLaunch> {
 }
 
 /** `onBusyChange` (Corrovera BP-W3-02): only the network-tabs wrapper passes it; the default build passes none. */
-export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boolean) => void} = {}) {
+export function MorphoMarketSurface({
+  onBusyChange,
+  active = true,
+  hideConnectControl = false,
+  onSafeContextChange,
+}: {
+  onBusyChange?: (busy: boolean) => void;
+  active?: boolean;
+  hideConnectControl?: boolean;
+  onSafeContextChange?: (isSafe: boolean) => void;
+} = {}) {
   const {address: browserAddress, chainId} = useAccount();
   const client = usePublicClient();
   const {switchChain, error: switchChainError} = useSwitchChain();
   const safe = useMorphoSafe();
+  const isSafeContext = Boolean(safe.context);
+  const onSafeContextRef = useRef(onSafeContextChange);
+  useEffect(() => { onSafeContextRef.current = onSafeContextChange; }, [onSafeContextChange]);
+  useEffect(() => { onSafeContextRef.current?.(isSafeContext); }, [isSafeContext]);
   const wallet = safe.context?.address ?? browserAddress;
   const correctNetwork = safe.context ? safe.context.chainId === 1 : chainId === 1;
   const cache = useQueryClient();
@@ -57,7 +71,7 @@ export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boole
   const [amount, setAmount] = useState("");
   const [all, setAll] = useState(false);
   const [riskAccepted, setRiskAccepted] = useState(false);
-  const now = useNowSeconds(1_000);
+  const now = useNowSeconds(1_000, active);
   const [safeStatus, setSafeStatus] = useState<{phase: "idle" | "simulating" | "review" | "proposed" | "error"; message?: string; hash?: Hex}>({phase: "idle"});
   const locked = useRef(false);
   const submitGenRef = useRef(0);
@@ -89,11 +103,11 @@ export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boole
     setPreparing(false);
   }
   const flow = useWriteFlow();
-  const launchQuery = useQuery({queryKey: ["morpho-launch"], queryFn: loadLaunch, staleTime: 0, retry: 1, refetchInterval: 15_000});
+  const launchQuery = useQuery({queryKey: ["morpho-launch"], queryFn: loadLaunch, enabled: active, staleTime: 0, retry: 1, refetchInterval: active ? 15_000 : false});
   const launch = !launchQuery.isError ? launchQuery.data ?? CLOSED_MARKET_LAUNCH : CLOSED_MARKET_LAUNCH;
   const marketQuery = useQuery({queryKey: ["morpho-market", wallet ?? null],
-    queryFn: () => readMorphoMarket(client!, wallet), enabled: IS_MAINNET && !!client,
-    refetchInterval: 15_000, staleTime: 10_000, retry: 1});
+    queryFn: () => readMorphoMarket(client!, wallet), enabled: active && IS_MAINNET && !!client,
+    refetchInterval: active ? 15_000 : false, staleTime: 10_000, retry: 1});
   // Use the end of this display second: never extend expiry by rounding down.
   // The actual submission guard below uses the exact millisecond clock.
   const displayNow = now === null ? null : now * 1_000 + 999;
@@ -105,7 +119,7 @@ export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boole
   const treasurySeed = treasury && action === "supply";
   const proposalQuery = useQuery({queryKey: ["morpho-treasury-proposal", safe.context?.address ?? null],
     queryFn: () => treasuryProposalState(window.localStorage, safe.context!.sdk, client!),
-    enabled: treasury && !!safe.context && !!client, refetchInterval: 15_000, retry: false});
+    enabled: active && treasury && !!safe.context && !!client, refetchInterval: active ? 15_000 : false, retry: false});
   const proposal = proposalQuery.data;
   const decimals = isCollateralAction(action) ? MORPHO_MARKET.collateralDecimals : MORPHO_MARKET.loanDecimals;
   const symbol = isCollateralAction(action) ? "sUSDfr" : "USDC";
@@ -269,7 +283,7 @@ export function MorphoMarketSurface({onBusyChange}: {onBusyChange?: (busy: boole
       <div className="flex flex-wrap items-start justify-between gap-5">
         <div><h2 className="font-display text-2xl font-semibold">USDC / sUSDfr</h2>
           <p className="mt-2 text-sm text-ink-muted">Ethereum · Morpho Blue · 86% liquidation LTV</p></div>
-        {safe.context ? <p className="rounded-pill border border-line px-4 py-2 font-mono text-xs">Safe {shortAddress(safe.context.address)} · {safe.context.threshold}-of-{safe.context.owners.length}</p> : <ConnectControl />}
+        {safe.context ? <p className="rounded-pill border border-line px-4 py-2 font-mono text-xs">Safe {shortAddress(safe.context.address)} · {safe.context.threshold}-of-{safe.context.owners.length}</p> : hideConnectControl ? null : <ConnectControl />}
       </div>
       <dl className="mt-7 grid grid-cols-1 gap-6 min-[420px]:grid-cols-2 md:grid-cols-4">
         <Metric label="Total lent" value={snapshot ? `${fmtAmount(snapshot.market.totalSupplyAssets, 6)} USDC` : "—"} />

@@ -3,6 +3,7 @@ import {TransactionReceiptNotFoundError, decodeEventLog, getAddress, parseAbi, t
 import {BRIDGE, STARGATE_ABI, address, hash, uint, type BridgeBindings} from "./bscBridge";
 import {bridgeClients, bridgeReader} from "./bscBuy.server";
 import type {BridgeReader} from "./bscBuyQuote";
+import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
 import type {BscRedeemConfig} from "./bscFeatures.server";
 import {BSC_USDT_POOL, OFT_SEND_ABI, REDEEM_COMPOSER_BINDINGS, REDEEM_EVENTS_ABI, REDEEM_QUEUE_ABI, REDEEM_QUOTE_ABI, REDEEM_VIEW_ABI, decodeRequest} from "./bscRedeem";
 import {readSettlementFreeze, type SettlementState} from "./bscRedeemFreeze";
@@ -144,11 +145,16 @@ export async function readRedeemStatus(config: Pick<BscRedeemConfig, "bindings" 
 }
 
 /** Ethereum completion block, then the BNB Chain block of that time, then Stargate's `OFTReceived` for the return. */
-async function findDelivery(config: Pick<BscRedeemConfig, "redeem">, guid: Hex, returnGuid: Hex, ethHead: bigint, status: RedeemStatus, r: RedeemStatusReader) {
+async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">, guid: Hex, returnGuid: Hex, ethHead: bigint, status: RedeemStatus, r: RedeemStatusReader) {
   const c = status.cursor;
+  const ethStart = config.redeem.ethereumStartBlock;
+  const bscStart = BigInt(config.bindings.bscStartBlock);
+  if (c.ethFrom !== undefined && c.ethFrom < ethStart) c.ethFrom = ethStart;
+  if (c.completionBlock !== undefined && (c.completionBlock < ethStart || c.completionBlock > ethHead)) c.completionBlock = undefined;
+  if (c.bscFrom !== undefined && c.bscFrom < bscStart) c.bscFrom = bscStart;
   if (c.completionBlock === undefined && c.bscFrom === undefined) {
     const topics = [[toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])], guid] as const;
-    let from = c.ethFrom ?? config.redeem.ethereumStartBlock;
+    let from = c.ethFrom ?? ethStart;
     for (let i = 0; i < 4 && from <= ethHead; i++) {
       const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
       const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
@@ -159,7 +165,7 @@ async function findDelivery(config: Pick<BscRedeemConfig, "redeem">, guid: Hex, 
   }
   if (c.bscFrom === undefined) {
     const at = (await r.eth.block(c.completionBlock!)).timestamp;
-    c.bscFrom = await bscBlockAtOrBefore(r.bsc, at - 600n);
+    c.bscFrom = await bscBlockAtOrBefore(r.bsc, at > 600n ? at - 600n : 0n, bscStart);
   }
   const head = (await r.bsc.block()).number;
   const topic0 = toEventSelector(STARGATE_ABI.find(x => x.type === "event" && x.name === "OFTReceived")!);
@@ -178,10 +184,12 @@ async function findDelivery(config: Pick<BscRedeemConfig, "redeem">, guid: Hex, 
 }
 
 /** Binary search for the last BNB Chain block at or before `timestamp`; bounded to 40 reads. */
-export async function bscBlockAtOrBefore(bsc: BridgeReader, timestamp: bigint): Promise<bigint> {
+export async function bscBlockAtOrBefore(bsc: BridgeReader, timestamp: bigint, minBlock = 1n): Promise<bigint> {
   const head = await bsc.block();
   if (head.timestamp <= timestamp) return head.number;
-  let low = 1n, high = head.number;
+  let low = minBlock > 1n ? minBlock : 1n;
+  if (low >= head.number) return head.number;
+  let high = head.number;
   for (let i = 0; i < 40 && low < high; i++) {
     const middle = (low + high + 1n) / 2n;
     if ((await bsc.block(middle)).timestamp <= timestamp) low = middle; else high = middle - 1n;
@@ -189,14 +197,22 @@ export async function bscBlockAtOrBefore(bsc: BridgeReader, timestamp: bigint): 
   return low;
 }
 
-export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "ethereumRpc" | "bscRpc">): RedeemStatusReader {
-  const clients = bridgeClients(config as BscRedeemConfig, AbortSignal.timeout(25_000));
+export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "ethereumRpc" | "bscRpc">, signal?: AbortSignal): RedeemStatusReader {
+  const effectiveSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000);
+  const clients = bridgeClients(config as BscRedeemConfig, effectiveSignal);
   const pick = (chain: "ethereum" | "bsc") => chain === "ethereum" ? clients.ethereum : clients.bsc;
+  let ethChainId: Promise<number> | null = null;
+  let bscChainId: Promise<number> | null = null;
+  const verifyChain = (chain: "ethereum" | "bsc") => {
+    if (chain === "ethereum") return (ethChainId ??= clients.ethereum.getChainId());
+    return (bscChainId ??= clients.bsc.getChainId());
+  };
   return {
-    eth: bridgeReader(clients.ethereum), bsc: bridgeReader(clients.bsc),
+    eth: deduplicateBridgeReader(bridgeReader(clients.ethereum)),
+    bsc: deduplicateBridgeReader(bridgeReader(clients.bsc)),
     async bscReceipt(tx) {
       try {
-        if (await clients.bsc.getChainId() !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
+        if (await verifyChain("bsc") !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
         const receipt = await clients.bsc.getTransactionReceipt({hash: tx});
         if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("Inconsistent receipt.");
         return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
@@ -206,7 +222,7 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
     async logs(chain, at, topics, from, to) {
       if (to < from) throw new Error("Invalid log range.");
       const client = pick(chain);
-      if (await client.getChainId() !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
+      if (await verifyChain(chain) !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
       const rows = await client.request({method: "eth_getLogs", params: [{address: at, fromBlock: toHex(from), toBlock: toHex(to), topics: topics as Hex[]}]});
       return rows.map(l => {
         if (!l.blockNumber || !l.transactionHash || l.address.toLowerCase() !== at.toLowerCase()) throw new Error("Malformed log.");

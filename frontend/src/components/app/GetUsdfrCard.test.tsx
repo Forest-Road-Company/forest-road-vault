@@ -437,13 +437,17 @@ describe("Buy tab", () => {
     harness.permit2Allowance = AFTER_FIRST_BUY;
     let finishSignature!: (signature: Hex) => void;
     harness.sign.mockImplementation(() => new Promise<Hex>((resolve) => { finishSignature = resolve; }));
-    renderCard();
+    const {rerender, queryClient} = renderCard();
     const user = await typeAmount("1000");
     await within(buyPanel()).findByText("999 USDfr");
     await user.click(within(buyPanel()).getByRole("button", {name: "Buy USDfr"}));
     await waitFor(() => expect(harness.sign).toHaveBeenCalledTimes(1));
     harness.address = "0x2222222222222222222222222222222222222222";
-    await user.click(screen.getByRole("tab", {name: "Mint 1:1"}));
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <GetUsdfrCard writesEnabled={false} chainOk />
+      </QueryClientProvider>,
+    );
     await act(async () => { finishSignature(`0x${"cd".repeat(65)}` as Hex); });
     expect(harness.run).not.toHaveBeenCalled();
   });

@@ -7,7 +7,9 @@ import {BASE_BRIDGE, baseAddress, baseUint} from "@/lib/baseBridge";
 import {
   BRIDGE_RESPONSE_HEADERS,
   baseCurveDescriptorFromBindings,
+  basePostMethodNotAllowed,
   baseRouteGuard,
+  checkBridgeRouteRateLimit,
   createBaseBridgeReaders,
   loadBaseBuyConfig,
 } from "@/lib/baseFeatures.server";
@@ -32,10 +34,10 @@ import {
 } from "@/lib/chainSmartRouter";
 import {CurveQuoteUnavailable, prepareCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {deduplicateBridgeReader} from "@/lib/dedupBridgeReader.server";
-import {rpcProxyMethodNotAllowed} from "@/lib/rpcProxy.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function POST(request: Request) {
   let config: ReturnType<typeof loadBaseBuyConfig>;
@@ -47,14 +49,16 @@ export async function POST(request: Request) {
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
-  const refused = baseRouteGuard(request);
-  if (refused) return refused;
   if (!config.baseRpc || !config.ethereumRpc) {
     return Response.json(
       {ok: false, message: "Base quote RPC providers are not configured."},
       {status: 503, headers: BRIDGE_RESPONSE_HEADERS},
     );
   }
+  const refused = baseRouteGuard(request);
+  if (refused) return refused;
+  const limited = checkBridgeRouteRateLimit(request, "base-buy-quote", 30);
+  if (limited) return limited;
 
   let account: ReturnType<typeof baseAddress>;
   let amountUsdc: bigint;
@@ -79,15 +83,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const rawReaders = createBaseBridgeReaders(config.ethereumRpc, config.baseRpc, AbortSignal.timeout(25_000));
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+  const rawReaders = createBaseBridgeReaders(config.ethereumRpc, config.baseRpc, signal);
   const readers = {
     ethereum: deduplicateBridgeReader(rawReaders.ethereum),
     base: deduplicateBridgeReader(rawReaders.base),
   };
-  const curveDesc = baseCurveDescriptorFromBindings(config.bindings);
+  const curvePaused = process.env.BASE_CURVE_ENABLED === "false";
+  const curveDesc = curvePaused ? null : baseCurveDescriptorFromBindings(config.bindings);
 
   const [curveRes, stakeRes, mintRes] = await Promise.allSettled([
-    prepareCurveSwapQuote(curveDesc, {account, direction: "buy", amountIn: amountUsdc, slippageBps}, readers.base),
+    curveDesc
+      ? prepareCurveSwapQuote(curveDesc, {account, direction: "buy", amountIn: amountUsdc, slippageBps}, readers.base)
+      : Promise.resolve(null),
     prepareBaseCctpBuyQuote(
       config.bindings,
       {account, route: "stake", amountUsdc, slippageBps, finality},
@@ -148,11 +156,13 @@ export async function POST(request: Request) {
       speed: "instant",
       speedLabel: "Instant · 1 tx on Base",
       available: false,
-      unavailableReason: safeSmartQuoteReason(
-        curveRes.status === "rejected" ? curveRes.reason : null,
-        "Local Base Curve pool quote is currently unavailable.",
-        [CurveQuoteUnavailable],
-      ),
+      unavailableReason: curvePaused
+        ? "Base Curve pool quoting is paused."
+        : safeSmartQuoteReason(
+            curveRes.status === "rejected" ? curveRes.reason : null,
+            "Local Base Curve pool quote is currently unavailable.",
+            [CurveQuoteUnavailable],
+          ),
       expectedOut: 0n,
       minOut: 0n,
       outputDecimals: 18,
@@ -169,15 +179,17 @@ export async function POST(request: Request) {
   }
 
   if (stakeQuote) {
+    // stakeQuote.expectedBaseShares18 was already quoted from netUsdc = amountUsdc - maxFeeUsdc,
+    // so only the external ETH LayerZero return fee is deducted from grossOutUsd18 (never double-count maxFeeUsdc).
     const grossOutUsd18 = sharesToUsd18(stakeQuote.expectedBaseShares18, refSharePrice18);
-    const feeUsd18 =
-      nativeFeeToUsd18(stakeQuote.returnNativeFeeWei, DEFAULT_NATIVE_USD_18.ETH) +
-      normalizeTo18(stakeQuote.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
+    const nativeFeeUsd18 = nativeFeeToUsd18(stakeQuote.returnNativeFeeWei, DEFAULT_NATIVE_USD_18.ETH);
+    const maxFeeUsd18 = normalizeTo18(stakeQuote.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
+    const feeUsd18 = nativeFeeUsd18 + maxFeeUsd18;
     candidates.push({
       venue: "stake",
       label: "CCTP V2 → Ethereum Market + Stake",
       speed: "async",
-      speedLabel: finality === "fast" ? "Cross-chain · ~2-5 min" : "Cross-chain · ~15-20 min",
+      speedLabel: finality === "fast" ? "2-step (Base → ETH) · ~2-5 min" : "2-step (Base → ETH) · ~15-20 min",
       available: true,
       expectedOut: stakeQuote.expectedBaseShares18,
       minOut: stakeQuote.minimumBaseShares18,
@@ -187,7 +199,8 @@ export async function POST(request: Request) {
       nativeFeeWei: stakeQuote.returnNativeFeeWei,
       nativeSymbol: "ETH",
       feeUsd18,
-      netOutUsd18: grossOutUsd18 > feeUsd18 ? grossOutUsd18 - feeUsd18 : 0n,
+      feeAlreadyInGrossUsd18: maxFeeUsd18,
+      netOutUsd18: grossOutUsd18 > nativeFeeUsd18 ? grossOutUsd18 - nativeFeeUsd18 : 0n,
       priceImpactBps: computePriceImpactBps(grossOutUsd18, fairInputUsd18),
       poolLiquidityUsd18: null,
       depthUtilizationBps: null,
@@ -197,7 +210,7 @@ export async function POST(request: Request) {
       venue: "stake",
       label: "CCTP V2 → Ethereum Market + Stake",
       speed: "async",
-      speedLabel: finality === "fast" ? "Cross-chain · ~2-5 min" : "Cross-chain · ~15-20 min",
+      speedLabel: finality === "fast" ? "2-step (Base → ETH) · ~2-5 min" : "2-step (Base → ETH) · ~15-20 min",
       available: false,
       unavailableReason: safeSmartQuoteReason(
         stakeRes.status === "rejected" ? stakeRes.reason : null,
@@ -221,15 +234,16 @@ export async function POST(request: Request) {
 
   if (includeMint) {
     if (mintQuote) {
+      // mintQuote.expectedBaseShares18 was already quoted from netUsdc = amountUsdc - maxFeeUsdc.
       const grossOutUsd18 = sharesToUsd18(mintQuote.expectedBaseShares18, refSharePrice18);
-      const feeUsd18 =
-        nativeFeeToUsd18(mintQuote.returnNativeFeeWei, DEFAULT_NATIVE_USD_18.ETH) +
-        normalizeTo18(mintQuote.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
+      const nativeFeeUsd18 = nativeFeeToUsd18(mintQuote.returnNativeFeeWei, DEFAULT_NATIVE_USD_18.ETH);
+      const maxFeeUsd18 = normalizeTo18(mintQuote.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
+      const feeUsd18 = nativeFeeUsd18 + maxFeeUsd18;
       candidates.push({
         venue: "mint",
         label: "CCTP V2 → 1:1 Primary Mint (Allowlisted)",
         speed: "async",
-        speedLabel: finality === "fast" ? "Cross-chain · ~2-5 min" : "Cross-chain · ~15-20 min",
+        speedLabel: finality === "fast" ? "2-step (Base → ETH) · ~2-5 min" : "2-step (Base → ETH) · ~15-20 min",
         available: true,
         expectedOut: mintQuote.expectedBaseShares18,
         minOut: mintQuote.minimumBaseShares18,
@@ -239,7 +253,8 @@ export async function POST(request: Request) {
         nativeFeeWei: mintQuote.returnNativeFeeWei,
         nativeSymbol: "ETH",
         feeUsd18,
-        netOutUsd18: grossOutUsd18 > feeUsd18 ? grossOutUsd18 - feeUsd18 : 0n,
+        feeAlreadyInGrossUsd18: maxFeeUsd18,
+        netOutUsd18: grossOutUsd18 > nativeFeeUsd18 ? grossOutUsd18 - nativeFeeUsd18 : 0n,
         priceImpactBps: computePriceImpactBps(grossOutUsd18, fairInputUsd18),
         poolLiquidityUsd18: null,
         depthUtilizationBps: null,
@@ -249,7 +264,7 @@ export async function POST(request: Request) {
         venue: "mint",
         label: "CCTP V2 → 1:1 Primary Mint (Allowlisted)",
         speed: "async",
-        speedLabel: finality === "fast" ? "Cross-chain · ~2-5 min" : "Cross-chain · ~15-20 min",
+        speedLabel: finality === "fast" ? "2-step (Base → ETH) · ~2-5 min" : "2-step (Base → ETH) · ~15-20 min",
         available: false,
         unavailableReason: safeSmartQuoteReason(
           mintRes.status === "rejected" ? mintRes.reason : null,
@@ -283,8 +298,9 @@ export async function POST(request: Request) {
   );
 }
 
-export function GET(): Response { return rpcProxyMethodNotAllowed(); }
-export function OPTIONS(): Response { return rpcProxyMethodNotAllowed(); }
-export function PUT(): Response { return rpcProxyMethodNotAllowed(); }
-export function PATCH(): Response { return rpcProxyMethodNotAllowed(); }
-export function DELETE(): Response { return rpcProxyMethodNotAllowed(); }
+export function GET(): Response { return basePostMethodNotAllowed(); }
+export function HEAD(): Response { return basePostMethodNotAllowed(); }
+export function OPTIONS(): Response { return basePostMethodNotAllowed(); }
+export function PUT(): Response { return basePostMethodNotAllowed(); }
+export function PATCH(): Response { return basePostMethodNotAllowed(); }
+export function DELETE(): Response { return basePostMethodNotAllowed(); }

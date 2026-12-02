@@ -35,6 +35,7 @@ describe('allowlisted BSC primary quote',()=>{
     ['Sepolia hold',(x:Fixture)=>x.e.set(x.ctx.compliance,'isJurisdictionBlocked',true),/hold/],
     ['BSC hold',(x:Fixture)=>x.s.set(x.b.oft,'isBlocked',true),/hold/],
     ['one wei deficit',(x:Fixture)=>x.e.set(x.policy.core.controller.address,'backingDeficit',1n),/deficit/],
+    ['one wei custody shortfall',(x:Fixture)=>x.e.set(x.policy.core.reserves.address,'idleCustodyShortfall',1n),/custody/i],
     ['controller binding',(x:Fixture)=>x.e.set(x.b.depositComposer,'controller',x.b.adapter),/modules/],
     ['controller modules',(x:Fixture)=>x.e.set(x.policy.core.controller.address,'modules',[x.ctx.usdfr,x.ctx.compliance,x.b.adapter]),/modules/],
     ['reserve collateral',(x:Fixture)=>x.e.set(x.policy.core.reserves.address,'usdc',x.ctx.usdt),/modules/],

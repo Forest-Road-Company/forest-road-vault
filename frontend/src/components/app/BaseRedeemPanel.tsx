@@ -1,19 +1,29 @@
 "use client";
 
 import {useEffect, useId, useRef, useState} from "react";
-import {encodeFunctionData, formatEther, formatUnits, parseUnits, type Address} from "viem";
+import {decodeFunctionResult, encodeFunctionData, formatEther, formatUnits, parseUnits, type Address, type Hex} from "viem";
 import {useAccount} from "wagmi";
 import {
   BASE_BRIDGE,
   baseAddress,
   baseApiErrorMessage,
-  baseRedeemBuildEnabled,
   baseRedeemComposerOverlaps,
   parseBaseCoreBindings,
   type BaseCoreBindings,
 } from "@/lib/baseBridge";
+import {baseRedeemBuildEnabled} from "@/lib/multichainFlags";
+import {
+  baseRedeemStorageKey,
+  loadBaseRedeemRecords,
+  removeBaseRedeemRecord,
+  saveBaseRedeemRecord,
+  withBaseCrossTabLock,
+  type BaseRedeemJournalRecord,
+} from "@/lib/baseJournal";
 import {
   BASE_REDEEM,
+  assertBaseRedeemTerms,
+  baseRedeemOptionsFor,
   parseBaseRedeemFloor,
 } from "@/lib/baseRedeem";
 import {
@@ -25,9 +35,12 @@ import {
 } from "@/lib/baseQuotes";
 import {
   BASE_CHAIN_ID,
+  assertErc20ApproveResult,
   baseErrorMessage,
   buildErc20ApproveCall,
   readBaseAllowance,
+  readBaseEnforcedOptions,
+  readBaseNativeBalance,
   readBaseTokenBalance,
   switchToBase,
   type BaseProvider,
@@ -45,6 +58,7 @@ import {
   parseCurveSwapQuote,
   type CurveSwapQuote,
 } from "@/lib/curvePoolQuote";
+import {BaseRedeemTracker} from "./BaseCctpTrackers";
 import {SmartRouteComparison} from "./SmartRouteComparison";
 import {BaseStatusLine, useBaseWriteFlow} from "./useBaseWriteFlow";
 import {useReportBusy} from "./useReportBusy";
@@ -63,7 +77,9 @@ type RedeemApiBody =
 type RedeemApiResult = RedeemApiBody & {key: string};
 
 type BaseSmartRedeemState = {
-  input: BaseRedeemInput;
+  account: string;
+  amount: bigint;
+  input: BaseRedeemInput | null;
   slippageBps: bigint;
   ranking: SmartRouteRanking;
   curve: CurveSwapQuote | null;
@@ -118,7 +134,9 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const requestKey = allowed && active ? "redeem:active" : null;
   const id = useId();
   const {address: owner, chainId, connector} = useAccount();
-  const flow = useBaseWriteFlow();
+  const flow = useBaseWriteFlow(owner);
+  const [trackerBusy, setTrackerBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RedeemApiResult | null>(null);
   const [amount, setAmount] = useState("");
   const [slippage, setSlippage] = useState("50");
@@ -127,14 +145,86 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [freezeAccepted, setFreezeAccepted] = useState(false);
   const [balanceState, setBalanceState] = useState<{key: string; value: bigint} | null>(null);
+  const [balanceNonce, setBalanceNonce] = useState(0);
   const [quoting, setQuoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [smart, setSmart] = useState<BaseSmartRedeemState | null>(null);
   const [selectedVenue, setSelectedVenue] = useState<SmartRouteVenue | null>(null);
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState<number | null>(null);
+  const [records, setRecords] = useState<BaseRedeemJournalRecord[]>([]);
   const generation = useRef(0);
+  const quoteAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
+  const submitGenRef = useRef(0);
+  const ownerRef = useRef(owner);
 
-  useReportBusy(flow.busy, onBusyChange);
+  const busy = flow.busy || submitting || trackerBusy;
+  useReportBusy(busy, onBusyChange);
+
+  // Clear stale quotes, in-flight quote spinner, acknowledgements, and errors whenever connected wallet, chain, or active tab changes.
+  const walletScope = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
+  const [prevOwner, setPrevOwner] = useState(owner?.toLowerCase() ?? "");
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevWalletScope !== walletScope) {
+    setPrevWalletScope(walletScope);
+    setQuoting(false);
+    setSmart(null);
+    setSelectedVenue(null);
+    setError(null);
+    setTermsAccepted(false);
+    setFreezeAccepted(false);
+  }
+  if (prevOwner !== (owner?.toLowerCase() ?? "")) {
+    setPrevOwner(owner?.toLowerCase() ?? "");
+    setSubmitting(false);
+  }
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (!active) setQuoting(false);
+  }
+  useEffect(() => {
+    if (!active) {
+      generation.current++;
+      quoteAbortRef.current?.abort();
+    }
+  }, [active]);
+  useEffect(() => {
+    generation.current++;
+    quoteAbortRef.current?.abort();
+  }, [owner, chainId]);
+  useEffect(() => {
+    ownerRef.current = owner;
+    submitGenRef.current++;
+    submittingRef.current = false;
+    const loadInitial = () => {
+      setRecords(owner ? loadBaseRedeemRecords(owner) : []);
+    };
+    const expectedStorageKey = owner ? baseRedeemStorageKey(owner) : null;
+    const loadFromStorageEvent = (event: StorageEvent) => {
+      if (!owner || !expectedStorageKey) return;
+      if (event.key !== null && event.key !== expectedStorageKey) return;
+      setRecords(loadBaseRedeemRecords(owner, {fromStorageEvent: true}));
+    };
+    const onLocalChange = (event: Event) => {
+      if (!owner) return;
+      const detail = (event as CustomEvent<{account?: string; records?: BaseRedeemJournalRecord[]}>).detail;
+      if (detail && detail.account === owner.toLowerCase() && Array.isArray(detail.records)) {
+        setRecords(detail.records);
+        return;
+      }
+      loadInitial();
+    };
+    const init = window.setTimeout(loadInitial, 0);
+    window.addEventListener("storage", loadFromStorageEvent);
+    window.addEventListener("frv-base-redeem-change", onLocalChange);
+    return () => {
+      window.clearTimeout(init);
+      window.removeEventListener("storage", loadFromStorageEvent);
+      window.removeEventListener("frv-base-redeem-change", onLocalChange);
+    };
+  }, [owner]);
+  useEffect(() => () => { quoteAbortRef.current?.abort(); }, []);
 
   useEffect(() => {
     if (!requestKey) return;
@@ -163,32 +253,44 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
 
   useEffect(() => {
     if (!active || !smart) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNow(Date.now());
+    };
+    const init = window.setTimeout(tick, 0);
+    const timer = window.setInterval(tick, 1000);
+    const onVis = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
   }, [active, smart]);
 
   const current = requestKey !== null && result?.key === requestKey ? result : null;
   const ready = current?.status === "ready" ? current : null;
 
+  // Read Base sUSDfr balance via `/api/base/read` (works identically on WalletConnect & injected wallets).
   const balanceKey =
-    active && owner && ready && chainId === BASE_CHAIN_ID
-      ? `${owner.toLowerCase()}:${ready.bindings.oft.toLowerCase()}:${flow.status.phase}`
+    active && owner && ready
+      ? `${owner.toLowerCase()}:${ready.bindings.oft.toLowerCase()}:${balanceNonce}`
       : null;
   useEffect(() => {
-    if (!balanceKey || !owner || !ready || !connector?.getProvider) return;
+    if (!balanceKey || !owner || !ready) return;
     let cancelled = false;
     void (async () => {
       try {
-        const p = (await connector.getProvider()) as BaseProvider | undefined;
-        if (!p || typeof p.request !== "function" || cancelled) return;
-        const bal = await readBaseTokenBalance(p, ready.bindings.oft, owner);
+        const bal = await readBaseTokenBalance(ready.bindings.oft, owner);
         if (!cancelled) setBalanceState({key: balanceKey, value: bal});
       } catch {
         if (!cancelled) setBalanceState(null);
       }
     })();
     return () => { cancelled = true; };
-  }, [balanceKey, owner, ready, connector]);
+  }, [balanceKey, owner, ready]);
 
   const balance = balanceKey && balanceState?.key === balanceKey ? balanceState.value : null;
 
@@ -196,26 +298,46 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
 
   const isLoading = requestKey !== null && result?.key !== requestKey;
   const floor = parseBaseRedeemFloor(floorText);
+  const maxCctpFeeBps = cctpMode === "fast" ? 10n : 0n;
+  const minFinalityThreshold = cctpMode === "fast" ? BASE_REDEEM.cctpFastThreshold : BASE_REDEEM.cctpStandardThreshold;
+  let floorWarning: string | null = null;
+  if (floor === null) {
+    floorWarning = cctpMode === "fast"
+      ? "Choose a minimum between 0.95 and 0.9989 for Fast CCTP (0.999 in Standard)."
+      : "Choose a minimum between 0.95 and 0.999.";
+  } else {
+    try {
+      assertBaseRedeemTerms({maxCctpFeeBps, minFinalityThreshold, floor});
+    } catch {
+      floorWarning = "Fast CCTP (0.1% fee cap) requires a 1:1 queue floor of at most 0.9989 (Base Curve instant sell stays available).";
+    }
+  }
   const slippageBps = BigInt(slippage);
 
-  let redeemInput: BaseRedeemInput | null = null;
+  let parsedShares: bigint | null = null;
   try {
-    if (owner && floor !== null && /^(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(amount.trim())) {
+    if (/^(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(amount.trim())) {
       const shares = parseUnits(amount.trim(), 18);
-      if (shares >= BASE_BRIDGE.baseShareDust) {
-        redeemInput = {
-          account: owner,
-          amount: shares,
-          maxCctpFeeBps: cctpMode === "fast" ? 10n : 0n,
-          minFinalityThreshold: cctpMode === "fast" ? BASE_REDEEM.cctpFastThreshold : BASE_REDEEM.cctpStandardThreshold,
-          floor,
-        };
-      }
+      if (shares > 0n) parsedShares = shares;
     }
   } catch { /* Incomplete input */ }
 
+  let redeemInput: BaseRedeemInput | null = null;
+  if (owner && parsedShares !== null && parsedShares >= BASE_BRIDGE.baseShareDust && floor !== null && !floorWarning) {
+    redeemInput = {
+      account: owner,
+      amount: parsedShares,
+      maxCctpFeeBps,
+      minFinalityThreshold,
+      floor,
+    };
+  }
+  const canCompare = Boolean(ready && owner && parsedShares !== null && (ready.curve || redeemInput));
+
   const edit = (fn: () => void) => {
     generation.current++;
+    quoteAbortRef.current?.abort();
+    setQuoting(false);
     setSmart(null);
     setSelectedVenue(null);
     setError(null);
@@ -231,8 +353,17 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   };
 
   const compareRoutes = async () => {
-    if (!ready || !redeemInput) return;
+    if (!ready || !owner || parsedShares === null || (!ready.curve && !redeemInput)) return;
     const gen = ++generation.current;
+    quoteAbortRef.current?.abort();
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 20_000);
+    const reqAmount = parsedShares;
     const reqInput = redeemInput;
     const reqSlippage = slippageBps;
     setQuoting(true);
@@ -246,17 +377,22 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
         method: "POST",
         headers: {"content-type": "application/json"},
         cache: "no-store",
+        signal: controller.signal,
         body: JSON.stringify({
-          account: reqInput.account,
-          amount: reqInput.amount.toString(),
+          account: owner,
+          amount: reqAmount.toString(),
           slippageBps: reqSlippage.toString(),
-          maxCctpFeeBps: reqInput.maxCctpFeeBps.toString(),
-          minFinalityThreshold: reqInput.minFinalityThreshold.toString(),
-          floor: reqInput.floor.toString(),
+          maxCctpFeeBps: maxCctpFeeBps.toString(),
+          minFinalityThreshold: minFinalityThreshold.toString(),
+          ...(reqInput ? {floor: reqInput.floor.toString()} : {}),
         }),
       });
       const json: unknown = await res.json().catch(() => null);
-      if (gen !== generation.current) return;
+      if (timedOut && gen === generation.current) {
+        setError("Base quote request timed out. Please try again.");
+        return;
+      }
+      if (gen !== generation.current || controller.signal.aborted) return;
       if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
         setError(baseApiErrorMessage(json, "Could not compare Base redemption routes right now."));
         return;
@@ -279,117 +415,225 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 stableIndex: ready.curve.stableIndex,
                 susdfrIndex: ready.curve.susdfrIndex,
               },
-              {account: reqInput.account, direction: "sell", amountIn: reqInput.amount, slippageBps: reqSlippage},
+              {account: owner, direction: "sell", amountIn: reqAmount, slippageBps: reqSlippage},
               requestedAt,
               checkedAt,
             )
           : null;
 
-      const redeem = quotesRaw.redeem
+      const redeem = quotesRaw.redeem && reqInput
         ? parseBaseRedeemQuote(quotesRaw.redeem, ready.composer, reqInput, requestedAt, checkedAt)
         : null;
 
-      setSmart({input: reqInput, slippageBps: reqSlippage, ranking, curve, redeem});
-      setSelectedVenue(ranking.recommended ?? (curve ? "curve" : redeem ? "redeem" : null));
+      setSmart({account: owner.toLowerCase(), amount: reqAmount, input: reqInput, slippageBps: reqSlippage, ranking, curve, redeem});
+      const pick =
+        (ranking.recommended === "curve" && curve) || (ranking.recommended === "redeem" && redeem)
+          ? ranking.recommended
+          : curve
+            ? "curve"
+            : redeem
+              ? "redeem"
+              : null;
+      setSelectedVenue(pick);
       setNow(checkedAt);
     } catch (err) {
-      if (gen === generation.current) setError(baseErrorMessage(err));
+      if (gen === generation.current) {
+        if (timedOut) setError("Base quote request timed out. Please try again.");
+        else if (!controller.signal.aborted) setError(baseErrorMessage(err));
+      }
     } finally {
-      if (gen === generation.current) setQuoting(false);
+      window.clearTimeout(timeoutId);
+      if (quoteAbortRef.current === controller) setQuoting(false);
     }
   };
 
+  const matchesOwner = Boolean(owner && smart && smart.account === owner.toLowerCase());
+  const clockMs = now ?? 0;
   const activeCurve =
-    smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && now < smart.curve.validUntil
+    matchesOwner && smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && clockMs < smart.curve.validUntil
       ? smart.curve
       : null;
   const activeRedeem =
-    smart && selectedVenue === "redeem" && smart.redeem && smart.redeem.validUntil !== undefined && now < smart.redeem.validUntil
+    matchesOwner && smart && selectedVenue === "redeem" && smart.redeem && smart.redeem.validUntil !== undefined && clockMs < smart.redeem.validUntil
       ? smart.redeem
       : null;
   const queueFrozen = activeRedeem ? activeRedeem.settlement.state !== "open" : false;
   const onBase = chainId === BASE_CHAIN_ID;
 
   const executeSelected = async () => {
-    if (!ready || !owner || !smart || flow.busy || !onBase) return;
+    if (!ready || !owner || !smart || busy || !onBase || submittingRef.current) return;
+    if (smart.account !== owner.toLowerCase()) {
+      setError("Connected wallet changed since quoting. Refresh routes first.");
+      return;
+    }
+    const account = owner;
+    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
+    const submitGen = ++submitGenRef.current;
+    submittingRef.current = true;
+    setSubmitting(true);
     setError(null);
     try {
-      const p = await getProvider();
-      if (activeCurve && ready.curve) {
-        const q = activeCurve;
-        const expectedCurve = {
-          chainId: BASE_BRIDGE.baseChain,
-          pool: ready.curve.pool,
-          adapter: ready.curve.adapter,
-          stableToken: BASE_BRIDGE.baseUsdc,
-          susdfrToken: ready.bindings.oft,
-          stableIndex: ready.curve.stableIndex,
-          susdfrIndex: ready.curve.susdfrIndex,
-        };
-        const currentAllowance = await readBaseAllowance(p, ready.bindings.oft, owner, ready.curve.pool);
-        if (currentAllowance < q.amountIn) {
-          const approveHash = await flow.run({
-            label: "Approve sUSDfr for Curve",
-            call: buildErc20ApproveCall(ready.bindings.oft, ready.curve.pool, q.amountIn),
-            account: owner,
-            provider: p,
+      await withBaseCrossTabLock(`base-redeem:${account.toLowerCase()}`, async () => {
+        const p = await getProvider();
+        if (!isCurrentOwner()) return;
+        if (activeCurve && ready.curve) {
+          const q = activeCurve;
+          const expectedCurve = {
+            chainId: BASE_BRIDGE.baseChain,
+            pool: ready.curve.pool,
+            adapter: ready.curve.adapter,
+            stableToken: BASE_BRIDGE.baseUsdc,
+            susdfrToken: ready.bindings.oft,
+            stableIndex: ready.curve.stableIndex,
+            susdfrIndex: ready.curve.susdfrIndex,
+          };
+          assertCurveSwapQuote(q, expectedCurve, {
+            account,
+            direction: "sell",
+            amountIn: smart.amount,
+            slippageBps: smart.slippageBps,
           });
-          if (!approveHash) return;
-        }
-        await flow.run({
-          label: "Curve instant sell",
-          call: {to: q.pool, data: q.calldata, value: 0n},
-          account: owner,
-          provider: p,
-          assertBeforeWallet: () => {
-            assertCurveSwapQuote(q, expectedCurve, {
-              account: owner,
-              direction: "sell",
-              amountIn: smart.input.amount,
-              slippageBps: smart.slippageBps,
+          assertCurveQuoteLive(q.validUntil, Date.now());
+          const [shareBal, ethBal, currentAllowance] = await Promise.all([
+            readBaseTokenBalance(ready.bindings.oft, account),
+            readBaseNativeBalance(account),
+            readBaseAllowance(ready.bindings.oft, account, ready.curve.pool),
+          ]);
+          if (!isCurrentOwner()) return;
+          if (shareBal < q.amountIn) throw new Error("Your Base sUSDfr balance is below the quoted amount.");
+          if (ethBal === 0n) throw new Error("You need a small amount of Base ETH to pay gas.");
+
+          if (currentAllowance < q.amountIn) {
+            const approveHash = await flow.run({
+              label: "Approve sUSDfr for Curve",
+              call: buildErc20ApproveCall(ready.bindings.oft, ready.curve.pool, q.amountIn),
+              account,
+              provider: p,
+              checkResult: assertErc20ApproveResult,
             });
-            assertCurveQuoteLive(q.validUntil, Date.now());
-          },
-          onSuccess: () => {
-            setSmart(null);
-            setSelectedVenue(null);
-            setAmount("");
-          },
-        });
-      } else if (activeRedeem) {
-        if (!termsAccepted || (queueFrozen && !freezeAccepted)) return;
-        const q = activeRedeem;
-        const data = encodeFunctionData({
-          abi: STARGATE_ABI,
-          functionName: "send",
-          args: [q.send, {nativeFee: q.nativeFeeWei, lzTokenFee: 0n}, owner],
-        });
-        await flow.run({
-          label: "Base 1:1 queue redeem",
-          call: {to: ready.bindings.oft, data, value: q.nativeFeeWei},
-          account: owner,
-          provider: p,
-          requireEoa: true,
-          assertBeforeWallet: () => {
-            assertBaseRedeemQuote(q, ready.composer, smart.input);
-            assertBaseQuoteLive(q.validUntil, Date.now());
-          },
-          onSuccess: () => {
-            setSmart(null);
-            setSelectedVenue(null);
-            setAmount("");
-          },
-        });
-      }
+            if (!approveHash || !isCurrentOwner()) return;
+          }
+          await flow.run({
+            label: "Curve instant sell",
+            call: {to: q.pool, data: q.calldata, value: 0n},
+            account,
+            provider: p,
+            assertBeforeWallet: () => {
+              assertCurveSwapQuote(q, expectedCurve, {
+                account,
+                direction: "sell",
+                amountIn: smart.amount,
+                slippageBps: smart.slippageBps,
+              });
+              assertCurveQuoteLive(q.validUntil, Date.now());
+            },
+            onSuccess: () => {
+              if (!isCurrentOwner()) return;
+              setBalanceNonce((n) => n + 1);
+              setSmart(null);
+              setSelectedVenue(null);
+              setAmount("");
+            },
+          });
+        } else if (activeRedeem && smart.input) {
+          if (!termsAccepted || (queueFrozen && !freezeAccepted)) return;
+          const q = activeRedeem;
+          assertBaseRedeemQuote(q, ready.composer, smart.input);
+          assertBaseQuoteLive(q.validUntil, Date.now());
+          const [shareBal, ethBal] = await Promise.all([
+            readBaseTokenBalance(ready.bindings.oft, account),
+            readBaseNativeBalance(account),
+          ]);
+          if (!isCurrentOwner()) return;
+          if (shareBal < q.amount) throw new Error("Your Base sUSDfr balance is below this redemption amount.");
+          if (ethBal <= q.nativeFeeWei) {
+            throw new Error(`Insufficient Base ETH for LayerZero bridge fee (${formatEther(q.nativeFeeWei)} ETH plus gas).`);
+          }
+          const data = encodeFunctionData({
+            abi: STARGATE_ABI,
+            functionName: "send",
+            args: [q.send, {nativeFee: q.nativeFeeWei, lzTokenFee: 0n}, account],
+          });
+          const emitRecords = (next: BaseRedeemJournalRecord[]) => {
+            if (isCurrentOwner()) setRecords(next);
+            window.dispatchEvent(
+              new CustomEvent("frv-base-redeem-change", {detail: {account: account.toLowerCase(), records: next}}),
+            );
+          };
+          const persistRedeem = (txHash: Hex) => {
+            const next = saveBaseRedeemRecord({
+              txHash,
+              account,
+              amount: q.amount.toString(),
+              floor: q.floor.toString(),
+              cctpMode: q.maxCctpFeeBps > 0n ? "fast" : "standard",
+              composer: ready.composer,
+              createdAt: Date.now(),
+            });
+            emitRecords(next);
+          };
+          await flow.run({
+            label: "Base 1:1 queue redeem",
+            call: {to: ready.bindings.oft, data, value: q.nativeFeeWei},
+            account,
+            provider: p,
+            requireEoa: true,
+            preflight: async () => {
+              // Live on-chain enforcedOptions preflight before submitting Base OFT compose send.
+              const liveOptions = await readBaseEnforcedOptions(
+                ready.bindings.oft,
+                BASE_BRIDGE.ethereumEid,
+                BASE_REDEEM.sendAndCallMsgType,
+              );
+              baseRedeemOptionsFor(liveOptions);
+            },
+            checkResult: (simData) => {
+              const [, receipt] = decodeFunctionResult({
+                abi: STARGATE_ABI,
+                functionName: "send",
+                data: simData,
+              }) as [unknown, {amountSentLD: bigint; amountReceivedLD: bigint}];
+              if (receipt.amountSentLD !== q.amount || receipt.amountReceivedLD !== q.amount) {
+                throw new Error("Base OFT send simulation returned an unexpected share amount.");
+              }
+            },
+            assertBeforeWallet: () => {
+              assertBaseRedeemQuote(q, ready.composer, smart.input!);
+              assertBaseQuoteLive(q.validUntil, Date.now());
+            },
+            onSubmitted: persistRedeem,
+            onReverted: (txHash) => {
+              emitRecords(removeBaseRedeemRecord(account, txHash));
+            },
+            onSuccess: (txHash) => {
+              persistRedeem(txHash);
+              if (!isCurrentOwner()) return;
+              setBalanceNonce((n) => n + 1);
+              setSmart(null);
+              setSelectedVenue(null);
+              setAmount("");
+            },
+          });
+        }
+      });
     } catch (err) {
-      setError(baseErrorMessage(err));
+      if (isCurrentOwner()) setError(baseErrorMessage(err));
+    } finally {
+      if (submitGenRef.current === submitGen) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
+
+  const hasCurve = Boolean(ready?.curve);
 
   return (
     <div className="mt-4 space-y-3 text-[13px] text-ink-muted" data-testid="base-redeem-panel">
       <p>
-        Exit Base sUSDfr to canonical Base USDC. Smart routing compares instant local Base Curve pool swaps (no KYC) against Ethereum&apos;s 1:1 FIFO redemption queue returning USDC via Circle CCTP V2 (zero ETH compose credit, Ethereum KYC required).
+        {hasCurve
+          ? "Exit Base sUSDfr to canonical Base USDC. Smart routing compares instant local Base Curve pool swaps (no KYC) against Ethereum's 1:1 FIFO redemption queue returning USDC via Circle CCTP V2 (zero ETH compose credit, Ethereum KYC required)."
+          : "Exit Base sUSDfr to canonical Base USDC via Ethereum's 1:1 FIFO redemption queue returning USDC via Circle CCTP V2 (zero ETH compose credit, Ethereum KYC required)."}
       </p>
       <p className="rounded-card border border-line bg-surface p-2.5 text-[11.5px] text-ink-faint">
         Recovery note: manual held-request queue retry requires at least 4,000,000 gas, and owner recovery calls (recoverHeldShares / recoverSettledUsdfr) execute on Ethereum.
@@ -406,7 +650,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             </label>
             <button
               type="button"
-              disabled={!active || quoting || flow.busy || balance === null || balance < BASE_BRIDGE.baseShareDust}
+              disabled={!active || quoting || busy || balance === null || balance < BASE_BRIDGE.baseShareDust}
               onClick={() => {
                 if (balance !== null && balance >= BASE_BRIDGE.baseShareDust) {
                   const whole = (balance / BASE_BRIDGE.baseShareDust) * BASE_BRIDGE.baseShareDust;
@@ -423,43 +667,45 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             id={`${id}-amount`}
             value={amount}
             onChange={(e) => edit(() => setAmount(e.target.value))}
-            disabled={quoting || flow.busy}
+            disabled={quoting || busy}
             inputMode="decimal"
             autoComplete="off"
             placeholder="0.00"
             className="op-field min-w-0 w-full px-4 py-3 font-mono text-[16px]"
           />
           <p role="status" aria-label="sUSDfr balance on Base" className="text-[11.5px] text-ink-faint">
-            Balance: {balance !== null ? `${formatUnits(balance, 18)} sUSDfr` : !owner ? "Connect a wallet" : !onBase ? "Switch wallet to Base" : "—"}
+            Balance: {balance !== null ? `${formatUnits(balance, 18)} sUSDfr` : !owner ? "Connect a wallet" : "—"}
           </p>
 
-          <div className="grid min-w-0 grid-cols-2 gap-3">
-            <label className="min-w-0 text-[12px] font-semibold text-ink" htmlFor={`${id}-slippage`}>
-              Curve slippage
-              <select
-                id={`${id}-slippage`}
-                value={slippage}
-                disabled={quoting || flow.busy}
-                onChange={(e) => edit(() => setSlippage(e.target.value))}
-                className="op-field mt-1 w-full px-3 py-2"
-              >
-                <option value="10">0.1%</option>
-                <option value="50">0.5%</option>
-                <option value="100">1%</option>
-                <option value="300">3%</option>
-              </select>
-            </label>
+          <div className={`grid min-w-0 ${hasCurve ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
+            {hasCurve ? (
+              <label className="min-w-0 text-[12px] font-semibold text-ink" htmlFor={`${id}-slippage`}>
+                Curve slippage
+                <select
+                  id={`${id}-slippage`}
+                  value={slippage}
+                  disabled={quoting || busy}
+                  onChange={(e) => edit(() => setSlippage(e.target.value))}
+                  className="op-field mt-1 w-full px-3 py-2"
+                >
+                  <option value="10">0.1%</option>
+                  <option value="50">0.5%</option>
+                  <option value="100">1%</option>
+                  <option value="300">3%</option>
+                </select>
+              </label>
+            ) : null}
             <label className="min-w-0 text-[12px] font-semibold text-ink" htmlFor={`${id}-cctp`}>
               Queue return speed
               <select
                 id={`${id}-cctp`}
                 value={cctpMode}
-                disabled={quoting || flow.busy}
+                disabled={quoting || busy}
                 onChange={(e) => edit(() => setCctpMode(e.target.value as "standard" | "fast"))}
                 className="op-field mt-1 w-full px-3 py-2"
               >
                 <option value="standard">Standard (0% CCTP fee)</option>
-                <option value="fast">Fast (0.1% cap)</option>
+                <option value="fast">Fast (0.1% cap, max floor 0.9989)</option>
               </select>
             </label>
           </div>
@@ -473,7 +719,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                     key={p}
                     type="button"
                     aria-pressed={floorText === p}
-                    disabled={quoting || flow.busy}
+                    disabled={quoting || busy}
                     onClick={() => edit(() => setFloorText(p))}
                     className={`rounded-pill border px-3 py-1 text-[12px] ${floorText === p ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}
                   >
@@ -485,12 +731,12 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 aria-label="Queue minimum USDC per USDfr"
                 value={floorText}
                 onChange={(e) => edit(() => setFloorText(e.target.value))}
-                disabled={quoting || flow.busy}
+                disabled={quoting || busy}
                 inputMode="decimal"
                 autoComplete="off"
                 className="op-field w-full px-3 py-2 font-mono text-[13px]"
               />
-              {floor === null ? <p className="text-[11.5px] text-danger">Choose a minimum between 0.95 and 0.999.</p> : null}
+              {floorWarning ? <p className="text-[11.5px] text-danger">{floorWarning}</p> : null}
             </div>
           </details>
 
@@ -500,7 +746,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 ranking={smart.ranking}
                 selectedVenue={selectedVenue}
                 onSelectVenue={setSelectedVenue}
-                disabled={flow.busy}
+                disabled={busy}
                 label="Base exit routes"
               />
               {activeCurve ? (
@@ -509,7 +755,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                   <Row label="Expected USDC" value={`${formatUnits(activeCurve.expectedOut, BASE_BRIDGE.usdcDecimals)} USDC`} />
                   <Row label="Minimum USDC" value={`${formatUnits(activeCurve.minOut, BASE_BRIDGE.usdcDecimals)} USDC`} />
                   <Row label="Oracle NAV rate" value={`$${Number(formatUnits(activeCurve.oracleRate18, 18)).toFixed(6)}`} />
-                  <Row label="Quote expires" value={`${Math.max(0, Math.ceil((activeCurve.validUntil! - now) / 1000))}s remaining`} />
+                  <Row label="Quote expires" value={`${Math.max(0, Math.ceil((activeCurve.validUntil! - clockMs) / 1000))}s remaining`} />
                 </dl>
               ) : activeRedeem ? (
                 <>
@@ -518,8 +764,13 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                     <Row label="Est. 1:1 USDC on Base" value={`${formatUnits(activeRedeem.parReceiptUsdc, BASE_BRIDGE.usdcDecimals)} USDC`} />
                     <Row label="Your minimum floor" value={`${formatUnits(activeRedeem.minimumReceiptUsdc, BASE_BRIDGE.usdcDecimals)} USDC`} />
                     <Row label="Base LayerZero fee" value={`${formatEther(activeRedeem.nativeFeeWei)} ETH`} />
-                    <Row label="Quote expires" value={`${Math.max(0, Math.ceil((activeRedeem.validUntil! - now) / 1000))}s remaining`} />
+                    <Row label="Quote expires" value={`${Math.max(0, Math.ceil((activeRedeem.validUntil! - clockMs) / 1000))}s remaining`} />
                   </dl>
+                  {!activeRedeem.parMeetsFloor ? (
+                    <p role="alert" className="rounded-card border border-warn bg-warn/10 p-2.5 text-[12px] text-warn">
+                      At the current max CCTP fee, 1:1 completion ({formatUnits(activeRedeem.parReceiptUsdc, BASE_BRIDGE.usdcDecimals)} USDC) would be below your chosen minimum ({formatUnits(activeRedeem.minimumReceiptUsdc, BASE_BRIDGE.usdcDecimals)} USDC). Lower your floor or use Standard CCTP (0% fee).
+                    </p>
+                  ) : null}
                   {queueFrozen ? (
                     <div role="alert" className="rounded-card border border-warn p-3 text-[12px] leading-relaxed">
                       <p className="font-semibold">
@@ -554,7 +805,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
           ) : !onBase ? (
             <button
               type="button"
-              disabled={flow.busy}
+              disabled={busy || quoting}
               className="op-action w-full px-5 py-2.5 text-[13px]"
               onClick={() => {
                 setError(null);
@@ -569,7 +820,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             <button
               type="button"
               onClick={() => void compareRoutes()}
-              disabled={!active || !redeemInput || quoting || flow.busy}
+              disabled={!active || !canCompare || quoting || busy}
               className="op-action px-3 py-2.5 text-[12px]"
             >
               {quoting ? "Comparing..." : smart ? "Refresh routes" : "Compare best route"}
@@ -581,7 +832,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 !active ||
                 !owner ||
                 !onBase ||
-                flow.busy ||
+                busy ||
                 (!activeCurve && (!activeRedeem || !termsAccepted || (queueFrozen && !freezeAccepted)))
               }
               className="op-action px-3 py-2.5 text-[12px]"
@@ -610,6 +861,21 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             </div>
           </dl>
         </>
+      ) : null}
+
+      {owner ? (
+        <BaseRedeemTracker
+          owner={owner}
+          active={active}
+          records={records.filter((r) => r.account.toLowerCase() === owner.toLowerCase())}
+          onRecordsChange={(next) => {
+            setRecords(next);
+            window.dispatchEvent(
+              new CustomEvent("frv-base-redeem-change", {detail: {account: owner.toLowerCase(), records: next}}),
+            );
+          }}
+          onBusyChange={setTrackerBusy}
+        />
       ) : null}
     </div>
   );

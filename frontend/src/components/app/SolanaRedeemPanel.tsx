@@ -5,9 +5,10 @@ import {
   SOLANA_BRIDGE,
   parseSolanaBindings,
   solanaApiErrorMessage,
-  solanaRedeemBuildEnabled,
   type SolanaBridgeBindings,
 } from "@/lib/solanaBridge";
+import {solanaRedeemBuildEnabled} from "@/lib/multichainFlags";
+import {SolanaRateStateBanner, SolanaRedeemStatusTracker, SolanaWalletBar} from "./SolanaLiveStatus";
 import {useReportBusy} from "./useReportBusy";
 
 type SolanaRedeemApiBody =
@@ -37,7 +38,13 @@ function parseRedeemApiResponse(json: unknown): SolanaRedeemApiBody {
  */
 export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBusyChange?: (busy: boolean) => void}) {
   const allowed = solanaRedeemBuildEnabled();
-  const requestKey = allowed && active ? "solana-redeem:active" : null;
+  const [activationNonce, setActivationNonce] = useState(0);
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (active) setActivationNonce((n) => n + 1);
+  }
+  const requestKey = allowed && active ? `solana-redeem:active:${activationNonce}` : null;
   const [result, setResult] = useState<SolanaRedeemApiResult | null>(null);
   const [cctpMode, setCctpMode] = useState<"fast" | "standard">("fast");
   useReportBusy(false, onBusyChange);
@@ -75,7 +82,10 @@ export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBu
   return (
     <div className="mt-4 space-y-3 text-[13px] text-ink-muted" data-testid="solana-redeem-panel">
       <p>
-        Solana sUSDfr redemptions invoke top-level LayerZero OFT compose (minimum 100 sUSDfr, zero EVM wallet required), enter Ethereum&apos;s FIFO redemption queue, and deliver canonical Solana USDC directly to your derived USDC ATA via Circle CCTP V2.
+        Solana sUSDfr redemptions invoke top-level LayerZero OFT compose (minimum 100 sUSDfr, zero EVM wallet required), enter Ethereum&apos;s FIFO redemption queue (each request waits out a 21-day minimum hold, cannot be cancelled, and then fills FIFO as Ethereum idle liquidity allows, which can take longer), and deliver canonical Solana USDC directly to your derived USDC ATA via Circle CCTP V2.
+      </p>
+      <p className="rounded-card border border-warn/40 bg-warn/10 p-2.5 text-[11.5px] text-ink-muted">
+        Read-only configuration &amp; payout tracker: direct browser OFT compose submission is not enabled on this page yet. You can verify your wallet balances and track any Ethereum settlement payout below, even when new redemptions are paused.
       </p>
       <div className="flex flex-wrap gap-2" role="group" aria-label="CCTP return speed">
         <button
@@ -86,7 +96,7 @@ export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBu
             cctpMode === "fast" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
           }`}
         >
-          CCTP Fast (1000, ~15s)
+          CCTP Fast (after queue fill: ~15s, up to 0.1% fee)
         </button>
         <button
           type="button"
@@ -96,7 +106,7 @@ export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBu
             cctpMode === "standard" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
           }`}
         >
-          CCTP Standard (2000, 0 bps fee)
+          CCTP Standard (after queue fill: ~15-20m, 0 bps fee)
         </button>
       </div>
       <p className="rounded-card border border-line bg-surface p-2.5 text-[11.5px] text-ink-faint">
@@ -107,21 +117,27 @@ export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBu
       ) : current?.status === "unavailable" ? (
         <p className="rounded-card border border-line bg-surface p-3 text-[12px] text-ink-faint" role="status" aria-live="polite">{current.message}</p>
       ) : current?.status === "ready" ? (
-        <dl className="space-y-1.5 rounded-card border border-line bg-surface p-3 font-mono text-[11px] text-ink-faint">
-          <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
-            <dt className="shrink-0">Solana OFT program</dt><dd className="min-w-0 break-all text-right text-ink-muted">{current.bindings.oftProgram}</dd>
-          </div>
-          <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
-            <dt className="shrink-0">Ethereum redeem composer</dt><dd className="min-w-0 break-all text-right text-ink-muted">{current.bindings.ethereumRedeemComposer}</dd>
-          </div>
-          <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
-            <dt className="shrink-0">Return rail</dt>
-            <dd className="min-w-0 break-all text-right text-ink-muted">
-              Circle CCTP V2 (Domain 0 to {SOLANA_BRIDGE.solanaCctpDomain}, threshold {cctpMode === "fast" ? SOLANA_BRIDGE.cctpFastFinality : SOLANA_BRIDGE.cctpStandardFinality})
-            </dd>
-          </div>
-        </dl>
+        <>
+          <SolanaRateStateBanner rateStatePda={current.bindings.rateStatePda} active={active} />
+          <dl className="space-y-1.5 rounded-card border border-line bg-surface p-3 font-mono text-[11px] text-ink-faint">
+            <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
+              <dt className="shrink-0">Solana OFT program</dt><dd className="min-w-0 break-all text-right text-ink-muted">{current.bindings.oftProgram}</dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
+              <dt className="shrink-0">Ethereum redeem composer</dt><dd className="min-w-0 break-all text-right text-ink-muted">{current.bindings.ethereumRedeemComposer}</dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
+              <dt className="shrink-0">Return rail</dt>
+              <dd className="min-w-0 break-all text-right text-ink-muted">
+                Circle CCTP V2 (Domain 0 to {SOLANA_BRIDGE.solanaCctpDomain}, threshold {cctpMode === "fast" ? SOLANA_BRIDGE.cctpFastFinality : SOLANA_BRIDGE.cctpStandardFinality})
+              </dd>
+            </div>
+          </dl>
+        </>
       ) : null}
+
+      <SolanaWalletBar susdfrMint={current?.status === "ready" ? current.bindings.susdfrMint : undefined} active={active} />
+      <SolanaRedeemStatusTracker active={active} />
     </div>
   );
 }

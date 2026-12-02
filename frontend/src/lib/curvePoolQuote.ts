@@ -22,6 +22,11 @@ import {
 
 export const CURVE_QUOTE_LIFETIME_MS = 30_000;
 
+const CURVE_TOKEN_GUARD_ABI = [
+  {type: "function", name: "paused", stateMutability: "view", inputs: [], outputs: [{name: "", type: "bool"}]},
+  {type: "function", name: "isBlocked", stateMutability: "view", inputs: [{name: "account", type: "address"}], outputs: [{name: "", type: "bool"}]},
+] as const;
+
 export type CurvePoolDescriptor = {
   chainId: 8453 | 56;
   pool: Address;
@@ -187,7 +192,7 @@ export async function prepareCurveSwapQuote(
     }
   }
 
-  const [rateTuple, maxStaleness, coin0, coin1, bal0, bal1, poolFee] = await Promise.all([
+  const [rateTuple, maxStaleness, coin0, coin1, bal0, bal1, poolFee, tokenPaused, accountBlocked] = await Promise.all([
     reader.read<readonly [bigint, bigint, bigint, boolean, boolean]>(desc.adapter, CURVE_RATE_ADAPTER_ABI, "rateStatus", [], head.number),
     reader.read<bigint>(desc.adapter, CURVE_RATE_ADAPTER_ABI, "maxStaleness", [], head.number),
     reader.read<Address>(desc.pool, CURVE_STABLESWAP_NG_ABI, "coins", [0n], head.number),
@@ -195,7 +200,11 @@ export async function prepareCurveSwapQuote(
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "balances", [0n], head.number),
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "balances", [1n], head.number),
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "fee", [], head.number),
+    reader.read<boolean>(desc.susdfrToken, CURVE_TOKEN_GUARD_ABI, "paused", [], head.number),
+    reader.read<boolean>(desc.susdfrToken, CURVE_TOKEN_GUARD_ABI, "isBlocked", [input.account], head.number),
   ]);
+  if (tokenPaused) throw new CurveQuoteUnavailable("sUSDfr transfers on this chain are currently paused.");
+  if (accountBlocked) throw new CurveQuoteUnavailable("This wallet is restricted from transferring sUSDfr on this chain.");
 
   const health = evaluateCurveRateHealth(
     {

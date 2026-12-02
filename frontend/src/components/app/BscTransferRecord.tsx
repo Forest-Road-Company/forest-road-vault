@@ -13,9 +13,9 @@ export function BscTransferRecord({intent,children}:{intent:BscIntent;children?:
   const [downloadError,setDownloadError]=useState<string|null>(null);
   const guid=progress?.sourceGuid??intent.trackingSourceGuid;
   const unfinished=!["received","refunded","stopped"].includes(intent.phase);
-  const [now,setNow]=useState(Date.now);
-  useEffect(()=>{if(!unfinished)return;const timer=window.setInterval(()=>setNow(Date.now()),60_000);return ()=>window.clearInterval(timer);},[unfinished]);
-  const delayed=unfinished && now-intent.createdAt>=30*60_000;
+  const [now,setNow]=useState<number|null>(null);
+  useEffect(()=>{if(!unfinished)return;const init=window.setTimeout(()=>setNow(Date.now()),0);const timer=window.setInterval(()=>setNow(Date.now()),60_000);return ()=>{window.clearTimeout(init);window.clearInterval(timer);};},[unfinished]);
+  const delayed=unfinished && now!==null && now-intent.createdAt>=30*60_000;
   const download=()=>{
     try{
       const blob=new Blob([JSON.stringify(bscRecoveryRecord(intent),null,2)+"\n"],{type:"application/json"});

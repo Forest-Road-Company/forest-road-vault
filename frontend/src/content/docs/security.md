@@ -42,17 +42,21 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV remediation release in governance (24 November 2026).** Commit `ee9b228a`
+**LMV remediation release in governance (updated 2 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
 `66/66` green; `Persisted counterexample gate` Run #664, green). All 15 Stage 1 release-monitor
-components and all 38 new Stage 2 contracts and libraries are finalized on Ethereum mainnet and
-verified `exact_match` on Sourcify. Stage 1 governance proposal
-`0xd14e120817bfd084d717dd230118014889c4909d51eb01ec3694a4255c102ce1` was submitted on 24 November
-2026 ([transaction](https://etherscan.io/tx/0x83a86e829acec35568c6a1040f57dc4ebcb0dbe99f49d524232fc4044948f698);
-voting 25–27 November, earliest execution 29 November). Live protocol proxies remain on their
-pre-LMV implementations until Stage 2 executes.
+components, all 38 new Stage 2 contracts and libraries, and the post-Facility-16
+`LMVReleaseGuardV2` (`0xF0797B1014f147f9a76a261b373b6b3313eeAb88`) are finalized on Ethereum
+mainnet and verified `exact_match` on Sourcify. Stage 1 governance proposal
+`0xd14e120817bfd084d717dd230118014889c4909d51eb01ec3694a4255c102ce1` was executed on 29 November
+2026 ([execution tx](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)).
+Stage 2 governance proposal `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b16678045728d1875373c1a`
+was submitted on 30 November 2026 ([submission tx](https://etherscan.io/tx/0x6f4d05b8e61dcea66b2159c936fff929710afb71d95b80c137d2ef66c2671719))
+and voted **FOR** on 1 December 2026 ([vote tx](https://etherscan.io/tx/0x37832e6cbfbfab4e4fe66ae46dca82effd1fafae3821a5ef29263aed0507284a));
+earliest queue is 3 December (20:30 UTC) and earliest execution is 5 December 2026 (20:30 UTC).
+Live protocol proxies remain on their pre-LMV implementations until Stage 2 executes.
 
 ## Continuous adversarial testing
 
@@ -339,7 +343,7 @@ and reserve backing stayed fixed, and existing vault shares were not diluted. No
 Round 65 removed external lending and starting capital from a different market composition. It
 tested whether transaction-local settlement in the deployed USDfr market could finance the exact
 primary conversion owed back to that market. The only value captured was the external market's
-tiny pre-existing price difference—about three cents at the best tested size—and larger sizes
+tiny pre-existing price difference (about three cents at the best tested size), and larger sizes
 eliminated it. The reserve received full value for every USDfr issued, supply and backing moved
 together, and sUSDfr depositor value was unchanged. This was ordinary market price normalization,
 not a protocol finding.
@@ -652,7 +656,7 @@ headroom and the Morpho position remained healthy. This is a held external-consu
 a new root or High. (The Morpho USDC/sUSDfr market later launched in October 2026; see
 [Live deployment status](/docs/status).)
 
-*(Rounds 108–130 continued the September 2026 pre-deployment Morpho and cross-module fork campaign
+*(Rounds 108 to 130 continued the September 2026 pre-deployment Morpho and cross-module fork campaign
 through its 29 September checkpoint; the complete round-by-round chronicle is preserved on the
 [Audit Register](/docs/audit#ongoing-adversarial-testing).)*
 
@@ -705,8 +709,9 @@ confirmed and corrected the supported Mediums, and retained the scope limitation
 record.
 
 The Solana curator vault is a separate product surface. Its canonical artifact is active and
-verified on devnet; no Solana mainnet deployment has occurred. Its audit history must not be read
-as assurance for the Ethereum contracts, or vice versa.
+verified on devnet; no Solana mainnet deployment of the curator vault has occurred (distinct from
+the paused Solana Day-0 native bridge; see Live deployment status). Its audit history must not be
+read as assurance for the Ethereum contracts, or vice versa.
 
 ## Accepted and operational residuals
 

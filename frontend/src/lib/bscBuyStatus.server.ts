@@ -4,9 +4,10 @@ import {bridgeContext,sourceAsset,COMPOSER_EVENTS,STARGATE_ABI,hash,recipientWor
 import {bridgeClients,type loadBscBuyConfig} from "./bscBuy.server";
 import {COMPOSE_ALERT_ABI,type BscStatusInput,type BscStatusReader,type BridgeLog} from "./bscBuyStatus";
 
-export function statusReader(config:ReturnType<typeof loadBscBuyConfig>,input:BscStatusInput):BscStatusReader{
+export function statusReader(config:ReturnType<typeof loadBscBuyConfig>,input:BscStatusInput,signal?:AbortSignal):BscStatusReader{
   const bridge=bridgeContext(config.bindings);
-  const clients=bridgeClients(config,AbortSignal.timeout(25_000));
+  const effectiveSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(25_000)]):AbortSignal.timeout(25_000);
+  const clients=bridgeClients(config,effectiveSignal);
   const client=(chain:BridgeChain)=>{if(chain===bridge.ethereumChain)return clients.ethereum;if(chain===bridge.bscChain)return clients.bsc;throw new Error("Wrong bridge read network.");};
   return {
     async packetState(packet,confirmedHead){

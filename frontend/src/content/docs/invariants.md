@@ -116,7 +116,7 @@ by an origination.
 **Enforcement.** `CollateralRegistry` checks the limits atomically at origination and
 records the exposure increase; `recordExposureDecrease` on write-down keeps the ledger
 exact. On live pre-Stage-2 proxies, funding-time concentration rechecks (`LMV-14`, fixed
-in audited candidate `ee9b228a`) are not yet active until Stage 2 governance executes —
+in audited candidate `ee9b228a`) are not yet active until Stage 2 governance executes;
 see [Live deployment status](/docs/status).
 
 **Tests.** `invariant_concentration_limitsHold`, `invariant_exposure_reconciles`.
@@ -151,7 +151,7 @@ Junior-capacity changes never mutate the hurdle: they may improve
 the redemption mark but are removed from performance-fee NAV because contributed
 loss protection is not investment profit. *(Deployment status note: on live pre-Stage-2
 Ethereum proxies, consumed junior protection during `realizeLoss` still leaves an Open
-finding — `LMV-18` — where realized junior absorption can inflate performance-fee profit
+finding (`LMV-18`), where realized junior absorption can inflate performance-fee profit
 until Stage 2 governance upgrades the proxies to audited candidate `ee9b228a`; see
 [Live deployment status](/docs/status).)* The management fee starts at
 0%, is prospective, and is capped

@@ -1,0 +1,1324 @@
+"use client";
+
+import {useCallback, useEffect, useRef, useState} from "react";
+import {
+  TransactionReceiptNotFoundError,
+  createPublicClient,
+  encodeFunctionData,
+  formatEther,
+  formatUnits,
+  http,
+  type Address,
+  type Hex,
+} from "viem";
+import {useAccount, useSwitchChain} from "wagmi";
+import {
+  BASE_BRIDGE,
+  BASE_COMPOSER_WRITE_ABI,
+  CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+  baseAddress,
+  baseApiErrorMessage,
+  baseHash,
+  decodeBaseCctpHookData,
+  decodeBaseComposerError,
+} from "@/lib/baseBridge";
+import {
+  removeBaseBuyRecord,
+  removeBaseRedeemRecord,
+  saveBaseBuyRecord,
+  saveBaseRedeemRecord,
+  type BaseBuyJournalRecord,
+  type BaseRedeemJournalRecord,
+} from "@/lib/baseJournal";
+import {
+  BASE_CHAIN_ID,
+  baseErrorMessage,
+  switchToBase,
+  type BaseProvider,
+} from "@/lib/baseWallet";
+import {decodeWriteError} from "@/lib/errors";
+import {BaseStatusLine, useBaseWriteFlow} from "./useBaseWriteFlow";
+import {useWriteFlow} from "./useWriteFlow";
+import {StatusLine} from "./WriteBits";
+import {useReportBusy} from "./useReportBusy";
+
+type BuyIrisPollState =
+  | {phase: "loading"}
+  | {phase: "pending"}
+  | {phase: "expired"; expirationBlock: string}
+  | {phase: "error"; message: string}
+  | {
+    phase: "complete";
+    message: Hex;
+    attestation: Hex;
+    composer?: Address;
+    ethereumExecuted?: boolean;
+    returnNativeFeeWei?: bigint;
+    hookData?: Hex;
+    amountUsdc?: string;
+    warning?: string | null;
+  };
+
+type RedeemIrisPollState =
+  | {phase: "idle"}
+  | {phase: "loading"}
+  | {phase: "pending"}
+  | {phase: "expired"; expirationBlock: string}
+  | {phase: "error"; message: string}
+  | {
+    phase: "complete";
+    message: Hex;
+    attestation: Hex;
+    baseMinted?: boolean;
+  };
+
+function parseHexField(value: unknown): Hex | null {
+  return typeof value === "string" && /^0x([0-9a-fA-F]{2})+$/.test(value) ? (value as Hex) : null;
+}
+
+function safeBigInt(value: string): bigint {
+  return /^\d+$/.test(value) ? BigInt(value) : 0n;
+}
+
+function decodeBaseComposerOrWriteError(err: unknown) {
+  const custom = decodeBaseComposerError(err);
+  if (custom) return {message: custom, errorName: "BaseComposerRevert"};
+  return decodeWriteError(err);
+}
+
+async function fetchEthereumReceiptStatus(
+  hash: Hex,
+  signal?: AbortSignal,
+): Promise<"success" | "reverted" | "not-found" | "error"> {
+  try {
+    const client = createPublicClient({
+      transport: http("/api/rpc", {retryCount: 0, fetchOptions: {cache: "no-store", signal}}),
+    });
+    const receipt = await client.getTransactionReceipt({hash});
+    return receipt.status === "success" ? "success" : "reverted";
+  } catch (err) {
+    if (
+      err instanceof TransactionReceiptNotFoundError ||
+      (err instanceof Error && err.name === "TransactionReceiptNotFoundError")
+    ) {
+      return "not-found";
+    }
+    return "error";
+  }
+}
+
+export function BaseBuyTracker({
+  owner,
+  records,
+  active = true,
+  onRecordsChange,
+  onBusyChange,
+}: {
+  owner: Address;
+  records: readonly BaseBuyJournalRecord[];
+  active?: boolean;
+  onRecordsChange: (next: BaseBuyJournalRecord[]) => void;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const [lookupHash, setLookupHash] = useState("");
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [refundLookupHash, setRefundLookupHash] = useState("");
+  const [refundLookupError, setRefundLookupError] = useState<string | null>(null);
+  const [refundLookupPoll, setRefundLookupPoll] = useState<RedeemIrisPollState>({phase: "idle"});
+  const [refundLookupClaimTx, setRefundLookupClaimTx] = useState<Hex | null>(null);
+  const [childBusy, setChildBusy] = useState<Record<string, boolean>>({});
+  const [prevOwner, setPrevOwner] = useState(owner.toLowerCase());
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevOwner !== owner.toLowerCase()) {
+    setPrevOwner(owner.toLowerCase());
+    setLookupError(null);
+    setRefundLookupError(null);
+    setRefundLookupPoll({phase: "idle"});
+    setRefundLookupClaimTx(null);
+    setChildBusy({});
+  }
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (!active && refundLookupPoll.phase === "loading") {
+      setRefundLookupPoll({phase: "idle"});
+    }
+  }
+  const refundLookupAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!active) refundLookupAbortRef.current?.abort();
+  }, [active]);
+  useEffect(() => {
+    refundLookupAbortRef.current?.abort();
+    return () => { refundLookupAbortRef.current?.abort(); };
+  }, [owner]);
+  const {chainId, connector} = useAccount();
+  const refundClaimFlow = useBaseWriteFlow(owner);
+  const onBase = chainId === BASE_CHAIN_ID;
+  const anyBusy = Object.values(childBusy).some(Boolean) || refundClaimFlow.busy;
+  useReportBusy(anyBusy, onBusyChange);
+
+  const checkManualRefund = async () => {
+    if (refundClaimFlow.busy) return;
+    setRefundLookupError(null);
+    setRefundLookupClaimTx(null);
+    let ethHash: Hex;
+    try {
+      ethHash = baseHash(refundLookupHash.trim(), "Ethereum refund transaction hash");
+    } catch {
+      setRefundLookupError("Enter a valid 32-byte Ethereum refund transaction hash (0x...).");
+      return;
+    }
+    refundClaimFlow.reset();
+    refundLookupAbortRef.current?.abort();
+    const controller = new AbortController();
+    refundLookupAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 20_000);
+    setRefundLookupPoll({phase: "loading"});
+    try {
+      let res = await fetch("/api/base/buy/status", {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        cache: "no-store",
+        body: JSON.stringify({refundEthTxHash: ethHash}),
+        signal: controller.signal,
+      });
+      if (res.status === 409) {
+        res = await fetch("/api/base/buy/status", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          cache: "no-store",
+          body: JSON.stringify({refundEthTxHash: ethHash, owner}),
+          signal: controller.signal,
+        });
+      }
+      const json: unknown = await res.json().catch(() => null);
+      if (timedOut && refundLookupAbortRef.current === controller) {
+        setRefundLookupPoll({phase: "error", message: "Refund status check timed out. Please try again."});
+        return;
+      }
+      if (controller.signal.aborted) return;
+      if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
+        setRefundLookupPoll({phase: "error", message: baseApiErrorMessage(json, "Could not check Ethereum refund status.")});
+        return;
+      }
+      const iris = (json as {iris?: Record<string, unknown>}).iris;
+      if (!iris || typeof iris !== "object") {
+        setRefundLookupPoll({phase: "error", message: "Invalid Circle Iris refund status payload."});
+        return;
+      }
+      if (iris.status === "pending") {
+        setRefundLookupPoll({phase: "pending"});
+        return;
+      }
+      if (iris.status === "expired") {
+        setRefundLookupPoll({phase: "expired", expirationBlock: String(iris.expirationBlock ?? "0")});
+        return;
+      }
+      if (iris.status === "complete") {
+        const message = parseHexField(iris.message);
+        const attestation = parseHexField(iris.attestation);
+        if (!message || !attestation) {
+          setRefundLookupPoll({phase: "error", message: "Incomplete Circle attestation bytes."});
+          return;
+        }
+        setRefundLookupPoll({phase: "complete", message, attestation, baseMinted: iris.baseMinted === true});
+        return;
+      }
+      setRefundLookupPoll({phase: "error", message: "Unrecognized Circle attestation status."});
+    } catch {
+      if (refundLookupAbortRef.current !== controller) return;
+      if (timedOut) {
+        setRefundLookupPoll({phase: "error", message: "Refund status check timed out. Please try again."});
+      } else if (!controller.signal.aborted) {
+        setRefundLookupPoll({phase: "error", message: "Could not check Ethereum refund status."});
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const claimManualRefundOnBase = async () => {
+    if (refundLookupPoll.phase !== "complete" || refundLookupPoll.baseMinted || refundClaimFlow.busy) return;
+    setRefundLookupError(null);
+    try {
+      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+      if (!onBase) {
+        await switchToBase(p);
+        return;
+      }
+      const data = encodeFunctionData({
+        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+        functionName: "receiveMessage",
+        args: [refundLookupPoll.message, refundLookupPoll.attestation],
+      });
+      const txHash = await refundClaimFlow.run({
+        label: "Claim refunded USDC on Base",
+        account: owner,
+        provider: p,
+        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+      });
+      if (txHash) {
+        setRefundLookupClaimTx(txHash);
+        setRefundLookupPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
+      }
+    } catch (err) {
+      setRefundLookupError(baseErrorMessage(err));
+    }
+  };
+
+  const addLookup = () => {
+    setLookupError(null);
+    let txHash: Hex;
+    try {
+      txHash = baseHash(lookupHash.trim(), "Base burn transaction hash");
+    } catch {
+      setLookupError("Enter a valid 32-byte Base CCTP burn transaction hash (0x...).");
+      return;
+    }
+    if (records.some((r) => r.txHash.toLowerCase() === txHash.toLowerCase())) {
+      setLookupError("This Base burn transaction is already being tracked above.");
+      return;
+    }
+    const next = saveBaseBuyRecord({
+      txHash,
+      account: owner,
+      route: "stake",
+      composer: BASE_BRIDGE.ethereumShareAdapter, // Replaced by verified Iris composer on first poll.
+      amountUsdc: "0",
+      expectedBaseShares18: "0",
+      returnNativeFeeWei: "0",
+      deadline: "0",
+      finality: "standard",
+      createdAt: Date.now(),
+    });
+    onRecordsChange(next);
+    setLookupHash("");
+  };
+
+  return (
+    <section className="mt-4 space-y-2 rounded-card border border-line bg-surface p-3 text-[12px]" data-testid="base-buy-tracker">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="font-semibold text-ink">Cross-chain CCTP Step-2 &amp; Recovery Tracker</h4>
+        <span className="font-mono text-[10.5px] text-ink-faint">Base → Ethereum</span>
+      </div>
+      <p className="text-[11.5px] text-ink-muted">
+        Base CCTP buy/mint requires Step 2 on Ethereum once Circle attests your Base burn. Saved burns stay tracked here even if new purchases pause.
+      </p>
+      {records.map((record) => (
+        <BaseBuyRecordCard
+          key={`${owner.toLowerCase()}:${record.txHash}`}
+          record={record}
+          owner={owner}
+          active={active}
+          onUpdate={(updated) => onRecordsChange(saveBaseBuyRecord(updated))}
+          onRemove={() => onRecordsChange(removeBaseBuyRecord(owner, record.txHash))}
+          onBusyChange={(busy) => setChildBusy((prev) => ({...prev, [record.txHash]: busy}))}
+        />
+      ))}
+      <details className="pt-1 text-[11.5px]">
+        <summary className="cursor-pointer font-medium text-ink-muted">Track a Base CCTP burn by transaction hash</summary>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input
+            aria-label="Base CCTP burn transaction hash"
+            value={lookupHash}
+            onChange={(e) => setLookupHash(e.target.value)}
+            placeholder="0x... Base burn tx hash"
+            className="op-field min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11.5px]"
+          />
+          <button type="button" onClick={addLookup} className="op-action px-3 py-1.5 text-[11.5px]">
+            Track
+          </button>
+        </div>
+        {lookupError ? <p role="alert" className="mt-1 text-danger">{lookupError}</p> : null}
+      </details>
+      <details className="pt-1 text-[11.5px]">
+        <summary className="cursor-pointer font-medium text-ink-muted">Check Ethereum refund tx &amp; self-claim Base USDC</summary>
+        <p className="mt-1.5 text-[11px] text-ink-faint">
+          If you triggered Refund USDC to Base (Standard CCTP) from another wallet or closed the tab before confirmation, paste the Ethereum refund tx hash below to check Circle attestation and self-claim USDC on Base.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input
+            aria-label="Ethereum CCTP refund transaction hash"
+            value={refundLookupHash}
+            onChange={(e) => setRefundLookupHash(e.target.value)}
+            placeholder="0x... Ethereum refund tx hash"
+            className="op-field min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11.5px]"
+          />
+          <button
+            type="button"
+            disabled={refundLookupPoll.phase === "loading" || refundClaimFlow.busy}
+            onClick={() => void checkManualRefund()}
+            className="op-action px-3 py-1.5 text-[11.5px] disabled:opacity-50"
+          >
+            {refundLookupPoll.phase === "loading" ? "Checking..." : "Check refund"}
+          </button>
+        </div>
+        {refundLookupPoll.phase === "pending" ? (
+          <p className="mt-1.5 text-ink-muted">Waiting for Circle Standard attestation (~15-20 min)...</p>
+        ) : refundLookupPoll.phase === "expired" ? (
+          <p className="mt-1.5 text-warn">Circle attestation expired at block {refundLookupPoll.expirationBlock}. Wait for Standard attestation or refresh.</p>
+        ) : refundLookupPoll.phase === "error" ? (
+          <p role="alert" className="mt-1.5 text-danger">{refundLookupPoll.message}</p>
+        ) : refundLookupPoll.phase === "complete" ? (
+          refundLookupPoll.baseMinted || refundLookupClaimTx ? (
+            <p className="mt-1.5 text-ok">Refunded USDC has been minted on Base.</p>
+          ) : (
+            <button
+              type="button"
+              disabled={refundClaimFlow.busy}
+              onClick={() => void claimManualRefundOnBase()}
+              className="op-action mt-2 w-full px-3 py-1.5 text-[11.5px]"
+            >
+              {onBase ? "Claim refunded USDC on Base (receiveMessage)" : "Switch wallet to Base to claim refunded USDC"}
+            </button>
+          )
+        ) : null}
+        {refundClaimFlow.status.phase !== "idle" ? (
+          <div className="mt-1.5">
+            <BaseStatusLine status={refundClaimFlow.status} onStopWaiting={refundClaimFlow.stopWaiting} />
+          </div>
+        ) : null}
+        {refundLookupClaimTx ? (
+          <a
+            className="u-link mt-1 block font-mono text-[11px] text-ok"
+            href={`${BASE_BRIDGE.baseExplorer}/tx/${refundLookupClaimTx}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Base refund claim tx ↗
+          </a>
+        ) : null}
+        {refundLookupError ? <p role="alert" className="mt-1 text-danger">{refundLookupError}</p> : null}
+      </details>
+    </section>
+  );
+}
+
+type EthStep2Action = "execute" | "refundToBase" | "recoverEth";
+
+function BaseBuyRecordCard({
+  record,
+  owner,
+  active,
+  onUpdate,
+  onRemove,
+  onBusyChange,
+}: {
+  record: BaseBuyJournalRecord;
+  owner: Address;
+  active: boolean;
+  onUpdate: (next: BaseBuyJournalRecord) => void;
+  onRemove: () => void;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const {chainId, connector} = useAccount();
+  const {switchChainAsync, isPending: switching} = useSwitchChain();
+  const ethFlow = useWriteFlow();
+  const baseFlow = useBaseWriteFlow(owner);
+  const {stopWaiting: stopBaseWaiting} = baseFlow;
+  const [poll, setPoll] = useState<BuyIrisPollState>({phase: "loading"});
+  const [refundPoll, setRefundPoll] = useState<RedeemIrisPollState>({phase: "idle"});
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [nowSec, setNowSec] = useState<bigint | null>(null);
+
+  const cardBusy = ethFlow.busy || baseFlow.busy;
+  useReportBusy(cardBusy, onBusyChange);
+
+  const terminal = Boolean(record.executedEthTxHash || record.recoveredEthTxHash || (poll.phase === "complete" && poll.ethereumExecuted));
+  const needsRefundClaim = Boolean(
+    record.recoveredEthTxHash &&
+      record.recoveryMode !== "recoverViaCctp" &&
+      !record.refundBaseClaimTxHash &&
+      !(refundPoll.phase === "complete" && refundPoll.baseMinted),
+  );
+
+  useEffect(() => {
+    if (!active || terminal) return;
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNowSec(BigInt(Math.floor(Date.now() / 1000)));
+    };
+    const init = window.setTimeout(tick, 0);
+    const t = window.setInterval(tick, 5_000);
+    const onVis = () => {
+      if (!document.hidden) setNowSec(BigInt(Math.floor(Date.now() / 1000)));
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(t);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [active, terminal]);
+
+  const fetchStatus = useCallback(async (signal?: AbortSignal) => {
+    const reportPollError = (message: string) => {
+      setPoll((prev) => (prev.phase === "complete" ? {...prev, warning: message} : {phase: "error", message}));
+    };
+    try {
+      // Omit `owner` first so permissionless Step-2 execute / refundToBase works from ANY Ethereum wallet;
+      // only pass `owner` to disambiguate if a multi-burn tx returns HTTP 409.
+      let res = await fetch("/api/base/buy/status", {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        cache: "no-store",
+        body: JSON.stringify({baseTxHash: record.txHash}),
+        signal,
+      });
+      if (res.status === 409) {
+        res = await fetch("/api/base/buy/status", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          cache: "no-store",
+          body: JSON.stringify({baseTxHash: record.txHash, owner}),
+          signal,
+        });
+      }
+      const json: unknown = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
+        reportPollError(baseApiErrorMessage(json, "Could not check Circle Iris status."));
+        return;
+      }
+      const iris = (json as {iris?: Record<string, unknown>}).iris;
+      if (!iris || typeof iris !== "object") {
+        reportPollError("Invalid Circle Iris status payload.");
+        return;
+      }
+      if (iris.status === "pending") {
+        setPoll({phase: "pending"});
+        return;
+      }
+      if (iris.status === "expired") {
+        setPoll({phase: "expired", expirationBlock: String(iris.expirationBlock ?? "0")});
+        return;
+      }
+      if (iris.status === "complete") {
+        const message = parseHexField(iris.message);
+        const attestation = parseHexField(iris.attestation);
+        if (!message || !attestation) {
+          reportPollError("Incomplete Circle attestation bytes.");
+          return;
+        }
+        let composer: Address | undefined;
+        try {
+          if (typeof iris.composer === "string") composer = baseAddress(iris.composer, "composer");
+        } catch {
+          composer = undefined;
+        }
+        const returnNativeFeeWei =
+          typeof iris.returnNativeFeeWei === "string" && /^[0-9]+$/.test(iris.returnNativeFeeWei)
+            ? BigInt(iris.returnNativeFeeWei)
+            : undefined;
+        const hookData = parseHexField(iris.hookData) ?? undefined;
+        const amountUsdc =
+          typeof iris.amountUsdc === "string" && /^[0-9]+$/.test(iris.amountUsdc) ? iris.amountUsdc : undefined;
+        setPoll({
+          phase: "complete",
+          message,
+          attestation,
+          composer,
+          ethereumExecuted: iris.ethereumExecuted === true,
+          returnNativeFeeWei,
+          hookData,
+          amountUsdc,
+          warning: null,
+        });
+        return;
+      }
+      reportPollError("Unrecognized Circle Iris status.");
+    } catch {
+      if (!signal?.aborted) reportPollError("Could not check Circle Iris status.");
+    }
+  }, [record.txHash, owner]);
+
+  useEffect(() => {
+    if (!active || terminal) return;
+    const controller = new AbortController();
+    const init = window.setTimeout(() => {
+      void fetchStatus(controller.signal);
+    }, 0);
+    const onVis = () => {
+      if (!document.hidden) void fetchStatus(controller.signal);
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchStatus(controller.signal);
+    }, 8_000);
+    return () => {
+      window.clearTimeout(init);
+      controller.abort();
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [active, fetchStatus, terminal]);
+
+  // Poll Circle Iris domain-0 attestation for `refundToBase` Standard CCTP burns so users can self-claim USDC on Base.
+  useEffect(() => {
+    if (!active || !needsRefundClaim || !record.recoveredEthTxHash) return;
+    const controller = new AbortController();
+    const refundHash = record.recoveredEthTxHash;
+    const checkRefund = async () => {
+      try {
+        let res = await fetch("/api/base/buy/status", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          cache: "no-store",
+          body: JSON.stringify({refundEthTxHash: refundHash}),
+          signal: controller.signal,
+        });
+        if (res.status === 409) {
+          res = await fetch("/api/base/buy/status", {
+            method: "POST",
+            headers: {"content-type": "application/json"},
+            cache: "no-store",
+            body: JSON.stringify({refundEthTxHash: refundHash, owner}),
+            signal: controller.signal,
+          });
+        }
+        const json: unknown = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
+          setRefundPoll((prev) =>
+            prev.phase === "complete"
+              ? prev
+              : {phase: "error", message: baseApiErrorMessage(json, "Could not check refund attestation status.")},
+          );
+          return;
+        }
+        const iris = (json as {iris?: Record<string, unknown>}).iris;
+        if (!iris || typeof iris !== "object") {
+          setRefundPoll((prev) =>
+            prev.phase === "complete" ? prev : {phase: "error", message: "Invalid refund attestation status payload."},
+          );
+          return;
+        }
+        if (iris.status === "pending") {
+          setRefundPoll({phase: "pending"});
+          return;
+        }
+        if (iris.status === "expired") {
+          setRefundPoll({phase: "expired", expirationBlock: String(iris.expirationBlock ?? "0")});
+          return;
+        }
+        if (iris.status === "complete") {
+          const message = parseHexField(iris.message);
+          const attestation = parseHexField(iris.attestation);
+          if (!message || !attestation) {
+            setRefundPoll((prev) =>
+              prev.phase === "complete" ? prev : {phase: "error", message: "Incomplete Circle refund attestation bytes."},
+            );
+            return;
+          }
+          const minted = iris.baseMinted === true;
+          setRefundPoll({phase: "complete", message, attestation, baseMinted: minted});
+          if (minted) stopBaseWaiting();
+          return;
+        }
+        setRefundPoll((prev) =>
+          prev.phase === "complete" ? prev : {phase: "error", message: "Unrecognized Circle refund attestation status."},
+        );
+      } catch {
+        if (!controller.signal.aborted) {
+          setRefundPoll((prev) =>
+            prev.phase === "complete" ? prev : {phase: "error", message: "Could not check refund attestation status."},
+          );
+        }
+      }
+    };
+    const init = window.setTimeout(() => { void checkRefund(); }, 0);
+    const onVis = () => { if (!document.hidden) void checkRefund(); };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void checkRefund();
+    }, 10_000);
+    return () => {
+      window.clearTimeout(init);
+      controller.abort();
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [active, needsRefundClaim, owner, record.recoveredEthTxHash, stopBaseWaiting]);
+
+  // Enrich manually-tracked burns with verified hookData (route + deadline) and amountUsdc from Iris.
+  const decodedHook = poll.phase === "complete" && poll.hookData ? decodeBaseCctpHookData(poll.hookData) : null;
+  const effectiveRoute: "mint" | "stake" = decodedHook?.route ?? record.route;
+  const effectiveAmountUsdc =
+    record.amountUsdc !== "0"
+      ? record.amountUsdc
+      : poll.phase === "complete" && poll.amountUsdc
+        ? poll.amountUsdc
+        : "0";
+  const deadlineSec =
+    decodedHook?.deadline !== undefined && decodedHook.deadline > 0n
+      ? decodedHook.deadline
+      : /^[0-9]+$/.test(record.deadline)
+        ? BigInt(record.deadline)
+        : 0n;
+
+  const onEthereum = chainId === BASE_BRIDGE.ethereumChain;
+  const targetComposer = poll.phase === "complete" && poll.composer ? poll.composer : record.composer;
+  const feeWei =
+    poll.phase === "complete" && poll.returnNativeFeeWei !== undefined
+      ? poll.returnNativeFeeWei
+      : /^[0-9]+$/.test(record.returnNativeFeeWei)
+        ? BigInt(record.returnNativeFeeWei)
+        : 0n;
+  const pastDeadline = nowSec !== null && deadlineSec > 0n && nowSec >= deadlineSec;
+
+  const lastActionRef = useRef<EthStep2Action | null>(null);
+  const lastTargetRef = useRef<Address>(targetComposer);
+  const submittedPendingRef = useRef<Hex | null>(null);
+  const onUpdateRef = useRef(onUpdate);
+  const latestMetaRef = useRef({
+    record,
+    effectiveRoute,
+    effectiveAmountUsdc,
+    deadlineSec,
+    targetComposer,
+  });
+  useEffect(() => {
+    onUpdateRef.current = onUpdate;
+    latestMetaRef.current = {record, effectiveRoute, effectiveAmountUsdc, deadlineSec, targetComposer};
+  }, [onUpdate, record, effectiveRoute, effectiveAmountUsdc, deadlineSec, targetComposer]);
+
+  useEffect(() => {
+    if (
+      baseFlow.status.phase === "pending" &&
+      baseFlow.status.unresolved &&
+      ((refundPoll.phase === "complete" && refundPoll.baseMinted) || Boolean(record.refundBaseClaimTxHash))
+    ) {
+      stopBaseWaiting();
+    }
+  }, [baseFlow.status, record.refundBaseClaimTxHash, refundPoll, stopBaseWaiting]);
+
+  useEffect(() => {
+    if (ethFlow.status.phase === "success" && lastActionRef.current !== null) {
+      const action = lastActionRef.current;
+      lastActionRef.current = null;
+      submittedPendingRef.current = null;
+      const {record: rec, effectiveRoute: route, effectiveAmountUsdc: amountUsdc, deadlineSec: deadline} = latestMetaRef.current;
+      const {pendingEthTxHash: _pHash, pendingEthAction: _pAct, ...clean} = rec;
+      void _pHash;
+      void _pAct;
+      onUpdateRef.current({
+        ...clean,
+        route,
+        amountUsdc,
+        deadline: deadline.toString(),
+        composer: lastTargetRef.current,
+        ...(action === "execute"
+          ? {executedEthTxHash: ethFlow.status.hash}
+          : {
+              recoveredEthTxHash: ethFlow.status.hash,
+              recoveryMode: action === "refundToBase" ? ("refundToBase" as const) : ("recoverViaCctp" as const),
+            }),
+      });
+      return;
+    }
+    if (ethFlow.status.phase === "unknown") {
+      lastActionRef.current = null;
+      submittedPendingRef.current = null;
+      return;
+    }
+    if (ethFlow.status.phase === "error") {
+      const failedHash = submittedPendingRef.current;
+      lastActionRef.current = null;
+      submittedPendingRef.current = null;
+      const rec = latestMetaRef.current.record;
+      // Only strip `pendingEthTxHash` if *that* submitted tx reverted/cancelled in this flow;
+      // a pre-broadcast simulation/wallet refusal must not wipe an unrelated mempool tx.
+      if (
+        failedHash !== null &&
+        rec.pendingEthTxHash &&
+        rec.pendingEthTxHash.toLowerCase() === failedHash.toLowerCase()
+      ) {
+        const {pendingEthTxHash: _pHash, pendingEthAction: _pAct, ...clean} = rec;
+        void _pHash;
+        void _pAct;
+        onUpdateRef.current(clean);
+      }
+    }
+  }, [ethFlow.status]);
+
+  // Verify any persisted `pendingEthTxHash` against its Ethereum receipt when idle (e.g., after reload or timeout):
+  // - reverted receipt -> clear stale pending hash without promoting;
+  // - confirmed success + `ethereumExecuted` -> promote to executed/recovered so refund self-claim resumes;
+  // - dropped/missing receipt + `ethereumExecuted` -> clear pending hash so card falls back honestly to neutral copy;
+  // - transient `/api/rpc` error -> schedule bounded retries so promotion never stalls permanently.
+  const pendingHash = record.pendingEthTxHash;
+  const pendingAction = record.pendingEthAction;
+  const alreadyFinal = Boolean(record.executedEthTxHash || record.recoveredEthTxHash);
+  const ethConsumed = poll.phase === "complete" && poll.ethereumExecuted === true;
+
+  useEffect(() => {
+    if (!active || ethFlow.busy || !pendingHash || alreadyFinal) {
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    let controller: AbortController | null = null;
+    const MAX_RETRIES = 5;
+
+    const verify = (attempt: number) => {
+      if (cancelled) return;
+      controller = new AbortController();
+      const activeController = controller;
+      void fetchEthereumReceiptStatus(pendingHash, activeController.signal).then((receiptStatus) => {
+        if (cancelled || activeController.signal.aborted) return;
+        const {
+          record: rec,
+          effectiveRoute: route,
+          effectiveAmountUsdc: amountUsdc,
+          deadlineSec: deadline,
+          targetComposer: composer,
+        } = latestMetaRef.current;
+        if (rec.pendingEthTxHash?.toLowerCase() !== pendingHash.toLowerCase()) return;
+        const {pendingEthTxHash: _pHash, pendingEthAction: _pAct, ...clean} = rec;
+        void _pHash;
+        void _pAct;
+        if (receiptStatus === "reverted") {
+          onUpdateRef.current(clean);
+          return;
+        }
+        if (receiptStatus === "success" && ethConsumed) {
+          onUpdateRef.current({
+            ...clean,
+            route,
+            amountUsdc,
+            deadline: deadline.toString(),
+            composer,
+            ...(pendingAction === "refundToBase" || pendingAction === "recoverViaCctp"
+              ? {recoveredEthTxHash: pendingHash, recoveryMode: pendingAction}
+              : {executedEthTxHash: pendingHash}),
+          });
+          return;
+        }
+        if (receiptStatus === "not-found" && ethConsumed) {
+          onUpdateRef.current(clean);
+          return;
+        }
+        if (receiptStatus === "error" && attempt < MAX_RETRIES) {
+          retryTimer = window.setTimeout(() => verify(attempt + 1), 6_000);
+        }
+      });
+    };
+
+    verify(0);
+    return () => {
+      cancelled = true;
+      controller?.abort();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [active, alreadyFinal, ethConsumed, ethFlow.busy, pendingAction, pendingHash]);
+
+  const onBase = chainId === BASE_CHAIN_ID;
+
+  const claimRefundOnBase = async () => {
+    if (refundPoll.phase !== "complete" || baseFlow.busy) return;
+    setActionError(null);
+    try {
+      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+      if (!onBase) {
+        await switchToBase(p);
+        return;
+      }
+      const data = encodeFunctionData({
+        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+        functionName: "receiveMessage",
+        args: [refundPoll.message, refundPoll.attestation],
+      });
+      const txHash = await baseFlow.run({
+        label: "Claim refunded USDC on Base",
+        account: owner,
+        provider: p,
+        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+      });
+      if (txHash) {
+        onUpdate({...record, refundBaseClaimTxHash: txHash});
+        setRefundPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
+      }
+    } catch (err) {
+      setActionError(baseErrorMessage(err));
+    }
+  };
+
+  const runEthStep2 = async (action: EthStep2Action) => {
+    if (poll.phase !== "complete" || !onEthereum || ethFlow.busy) return;
+    setActionError(null);
+    if (action === "execute" && feeWei === 0n) {
+      setActionError("Could not determine the LayerZero ETH return fee. Refresh status before executing.");
+      return;
+    }
+    lastActionRef.current = action;
+    lastTargetRef.current = targetComposer;
+    submittedPendingRef.current = null;
+    const fnName =
+      action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp";
+    await ethFlow.run({
+      address: targetComposer,
+      abi: BASE_COMPOSER_WRITE_ABI,
+      functionName: fnName,
+      args: [poll.message, poll.attestation],
+      decodeError: decodeBaseComposerOrWriteError,
+      onSubmitted: (hash) => {
+        submittedPendingRef.current = hash;
+        onUpdate({
+          ...record,
+          route: effectiveRoute,
+          amountUsdc: effectiveAmountUsdc,
+          deadline: deadlineSec.toString(),
+          composer: targetComposer,
+          pendingEthTxHash: hash,
+          pendingEthAction: action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp",
+        });
+      },
+      ...(action === "execute" ? {value: feeWei} : {skipReliefGasHeadroom: true}),
+    });
+  };
+
+  const handleSwitchToEth = async () => {
+    setActionError(null);
+    try {
+      await switchChainAsync({chainId: BASE_BRIDGE.ethereumChain});
+    } catch (err) {
+      setActionError(baseErrorMessage(err));
+    }
+  };
+
+  return (
+    <div className="space-y-1.5 rounded-lg border border-line bg-raised p-2.5 text-[11.5px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-ink">
+          {effectiveAmountUsdc !== "0" ? `${formatUnits(safeBigInt(effectiveAmountUsdc), BASE_BRIDGE.usdcDecimals)} USDC` : "Tracked CCTP burn"} ({effectiveRoute === "mint" ? "1:1 Mint" : "Market + Stake"})
+        </span>
+        <a
+          className="u-link font-mono text-[11px]"
+          href={`${BASE_BRIDGE.baseExplorer}/tx/${record.txHash}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Base tx {record.txHash.slice(0, 10)}... ↗
+        </a>
+      </div>
+
+      {terminal ? (
+        <div className="space-y-1.5">
+          <p className={record.executedEthTxHash || record.recoveredEthTxHash || record.refundBaseClaimTxHash ? "text-ok" : "text-ink-muted"}>
+            {record.refundBaseClaimTxHash || (refundPoll.phase === "complete" && refundPoll.baseMinted)
+              ? "Refunded USDC has been minted on Base."
+              : record.recoveredEthTxHash && record.recoveryMode === "recoverViaCctp"
+                ? "USDC recovery claimed directly on Ethereum."
+                : record.recoveredEthTxHash
+                  ? "Refund submitted on Ethereum (Standard CCTP, 0% fee). Waiting for Circle Standard attestation (~15-20 min) to mint USDC on Base."
+                  : record.executedEthTxHash
+                    ? "Completed on Ethereum; sUSDfr returning to Base via LayerZero."
+                    : "CCTP burn consumed on Ethereum (completed or refunded). If you triggered Refund USDC to Base, paste the Ethereum refund tx hash below to track or self-claim Base USDC."}
+          </p>
+          {needsRefundClaim && refundPoll.phase === "complete" && !refundPoll.baseMinted ? (
+            <button
+              type="button"
+              disabled={baseFlow.busy}
+              onClick={() => void claimRefundOnBase()}
+              className="op-action w-full px-3 py-1.5 text-[11.5px]"
+            >
+              {onBase ? "Claim refunded USDC on Base (receiveMessage)" : "Switch wallet to Base to claim refunded USDC"}
+            </button>
+          ) : needsRefundClaim && refundPoll.phase === "expired" ? (
+            <p className="text-warn">Circle attestation expired at block {refundPoll.expirationBlock}. Waiting for Standard attestation...</p>
+          ) : needsRefundClaim && refundPoll.phase === "error" ? (
+            <p className="text-warn">{refundPoll.message}</p>
+          ) : null}
+          {baseFlow.status.phase !== "idle" ? <BaseStatusLine status={baseFlow.status} onStopWaiting={stopBaseWaiting} /> : null}
+          {needsRefundClaim && actionError ? <p role="alert" className="text-danger">{actionError}</p> : null}
+        </div>
+      ) : poll.phase === "loading" ? (
+        <p className="text-ink-faint">Checking Circle Iris attestation...</p>
+      ) : poll.phase === "pending" ? (
+        <p className="text-ink-muted">Waiting for Circle Iris attestation ({record.finality === "fast" ? "~2 min" : "~15-20 min"})...</p>
+      ) : poll.phase === "expired" ? (
+        <p className="text-warn">Fast Transfer attestation expired at Ethereum block {poll.expirationBlock}. Waiting for Circle Standard attestation (~15-20 min)...</p>
+      ) : poll.phase === "error" ? (
+        <p className="text-warn">{poll.message}</p>
+      ) : (
+        <div className="space-y-2 pt-1">
+          <p className="font-medium text-accent">Circle attestation ready! Execute Step 2 on Ethereum:</p>
+          {pastDeadline ? (
+            <p className="text-warn">The 1-hour execution deadline has passed. Use Refund USDC to Base (Standard CCTP, 0% fee) or Claim USDC on Ethereum.</p>
+          ) : deadlineSec > 0n ? (
+            <p className="text-[11px] text-ink-faint">
+              Refund/recovery unlocks after the 1-hour deadline passes (or immediately if the composer/route is paused or sender is disallowed).
+            </p>
+          ) : null}
+          {!onEthereum ? (
+            <button
+              type="button"
+              disabled={switching || ethFlow.busy}
+              onClick={() => void handleSwitchToEth()}
+              className="op-action w-full px-3 py-1.5 text-[11.5px]"
+            >
+              {switching ? "Switching..." : "Switch wallet to Ethereum for Step 2"}
+            </button>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={ethFlow.busy || pastDeadline || feeWei === 0n}
+                  onClick={() => void runEthStep2("execute")}
+                  className="op-action px-2.5 py-1.5 text-[11.5px]"
+                >
+                  Complete on ETH {feeWei > 0n ? `(${formatEther(feeWei).slice(0, 8)} ETH)` : ""}
+                </button>
+                <button
+                  type="button"
+                  disabled={ethFlow.busy}
+                  onClick={() => void runEthStep2("refundToBase")}
+                  className="rounded-pill border border-warn px-2.5 py-1.5 text-[11.5px] font-medium text-warn disabled:opacity-50"
+                >
+                  Refund USDC to Base
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={ethFlow.busy}
+                onClick={() => void runEthStep2("recoverEth")}
+                className="u-link block text-[11px] text-ink-faint disabled:opacity-50"
+              >
+                Or claim USDC directly on Ethereum (original sender EOA only)
+              </button>
+            </div>
+          )}
+          {poll.warning ? <p className="text-[11px] text-warn">{poll.warning} (using last attested payload)</p> : null}
+        </div>
+      )}
+
+      {!terminal || ethFlow.status.phase === "error" ? (
+        <>
+          <StatusLine status={ethFlow.status} />
+          {!terminal &&
+          record.pendingEthTxHash &&
+          !ethFlow.busy &&
+          !(
+            ethFlow.status.phase === "unknown" &&
+            ethFlow.status.hash.toLowerCase() === record.pendingEthTxHash.toLowerCase()
+          ) ? (
+            <p className="text-[11px] text-warn">
+              Previously submitted Ethereum tx (unconfirmed):{" "}
+              <a
+                className="u-link font-mono"
+                href={`${BASE_BRIDGE.ethereumExplorer}/tx/${record.pendingEthTxHash}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {record.pendingEthTxHash.slice(0, 10)}... ↗
+              </a>
+            </p>
+          ) : null}
+          {!terminal && actionError ? <p role="alert" className="text-danger">{actionError}</p> : null}
+        </>
+      ) : null}
+
+      {record.executedEthTxHash ? (
+        <a className="u-link block font-mono text-[11px]" href={`${BASE_BRIDGE.ethereumExplorer}/tx/${record.executedEthTxHash}`} target="_blank" rel="noopener noreferrer">
+          Ethereum execute tx ↗
+        </a>
+      ) : null}
+      {record.recoveredEthTxHash ? (
+        <a className="u-link block font-mono text-[11px]" href={`${BASE_BRIDGE.ethereumExplorer}/tx/${record.recoveredEthTxHash}`} target="_blank" rel="noopener noreferrer">
+          Ethereum recovery tx ↗
+        </a>
+      ) : null}
+      {record.refundBaseClaimTxHash ? (
+        <a className="u-link block font-mono text-[11px] text-ok" href={`${BASE_BRIDGE.baseExplorer}/tx/${record.refundBaseClaimTxHash}`} target="_blank" rel="noopener noreferrer">
+          Base refund claim tx ↗
+        </a>
+      ) : null}
+      <div className="flex justify-end">
+        <button type="button" disabled={cardBusy} onClick={onRemove} className="u-link text-[10.5px] text-ink-faint disabled:opacity-40">
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function BaseRedeemTracker({
+  owner,
+  records,
+  active = true,
+  onRecordsChange,
+  onBusyChange,
+}: {
+  owner: Address;
+  records: readonly BaseRedeemJournalRecord[];
+  active?: boolean;
+  onRecordsChange: (next: BaseRedeemJournalRecord[]) => void;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const {chainId, connector} = useAccount();
+  const baseFlow = useBaseWriteFlow(owner);
+  const {stopWaiting: stopRedeemBaseWaiting} = baseFlow;
+  const [scopeOwner, setScopeOwner] = useState(owner.toLowerCase());
+  const [ethTxInput, setEthTxInput] = useState("");
+  const [poll, setPoll] = useState<RedeemIrisPollState>({phase: "idle"});
+  const [trackedEthHash, setTrackedEthHash] = useState<Hex | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [claimed, setClaimed] = useState<{ethTxHash: Hex; claimTxHash: Hex} | null>(null);
+
+  if (scopeOwner !== owner.toLowerCase()) {
+    setScopeOwner(owner.toLowerCase());
+    setEthTxInput("");
+    setPoll({phase: "idle"});
+    setTrackedEthHash(null);
+    setClaimError(null);
+    setClaimed(null);
+  }
+
+  useReportBusy(baseFlow.busy, onBusyChange);
+
+  const checkEthTx = useCallback(async (ethTxHash: Hex, signal?: AbortSignal) => {
+    const reportPollError = (message: string) => {
+      setPoll((prev) => (prev.phase === "complete" ? prev : {phase: "error", message}));
+    };
+    try {
+      const res = await fetch("/api/base/redeem/status", {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        cache: "no-store",
+        body: JSON.stringify({ethTxHash, owner}),
+        signal,
+      });
+      const json: unknown = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
+        reportPollError(baseApiErrorMessage(json, "Could not check Base CCTP payout status."));
+        return;
+      }
+      const iris = (json as {iris?: Record<string, unknown>}).iris;
+      if (!iris || typeof iris !== "object") {
+        reportPollError("Invalid Base redemption status payload.");
+        return;
+      }
+      if (iris.status === "pending") {
+        setPoll({phase: "pending"});
+        return;
+      }
+      if (iris.status === "expired") {
+        setPoll({phase: "expired", expirationBlock: String(iris.expirationBlock ?? "0")});
+        return;
+      }
+      if (iris.status === "complete") {
+        const message = parseHexField(iris.message);
+        const attestation = parseHexField(iris.attestation);
+        if (!message || !attestation) {
+          reportPollError("Incomplete Circle attestation bytes.");
+          return;
+        }
+        const minted = iris.baseMinted === true;
+        setPoll({phase: "complete", message, attestation, baseMinted: minted});
+        if (minted) stopRedeemBaseWaiting();
+        return;
+      }
+      reportPollError("Unrecognized Circle attestation status.");
+    } catch {
+      if (!signal?.aborted) reportPollError("Could not check Base CCTP payout status.");
+    }
+  }, [owner, stopRedeemBaseWaiting]);
+
+  const activeClaimTxHash =
+    claimed && trackedEthHash && claimed.ethTxHash.toLowerCase() === trackedEthHash.toLowerCase()
+      ? claimed.claimTxHash
+      : null;
+  const terminal = Boolean(activeClaimTxHash || (poll.phase === "complete" && poll.baseMinted));
+
+  useEffect(() => {
+    if (baseFlow.status.phase === "pending" && baseFlow.status.unresolved && terminal) {
+      stopRedeemBaseWaiting();
+    }
+  }, [baseFlow.status, stopRedeemBaseWaiting, terminal]);
+
+  useEffect(() => {
+    if (!active || !trackedEthHash || terminal) return;
+    const controller = new AbortController();
+    const init = window.setTimeout(() => {
+      void checkEthTx(trackedEthHash, controller.signal);
+    }, 0);
+    const onVis = () => {
+      if (!document.hidden) void checkEthTx(trackedEthHash, controller.signal);
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void checkEthTx(trackedEthHash, controller.signal);
+    }, 8_000);
+    return () => {
+      window.clearTimeout(init);
+      controller.abort();
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [active, trackedEthHash, terminal, checkEthTx]);
+
+  const startLookup = () => {
+    if (baseFlow.busy) return;
+    setClaimError(null);
+    setClaimed(null);
+    try {
+      const h = baseHash(ethTxInput.trim(), "Ethereum settlement transaction hash");
+      baseFlow.reset();
+      setTrackedEthHash(h);
+      setPoll({phase: "loading"});
+    } catch {
+      setClaimError("Enter a valid 32-byte Ethereum settlement transaction hash (0x...).");
+    }
+  };
+
+  const claimOnBase = async () => {
+    if (poll.phase !== "complete" || baseFlow.busy || !trackedEthHash) return;
+    const claimForEthHash = trackedEthHash;
+    setClaimError(null);
+    try {
+      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+      if (chainId !== BASE_CHAIN_ID) {
+        await switchToBase(p);
+        return;
+      }
+      const data = encodeFunctionData({
+        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+        functionName: "receiveMessage",
+        args: [poll.message, poll.attestation],
+      });
+      await baseFlow.run({
+        label: "Claim USDC on Base",
+        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+        account: owner,
+        provider: p,
+        onSuccess: (hash) => {
+          setClaimed({ethTxHash: claimForEthHash, claimTxHash: hash});
+          // Only attach claim tx to an already-linked journal record (or the sole unlinked record),
+          // never blindly overwriting records[0] when multiple redemptions exist.
+          const matched =
+            records.find((r) => r.ethSettleTxHash?.toLowerCase() === claimForEthHash.toLowerCase()) ??
+            (records.length === 1 && !records[0]!.baseClaimTxHash ? records[0] : undefined);
+          if (matched) {
+            onRecordsChange(
+              saveBaseRedeemRecord({
+                ...matched,
+                ethSettleTxHash: claimForEthHash,
+                baseClaimTxHash: hash,
+              }),
+            );
+          }
+        },
+      });
+    } catch (err) {
+      setClaimError(baseErrorMessage(err));
+    }
+  };
+
+  return (
+    <section className="mt-4 space-y-2 rounded-card border border-line bg-surface p-3 text-[12px]" data-testid="base-redeem-tracker">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="font-semibold text-ink">Base 1:1 Queue &amp; CCTP Payout Tracker</h4>
+        <span className="font-mono text-[10.5px] text-ink-faint">Tracks even when paused</span>
+      </div>
+
+      {records.map((rec) => (
+        <div key={`${owner.toLowerCase()}:${rec.txHash}`} className="space-y-1 rounded-lg border border-line bg-raised p-2.5 text-[11.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-ink">{formatUnits(safeBigInt(rec.amount), 18)} sUSDfr ({rec.cctpMode})</span>
+            <button
+              type="button"
+              disabled={baseFlow.busy}
+              onClick={() => onRecordsChange(removeBaseRedeemRecord(owner, rec.txHash))}
+              className="u-link text-[10.5px] text-ink-faint disabled:opacity-40"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+            <a className="u-link" href={`${BASE_BRIDGE.baseExplorer}/tx/${rec.txHash}`} target="_blank" rel="noopener noreferrer">
+              Base tx ↗
+            </a>
+            <a className="u-link" href={`https://layerzeroscan.com/tx/${rec.txHash}`} target="_blank" rel="noopener noreferrer">
+              LayerZero scan ↗
+            </a>
+            {rec.baseClaimTxHash ? (
+              <a className="u-link text-ok" href={`${BASE_BRIDGE.baseExplorer}/tx/${rec.baseClaimTxHash}`} target="_blank" rel="noopener noreferrer">
+                Claimed on Base ↗
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ))}
+
+      <div className="space-y-2 pt-1">
+        <label className="block text-[11.5px] font-medium text-ink-muted">
+          Check Ethereum settlement payout &amp; self-claim Base USDC:
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <input
+              aria-label="Ethereum settlement transaction hash"
+              value={ethTxInput}
+              disabled={baseFlow.busy}
+              onChange={(e) => setEthTxInput(e.target.value)}
+              placeholder="0x... Ethereum ExitCompleted tx hash"
+              className="op-field min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11.5px] disabled:opacity-50"
+            />
+            <button type="button" disabled={baseFlow.busy} onClick={startLookup} className="op-action px-3 py-1.5 text-[11.5px] disabled:opacity-50">
+              Check CCTP
+            </button>
+          </div>
+        </label>
+
+        {poll.phase === "loading" ? (
+          <p className="text-[11.5px] text-ink-faint">Checking Circle Iris attestation...</p>
+        ) : poll.phase === "pending" ? (
+          <p className="text-[11.5px] text-ink-muted">Waiting for Circle Iris attestation for Ethereum tx {trackedEthHash?.slice(0, 10)}...</p>
+        ) : poll.phase === "expired" ? (
+          <p className="text-[11.5px] text-warn">Fast Transfer attestation expired at Base block {poll.expirationBlock}; waiting for Standard attestation...</p>
+        ) : poll.phase === "error" ? (
+          <p role="alert" className="text-[11.5px] text-warn">{poll.message}</p>
+        ) : poll.phase === "complete" ? (
+          poll.baseMinted || activeClaimTxHash ? (
+            <p className="text-[11.5px] text-ok">
+              USDC has been minted on Base for this redemption.
+              {activeClaimTxHash ? (
+                <>
+                  {" "}
+                  <a className="u-link font-mono" href={`${BASE_BRIDGE.baseExplorer}/tx/${activeClaimTxHash}`} target="_blank" rel="noopener noreferrer">
+                    Base claim tx ↗
+                  </a>
+                </>
+              ) : null}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-[11.5px] text-accent">Circle attestation is ready. If the relayer has not minted your Base USDC yet, you can self-claim below:</p>
+              <button
+                type="button"
+                disabled={baseFlow.busy}
+                onClick={() => void claimOnBase()}
+                className="op-action w-full px-3 py-1.5 text-[11.5px]"
+              >
+                {chainId !== BASE_CHAIN_ID ? "Switch wallet to Base" : "Claim USDC on Base"}
+              </button>
+            </div>
+          )
+        ) : null}
+
+        <BaseStatusLine status={baseFlow.status} onStopWaiting={baseFlow.stopWaiting} />
+        {claimError ? <p role="alert" className="text-[11.5px] text-danger">{claimError}</p> : null}
+      </div>
+    </section>
+  );
+}

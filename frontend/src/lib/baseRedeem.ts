@@ -2,8 +2,9 @@
  * Base redemption through `BaseRedeemComposer` on Ethereum + Circle CCTP V2 back to native Base USDC (6 decimals).
  * Zero native compose value: `BaseRedeemComposer.lzCompose` reverts `UnexpectedNativeValue` if `msg.value != 0`.
  */
-import {BaseError, ContractFunctionRevertedError, decodeAbiParameters, encodeAbiParameters, encodePacked, formatUnits, getAddress, hexToBytes, parseAbi, parseUnits, type Address, type Hex} from "viem";
+import {BaseError, ContractFunctionRevertedError, decodeAbiParameters, decodeErrorResult, encodeAbiParameters, encodePacked, formatUnits, getAddress, hexToBytes, parseAbi, parseUnits, type Address, type Hex} from "viem";
 import {BASE_BRIDGE, baseRecipientWord} from "./baseBridge";
+import {revertDataOf} from "./bscRevert";
 import {decodeWriteError, type DecodedError} from "./errors";
 
 export const BASE_REDEEM = {
@@ -110,6 +111,15 @@ export const BASE_REDEEM_ERRORS_ABI = parseAbi([
   "error InsufficientReturnFee(uint256 required, uint256 available)",
   "error SanctionedParty()",
   "error NativeTransferFailed()",
+  "error RateAdapter_GuardianFrozen()",
+  "error RateAdapter_Uninitialised()",
+  "error RateAdapter_SourceFrozen(uint64 ethTimestamp)",
+  "error RateAdapter_Stale(uint256 staleness, uint256 maxStaleness)",
+  "error AddressBlocked(address account)",
+  "error RateLimitExceeded(uint32 eid, bool inbound, uint256 amountSD, uint256 availableSD)",
+  "error SlippageExceeded(uint256 amountLD, uint256 minAmountLD)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
 ]);
 
 /** Ethereum writes for `BaseRedeemComposer` with full custom error ABI for viem revert decoding. `quoteParOnBase` is absent by design. */
@@ -447,23 +457,62 @@ const BASE_REDEEM_ERROR_COPY: Record<string, string> = {
   InsufficientReturnFee: "Insufficient native ETH fee supplied for the LayerZero return message back to Base.",
   SanctionedParty: "The return destination or sender is restricted by the bridge compliance policy.",
   NativeTransferFailed: "Failed to refund excess native ETH fee to the caller.",
+  RateAdapter_GuardianFrozen: "The Base Curve rate adapter is frozen by the guardian. Instant Curve swaps are temporarily paused.",
+  RateAdapter_Uninitialised: "The Base Curve rate adapter has not been initialized yet.",
+  RateAdapter_SourceFrozen: "The Ethereum sUSDfr rate source is frozen. Instant Curve swaps are temporarily paused.",
+  RateAdapter_Stale: "The Base Curve sUSDfr rate oracle is stale. Instant Curve swaps are temporarily paused.",
+  AddressBlocked: "This address is subject to a bridge compliance hold.",
+  RateLimitExceeded: "The Base bridge currently has insufficient rate-limit capacity for this amount.",
+  SlippageExceeded: "The Base bridge would deliver less than the minimum share amount. Refresh your quote and try again.",
+  ERC20InsufficientBalance: "Your Base token balance is below the requested amount.",
+  ERC20InsufficientAllowance: "Your Base token allowance is below the requested amount.",
 };
+
+function formatDecodedBaseError(name: string | null, args: readonly unknown[]): DecodedError | null {
+  if (name === "Error" && typeof args[0] === "string" && args[0].trim()) {
+    return {
+      errorName: name,
+      message: args[0].replace(/https?:\/\/\S+/gi, "[rpc]").trim().slice(0, 260),
+    };
+  }
+  if (name === "Panic") {
+    return {
+      errorName: name,
+      message: "The contract reverted with an internal panic. Refresh your quote and try again.",
+    };
+  }
+  if (name === "BelowUserFloor" && typeof args[0] === "bigint" && typeof args[1] === "bigint") {
+    return {
+      errorName: name,
+      message: `Net USDC (${formatUnits(args[0], 6)} USDC) is below your minimum floor of ${formatUnits(args[1], 6)} USDC.`,
+    };
+  }
+  if (name && BASE_REDEEM_ERROR_COPY[name]) {
+    return {errorName: name, message: BASE_REDEEM_ERROR_COPY[name]};
+  }
+  return null;
+}
 
 export function decodeBaseRedeemWriteError(err: unknown): DecodedError {
   if (err instanceof BaseError) {
     const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
     if (revert instanceof ContractFunctionRevertedError) {
-      const name = revert.data?.errorName ?? null;
-      const args = (revert.data?.args ?? []) as readonly unknown[];
-      if (name === "BelowUserFloor" && typeof args[0] === "bigint" && typeof args[1] === "bigint") {
-        return {
-          errorName: name,
-          message: `Net USDC (${formatUnits(args[0], 6)} USDC) is below your minimum floor of ${formatUnits(args[1], 6)} USDC.`,
-        };
-      }
-      if (name && BASE_REDEEM_ERROR_COPY[name]) {
-        return {errorName: name, message: BASE_REDEEM_ERROR_COPY[name]};
-      }
+      const formatted = formatDecodedBaseError(
+        revert.data?.errorName ?? null,
+        (revert.data?.args ?? []) as readonly unknown[],
+      );
+      if (formatted) return formatted;
+    }
+  }
+  // Also decode raw EIP-1193 provider reverts and `/api/base/read` HTTP 409 revert payloads.
+  const rawRevert = revertDataOf(err);
+  if (rawRevert) {
+    try {
+      const decoded = decodeErrorResult({abi: BASE_REDEEM_ERRORS_ABI, data: rawRevert});
+      const formatted = formatDecodedBaseError(decoded.errorName, (decoded.args ?? []) as readonly unknown[]);
+      if (formatted) return formatted;
+    } catch {
+      // Not one of the custom BaseRedeemComposer errors; fall through to generic decoder.
     }
   }
   return decodeWriteError(err);

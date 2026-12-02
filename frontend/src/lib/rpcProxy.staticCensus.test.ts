@@ -89,12 +89,15 @@ const BSC_OFF_PROXY_RAW: Record<string, readonly string[]> = {
   [path.join("lib", "bscBuyClient.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_getTransactionCount", "eth_sendTransaction", "wallet_switchEthereumChain"],
   [path.join("lib", "bscWrite.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_sendTransaction"],
   [path.join("lib", "bscWalletNetworkSetup.ts")]: ["wallet_addEthereumChain"],
-  // Base mainnet (chain 8453) wallet-provider calls never touch the Ethereum /api/rpc proxy.
+  // Base mainnet (chain 8453): wallet-session calls go to EIP-1193 wallet provider; read calls go to /api/base/read.
+  // None of these reach Ethereum's /api/rpc proxy.
   [path.join("lib", "baseWallet.ts")]: [
     "eth_accounts",
     "eth_blockNumber",
     "eth_call",
     "eth_chainId",
+    "eth_getBalance",
+    "eth_getBlockByNumber",
     "eth_getCode",
     "eth_getTransactionReceipt",
     "eth_sendTransaction",

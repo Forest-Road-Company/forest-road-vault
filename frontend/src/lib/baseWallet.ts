@@ -1,7 +1,11 @@
 /**
  * Base mainnet (chain 8453) wallet helpers: network switch, wallet identity & optional EOA verification,
  * ERC-20 balance/allowance reads, `eth_call` simulation, single `eth_sendTransaction`, and receipt polling.
- * Uses the connected wallet's EIP-1193 provider directly so `/api/base/rpc` remains strictly head-only.
+ *
+ * All non-signing reads (`eth_call`, `eth_getCode`, `eth_getBalance`, `eth_getTransactionReceipt`,
+ * `eth_blockNumber`, `eth_getBlockByNumber`) route through the server-side target-allowlisted proxy
+ * `POST /api/base/read`, keeping WalletConnect's head-only `/api/base/rpc` namespace strictly minimal
+ * while ensuring WalletConnect & mobile wallets work identically to injected wallets.
  */
 import {decodeFunctionResult, encodeFunctionData, parseAbi, toHex, type Address, type Hex} from "viem";
 import {BASE_BRIDGE, baseHash} from "./baseBridge";
@@ -21,6 +25,35 @@ const ERC20_ABI = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
 ]);
 
+const HEX_UINT = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,63})$/;
+const HEX_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+/** Calls the server-side allowlisted Base read proxy (`POST /api/base/read`). */
+export async function baseReadProxy(
+  args: {method: string; params?: readonly unknown[]},
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const res = await fetch("/api/base/read", {
+    method: "POST",
+    headers: {"content-type": "application/json"},
+    cache: "no-store",
+    body: JSON.stringify({method: args.method, params: args.params ?? []}),
+    signal,
+  });
+  const body = (await res.json().catch(() => null)) as {result?: unknown; error?: string; revert?: string} | null;
+  if (res.status === 409 && body?.revert && /^0x[0-9a-fA-F]{8,4096}$/.test(body.revert)) {
+    const err = new Error(body.error || "Base call reverted.") as Error & {data?: string};
+    err.data = body.revert;
+    throw err;
+  }
+  if (!res.ok || !body || !("result" in body)) {
+    throw new Error(body?.error || "Base read unavailable.");
+  }
+  return body.result;
+}
+
+export const baseReadRpc: RpcRequest = (args) => baseReadProxy(args);
+
 export function baseErrorMessage(error: unknown): string {
   if (isWalletRefusal(error)) return "Transaction was cancelled in your wallet.";
   const decoded = decodeBaseRedeemWriteError(error);
@@ -29,14 +62,22 @@ export function baseErrorMessage(error: unknown): string {
   return sanitized.length > 260 ? `${sanitized.slice(0, 257)}...` : sanitized;
 }
 
+function errorHasCode4902(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    const e = current as {code?: unknown; cause?: unknown; error?: unknown; data?: {originalError?: unknown}};
+    if (e.code === 4902 || e.code === "4902") return true;
+    current = e.cause ?? e.error ?? e.data?.originalError;
+  }
+  return false;
+}
+
 export async function switchToBase(provider: BaseProvider): Promise<void> {
   const hexChainId = toHex(BASE_CHAIN_ID);
   try {
     await provider.request({method: "wallet_switchEthereumChain", params: [{chainId: hexChainId}]});
   } catch (err) {
-    const code = (err as {code?: unknown; data?: {originalError?: {code?: unknown}}})?.code ??
-      (err as {data?: {originalError?: {code?: unknown}}})?.data?.originalError?.code;
-    if (code === 4902) {
+    if (errorHasCode4902(err)) {
       await provider.request({
         method: "wallet_addEthereumChain",
         params: [
@@ -49,17 +90,32 @@ export async function switchToBase(provider: BaseProvider): Promise<void> {
           },
         ],
       });
+      // Some wallets add the chain without automatically switching to it.
+      try {
+        await provider.request({method: "wallet_switchEthereumChain", params: [{chainId: hexChainId}]});
+      } catch {
+        // Verify active chain below.
+      }
+      const chain = await provider.request({method: "eth_chainId"});
+      if (walletChainId(chain) !== BigInt(BASE_CHAIN_ID)) {
+        throw new Error("Base was added to your wallet. Switch to Base (8453) to continue.");
+      }
       return;
     }
     throw err;
+  }
+  const chain = await provider.request({method: "eth_chainId"});
+  if (walletChainId(chain) !== BigInt(BASE_CHAIN_ID)) {
+    throw new Error("Wallet did not switch to Base (8453).");
   }
 }
 
 export async function assertBaseWallet(
   provider: BaseProvider,
   account: Address,
-  opts: {requireEoa?: boolean} = {},
+  opts: {requireEoa?: boolean; readRpc?: RpcRequest} = {},
 ): Promise<void> {
+  const readRpc = opts.readRpc ?? baseReadRpc;
   const [chain, accounts] = await Promise.all([
     provider.request({method: "eth_chainId"}),
     provider.request({method: "eth_accounts"}),
@@ -71,7 +127,7 @@ export async function assertBaseWallet(
     throw new Error("The connected wallet account changed.");
   }
   if (opts.requireEoa) {
-    const code = await provider.request({method: "eth_getCode", params: [account, "latest"]});
+    const code = await readRpc({method: "eth_getCode", params: [account, "latest"]});
     if (typeof code !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(code)) {
       throw new Error("Could not verify Base wallet type. No wallet request was opened.");
     }
@@ -81,23 +137,62 @@ export async function assertBaseWallet(
   }
 }
 
-export async function readBaseTokenBalance(provider: BaseProvider, token: Address, account: Address): Promise<bigint> {
+export async function readBaseTokenBalance(
+  token: Address,
+  account: Address,
+  readRpc: RpcRequest = baseReadRpc,
+): Promise<bigint> {
   const data = encodeFunctionData({abi: ERC20_ABI, functionName: "balanceOf", args: [account]});
-  const raw = await provider.request({method: "eth_call", params: [{to: token, data}, "latest"]});
+  const raw = await readRpc({method: "eth_call", params: [{to: token, data}, "latest"]});
   if (typeof raw !== "string" || !/^0x[0-9a-fA-F]+$/.test(raw)) throw new Error("Could not read Base token balance.");
   return decodeFunctionResult({abi: ERC20_ABI, functionName: "balanceOf", data: raw as Hex});
 }
 
+export async function readBaseNativeBalance(
+  account: Address,
+  readRpc: RpcRequest = baseReadRpc,
+): Promise<bigint> {
+  const raw = await readRpc({method: "eth_getBalance", params: [account, "latest"]});
+  if (typeof raw !== "string" || !HEX_UINT.test(raw)) throw new Error("Could not read Base ETH balance.");
+  return BigInt(raw);
+}
+
 export async function readBaseAllowance(
-  provider: BaseProvider,
   token: Address,
   owner: Address,
   spender: Address,
+  readRpc: RpcRequest = baseReadRpc,
 ): Promise<bigint> {
   const data = encodeFunctionData({abi: ERC20_ABI, functionName: "allowance", args: [owner, spender]});
-  const raw = await provider.request({method: "eth_call", params: [{to: token, data}, "latest"]});
+  const raw = await readRpc({method: "eth_call", params: [{to: token, data}, "latest"]});
   if (typeof raw !== "string" || !/^0x[0-9a-fA-F]+$/.test(raw)) throw new Error("Could not read Base token allowance.");
   return decodeFunctionResult({abi: ERC20_ABI, functionName: "allowance", data: raw as Hex});
+}
+
+const OFT_ENFORCED_OPTIONS_ABI = parseAbi([
+  "function enforcedOptions(uint32 eid, uint16 msgType) view returns (bytes)",
+]);
+
+export async function readBaseEnforcedOptions(
+  oft: Address,
+  eid: number,
+  msgType: number,
+  readRpc: RpcRequest = baseReadRpc,
+): Promise<Hex> {
+  const data = encodeFunctionData({
+    abi: OFT_ENFORCED_OPTIONS_ABI,
+    functionName: "enforcedOptions",
+    args: [eid, msgType],
+  });
+  const raw = await readRpc({method: "eth_call", params: [{to: oft, data}, "latest"]});
+  if (typeof raw !== "string" || !/^0x[0-9a-fA-F]+$/.test(raw)) {
+    throw new Error("Could not verify live Base bridge enforced options.");
+  }
+  return decodeFunctionResult({
+    abi: OFT_ENFORCED_OPTIONS_ABI,
+    functionName: "enforcedOptions",
+    data: raw as Hex,
+  });
 }
 
 export function buildErc20ApproveCall(token: Address, spender: Address, amount: bigint): BaseCall {
@@ -108,8 +203,24 @@ export function buildErc20ApproveCall(token: Address, spender: Address, amount: 
   };
 }
 
-export async function simulateBaseCall(provider: BaseProvider, account: Address, call: BaseCall): Promise<Hex> {
-  const raw = await provider.request({
+/** Verifies ERC-20 `approve` simulation output (accepts empty void return or ABI-encoded `true`). */
+export function assertErc20ApproveResult(data: Hex): void {
+  if (data === "0x") return;
+  try {
+    const ok = decodeFunctionResult({abi: ERC20_ABI, functionName: "approve", data});
+    if (ok === true) return;
+  } catch {
+    // Fall through to throw below.
+  }
+  throw new Error("Token approval simulation returned false.");
+}
+
+export async function simulateBaseCall(
+  account: Address,
+  call: BaseCall,
+  readRpc: RpcRequest = baseReadRpc,
+): Promise<Hex> {
+  const raw = await readRpc({
     method: "eth_call",
     params: [{from: account, to: call.to, data: call.data, value: toHex(call.value)}, "latest"],
   });
@@ -121,7 +232,7 @@ export async function sendBaseCall(
   account: Address,
   call: BaseCall,
   beforeHandoff: () => void,
-  opts: {requireEoa?: boolean} = {},
+  opts: {requireEoa?: boolean; readRpc?: RpcRequest} = {},
 ): Promise<Hex> {
   await assertBaseWallet(provider, account, opts);
   beforeHandoff();
@@ -133,34 +244,68 @@ export async function sendBaseCall(
 }
 
 export async function waitBaseReceipt(
-  provider: BaseProvider,
+  _provider: BaseProvider,
   tx: Hex,
   {
     confirmations = 1n,
     timeoutMs = 120_000,
     pollMs = 2_000,
+    readRpc = baseReadRpc,
     sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  }: {
+    confirmations?: bigint;
+    timeoutMs?: number;
+    pollMs?: number;
+    readRpc?: RpcRequest;
+    sleep?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<"success" | "reverted"> {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
-    const chain = await provider.request({method: "eth_chainId"});
-    if (walletChainId(chain) !== BigInt(BASE_CHAIN_ID)) {
-      throw new Error("The wallet switched away from Base while waiting for confirmation.");
+    let receipt: {transactionHash?: string; blockNumber?: string; blockHash?: string; status?: string} | null = null;
+    try {
+      receipt = (await readRpc({method: "eth_getTransactionReceipt", params: [tx]})) as
+        | {transactionHash?: string; blockNumber?: string; blockHash?: string; status?: string}
+        | null;
+    } catch {
+      await sleep(pollMs);
+      continue;
     }
-    const receipt = (await provider.request({method: "eth_getTransactionReceipt", params: [tx]})) as
-      | {transactionHash?: string; blockNumber?: string; status?: string}
-      | null;
     if (receipt && typeof receipt === "object") {
       if (typeof receipt.transactionHash === "string" && receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) {
         throw new Error("Receipt transaction hash mismatch.");
       }
-      const bn = receipt.blockNumber ? BigInt(receipt.blockNumber) : null;
-      if (bn !== null) {
-        const headRaw = await provider.request({method: "eth_blockNumber"});
-        const head = typeof headRaw === "string" ? BigInt(headRaw) : bn;
-        if (head + 1n >= bn + confirmations) {
-          return receipt.status === "0x1" || receipt.status === "0x01" ? "success" : "reverted";
+      if (typeof receipt.blockNumber === "string" && HEX_UINT.test(receipt.blockNumber)) {
+        const bn = BigInt(receipt.blockNumber);
+        let headRaw: unknown;
+        try {
+          headRaw = await readRpc({method: "eth_blockNumber"});
+        } catch {
+          await sleep(pollMs);
+          continue;
+        }
+        if (typeof headRaw === "string" && HEX_UINT.test(headRaw)) {
+          const head = BigInt(headRaw);
+          if (head + 1n >= bn + confirmations) {
+            // Reorg check: verify the receipt's block hash is still canonical on Base.
+            if (typeof receipt.blockHash === "string" && HEX_HASH.test(receipt.blockHash)) {
+              let canon: {hash?: string} | null = null;
+              try {
+                canon = (await readRpc({
+                  method: "eth_getBlockByNumber",
+                  params: [receipt.blockNumber, false],
+                })) as {hash?: string} | null;
+              } catch {
+                await sleep(pollMs);
+                continue;
+              }
+              if (!canon || typeof canon.hash !== "string" || canon.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
+                await sleep(pollMs);
+                continue;
+              }
+            }
+            return receipt.status === "0x1" || receipt.status === "0x01" ? "success" : "reverted";
+          }
         }
       }
     }

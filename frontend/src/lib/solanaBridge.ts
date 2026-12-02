@@ -6,8 +6,18 @@
  * Zero wallet, transport, or deployment side effects.
  */
 import {PublicKey} from "@solana/web3.js";
-import {encodeAbiParameters, getAddress, isAddress, zeroAddress, type Address, type Hex} from "viem";
+import {bytesToHex, encodeAbiParameters, getAddress, isAddress, zeroAddress, type Address, type Hex} from "viem";
+import {BASE_BRIDGE} from "./baseBridge";
 import {getAssociatedTokenAddressSync} from "./solanaToken";
+export {
+  solanaBuyBuildEnabled,
+  solanaPrimaryMintBuildEnabled,
+  solanaRedeemBuildEnabled,
+  solanaKaminoMarketBuildEnabled,
+  solanaJupiterMarketBuildEnabled,
+  solanaMarketsBuildEnabled,
+  solanaAnyBuildEnabled,
+} from "./multichainFlags";
 
 export const SOLANA_BRIDGE = {
   ethereumChain: 1,
@@ -57,9 +67,11 @@ export type SolanaBridgeBindings = {
   oftStorePda: string;
   rateReceiverProgram: string;
   rateStatePda: string;
-  meteoraPool: string;
+  /** Optional until the secondary Meteora DLMM pool is deployed (decoupled from Day-5 1:1 deposit/redeem). */
+  meteoraPool?: string;
   ethereumDepositComposer: Address;
-  ethereumBuyComposer: Address;
+  /** Optional until secondary CCTP buy composer is allowlisted/enabled. */
+  ethereumBuyComposer?: Address;
   ethereumRedeemComposer: Address;
   ethereumRateSender: Address;
   primaryPolicyHash: Hex;
@@ -93,48 +105,6 @@ export type SolanaMarketsConfig = {
   jupiter: SolanaJupiterMarketConfig | null;
 };
 
-/** Solana secondary buy / Meteora swap UI (strictly default OFF). */
-export function solanaBuyBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const buy = env ? env.NEXT_PUBLIC_SOLANA_BUY : process.env.NEXT_PUBLIC_SOLANA_BUY;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return buy === "true" && chain === String(SOLANA_BRIDGE.ethereumChain);
-}
-
-/** Solana institutional 1:1 primary mint via SolanaCctpDepositComposer (strictly default OFF). */
-export function solanaPrimaryMintBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const mint = env ? env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT : process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT;
-  return solanaBuyBuildEnabled(env) && mint === "true";
-}
-
-/** Solana sUSDfr redemption UI (strictly default OFF). */
-export function solanaRedeemBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const redeem = env ? env.NEXT_PUBLIC_SOLANA_REDEEM : process.env.NEXT_PUBLIC_SOLANA_REDEEM;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return redeem === "true" && chain === String(SOLANA_BRIDGE.ethereumChain);
-}
-
-/** Kamino Lend V2 isolated market surface (Path A, strictly default OFF). */
-export function solanaKaminoMarketBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const kamino = env ? env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET : process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return kamino === "true" && chain === String(SOLANA_BRIDGE.ethereumChain);
-}
-
-/** Jupiter Lend v2 isolated vault surface (Path B, strictly default OFF). */
-export function solanaJupiterMarketBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  const jup = env ? env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET : process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET;
-  const chain = env ? env.NEXT_PUBLIC_CHAIN_ID : process.env.NEXT_PUBLIC_CHAIN_ID;
-  return jup === "true" && chain === String(SOLANA_BRIDGE.ethereumChain);
-}
-
-export function solanaMarketsBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  return solanaKaminoMarketBuildEnabled(env) || solanaJupiterMarketBuildEnabled(env);
-}
-
-export function solanaAnyBuildEnabled(env?: Readonly<Record<string, string | undefined>>): boolean {
-  return solanaBuyBuildEnabled(env) || solanaRedeemBuildEnabled(env) || solanaMarketsBuildEnabled(env);
-}
-
 /** Validates a canonical Base58 Solana public key (non-zero 32 bytes). */
 export function solanaPubkey(value: unknown, label = "pubkey"): string {
   if (typeof value !== "string" || value.length < 32 || value.length > 44) {
@@ -154,7 +124,7 @@ export function solanaPubkey(value: unknown, label = "pubkey"): string {
 
 export function solanaPubkeyBytes32(value: string, label = "pubkey"): Hex {
   const pk = new PublicKey(solanaPubkey(value, label));
-  return `0x${Buffer.from(pk.toBytes()).toString("hex")}` as Hex;
+  return bytesToHex(pk.toBytes());
 }
 
 /** Strict EIP-55 checksummed non-zero Ethereum address validator. */
@@ -182,7 +152,7 @@ export function assertSafePlainOftRecipient(
   const forbidden = new Set<string>([
     ...CANONICAL_ETH_RESERVED_ADDRS,
     bindings.ethereumDepositComposer.toLowerCase(),
-    bindings.ethereumBuyComposer.toLowerCase(),
+    ...(bindings.ethereumBuyComposer ? [bindings.ethereumBuyComposer.toLowerCase()] : []),
     bindings.ethereumRedeemComposer.toLowerCase(),
     bindings.ethereumRateSender.toLowerCase(),
   ]);
@@ -206,7 +176,11 @@ export function solanaBytes32Hash(value: unknown, label = "hash"): Hex {
  * and institutional multisigs derive identically to Rust `anchor_spl`.
  */
 export function deriveSolanaUsdcAta(ownerPubkey: string): string {
-  const owner = new PublicKey(solanaPubkey(ownerPubkey, "wallet"));
+  const validated = solanaPubkey(ownerPubkey, "wallet");
+  if (SOLANA_NON_RECIPIENT_PROGRAMS.has(validated)) {
+    throw new Error("Solana USDC recipient owner cannot be a program, sysvar, or canonical mint address.");
+  }
+  const owner = new PublicKey(validated);
   const usdcMint = new PublicKey(SOLANA_BRIDGE.solanaUsdcMint);
   return getAssociatedTokenAddressSync(usdcMint, owner, true).toBase58();
 }
@@ -232,8 +206,15 @@ export function encodeSolanaDepositHookData(params: {
   if (params.minShares24 % 1_000_000_000_000_000_000n !== 0n) {
     throw new Error("Minimum shares must align to 6-decimal Solana OFT granularity.");
   }
+  const recipientValidated = solanaPubkey(params.solanaRecipient, "solanaRecipient");
+  if (SOLANA_NON_RECIPIENT_PROGRAMS.has(recipientValidated)) {
+    throw new Error("Solana recipient cannot be a program, sysvar, or canonical mint address.");
+  }
   const refundUsdcAta = deriveSolanaUsdcAta(params.refundWalletOwner);
   const recovery = params.evmRecovery ? solanaEthAddress(params.evmRecovery, "evmRecovery") : zeroAddress;
+  if (recovery !== zeroAddress && CANONICAL_ETH_RESERVED_ADDRS.has(recovery.toLowerCase())) {
+    throw new Error("Ethereum recovery address cannot be a canonical protocol contract.");
+  }
   return encodeAbiParameters(
     [
       {type: "bytes32"},
@@ -245,7 +226,7 @@ export function encodeSolanaDepositHookData(params: {
       {type: "address"},
     ],
     [
-      solanaPubkeyBytes32(params.solanaRecipient, "solanaRecipient"),
+      solanaPubkeyBytes32(recipientValidated, "solanaRecipient"),
       solanaPubkeyBytes32(refundUsdcAta, "refundUsdcAta"),
       solanaBytes32Hash(params.policyHash, "policyHash"),
       params.maxRelayerFeeUsdc,
@@ -281,6 +262,9 @@ export function encodeSolanaRedeemComposePayload(params: {
   }
   const usdcAta = deriveSolanaUsdcAta(params.recipientWalletOwner);
   const recovery = params.evmRecovery ? solanaEthAddress(params.evmRecovery, "evmRecovery") : zeroAddress;
+  if (recovery !== zeroAddress && CANONICAL_ETH_RESERVED_ADDRS.has(recovery.toLowerCase())) {
+    throw new Error("Ethereum recovery address cannot be a canonical protocol contract.");
+  }
   return encodeAbiParameters(
     [
       {type: "bytes32"},
@@ -303,6 +287,7 @@ export type DecodedSolanaRateState = {
   version: number;
   ok: boolean;
   guardianFrozen: boolean;
+  largeMovePending: boolean;
   srcEid: number;
   price: bigint;
   ethTimestamp: bigint;
@@ -310,6 +295,46 @@ export type DecodedSolanaRateState = {
   reportedPrice: bigint;
   maxReportAge: bigint;
 };
+
+export type SolanaRateHealth =
+  | {status: "live"; price: bigint; ethTimestamp: bigint; receivedAt: bigint; isClamped: boolean}
+  | {status: "uninitialised"}
+  | {status: "guardian-frozen"; price: bigint; ethTimestamp: bigint}
+  | {status: "large-move-pending"; price: bigint; ethTimestamp: bigint}
+  | {status: "source-frozen"; price: bigint; ethTimestamp: bigint}
+  | {status: "clamped"; price: bigint; reportedPrice: bigint; ethTimestamp: bigint}
+  | {status: "stale"; price: bigint; ethTimestamp: bigint; stalenessSec: bigint};
+
+/** Evaluates decoded Solana `RateState` PDA health matching on-chain fail-closed invariants. */
+export function evaluateSolanaRateHealth(
+  state: DecodedSolanaRateState,
+  nowUnixSec: bigint,
+): SolanaRateHealth {
+  if (state.guardianFrozen) {
+    return {status: "guardian-frozen", price: state.price, ethTimestamp: state.ethTimestamp};
+  }
+  if (state.largeMovePending) {
+    return {status: "large-move-pending", price: state.price, ethTimestamp: state.ethTimestamp};
+  }
+  if (!state.ok) {
+    return state.ethTimestamp === 0n
+      ? {status: "uninitialised"}
+      : {status: "source-frozen", price: state.price, ethTimestamp: state.ethTimestamp};
+  }
+  if (state.price === 0n || state.receivedAt === 0n) {
+    return {status: "uninitialised"};
+  }
+  const maxAge = state.maxReportAge > 0n ? state.maxReportAge : SOLANA_BRIDGE.rateMaxStalenessSec;
+  const stalenessSec = nowUnixSec > state.ethTimestamp ? nowUnixSec - state.ethTimestamp : 0n;
+  if (stalenessSec > maxAge) {
+    return {status: "stale", price: state.price, ethTimestamp: state.ethTimestamp, stalenessSec};
+  }
+  const isClamped = state.reportedPrice > 0n && state.reportedPrice !== state.price;
+  if (isClamped) {
+    return {status: "clamped", price: state.price, reportedPrice: state.reportedPrice, ethTimestamp: state.ethTimestamp};
+  }
+  return {status: "live", price: state.price, ethTimestamp: state.ethTimestamp, receivedAt: state.receivedAt, isClamped: false};
+}
 
 /** Decodes the exact 376-byte Anchor `RateState` PDA matching `susdfr-rate-receiver/src/state.rs` (OPS-R1-L08). */
 export function decodeSolanaRateState(bytes: Uint8Array): DecodedSolanaRateState {
@@ -325,16 +350,22 @@ export function decodeSolanaRateState(bytes: Uint8Array): DecodedSolanaRateState
   if (version !== 1) throw new Error("Unsupported Solana RateState version.");
   const okByte = bytes[10]!;
   const frozenByte = bytes[11]!;
-  if (okByte > 1 || frozenByte > 1) {
+  const largeMoveByte = bytes[312]!;
+  if (okByte > 1 || frozenByte > 1 || largeMoveByte > 1) {
     throw new Error("Solana RateState boolean flag is invalid.");
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const srcEid = view.getUint32(12, true);
+  if (srcEid !== SOLANA_BRIDGE.ethereumEid) {
+    throw new Error("Solana RateState srcEid does not match Ethereum Mainnet.");
+  }
   const readU128LE = (off: number) => view.getBigUint64(off, true) | (view.getBigUint64(off + 8, true) << 64n);
   return {
     version,
     ok: okByte === 1,
     guardianFrozen: frozenByte === 1,
-    srcEid: view.getUint32(12, true),
+    largeMovePending: largeMoveByte === 1,
+    srcEid,
     price: readU128LE(16),
     ethTimestamp: view.getBigUint64(40, true),
     receivedAt: view.getBigUint64(64, true),
@@ -343,12 +374,11 @@ export function decodeSolanaRateState(bytes: Uint8Array): DecodedSolanaRateState
   };
 }
 
-const CANONICAL_SOLANA_RESERVED_ADDRS = new Set<string>([
+/** Program, sysvar, and canonical mint addresses that can never hold user sUSDfr as a Solana deposit recipient. */
+const SOLANA_NON_RECIPIENT_PROGRAMS = new Set<string>([
   SOLANA_BRIDGE.solanaUsdcMint,
   SOLANA_BRIDGE.solanaMessageTransmitterV2,
   SOLANA_BRIDGE.solanaTokenMessengerMinterV2,
-  SOLANA_BRIDGE.solanaOpsSafeVault,
-  SOLANA_BRIDGE.solanaOpsSafeMultisig,
   SOLANA_BRIDGE.kaminoKlendProgram,
   SOLANA_BRIDGE.kaminoScopeProgram,
   SOLANA_BRIDGE.jupiterLendingProgram,
@@ -358,7 +388,22 @@ const CANONICAL_SOLANA_RESERVED_ADDRS = new Set<string>([
   SOLANA_BRIDGE.meteoraDlmmProgram,
   "11111111111111111111111111111111",
   "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
   "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+  "SysvarRent111111111111111111111111111111111",
+  "SysvarC1ock11111111111111111111111111111111",
+  "76y77prsiCMvXMjuoZ5VRrhG5qYBrUMYTE5WgHqgjEn6", // LayerZero EndpointV2
+  "7a4WjyR8VZ7yZz5XJAKm39BUGn5iT9CKcv2pmG9tdXVH", // LayerZero ULN302
+  "6doghB248px58JSSwG4qejQ46kFMW4AMj7vzJnWZHNZn", // LayerZero Executor
+  "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf", // Squads v4 program
+]);
+
+const CANONICAL_SOLANA_RESERVED_ADDRS = new Set<string>([
+  ...SOLANA_NON_RECIPIENT_PROGRAMS,
+  SOLANA_BRIDGE.solanaOpsSafeVault,
+  SOLANA_BRIDGE.solanaOpsSafeMultisig,
+  "4GTKuxTkBEedqaNzL6uvfKJtgmFgmsyyD8SJpySzk4P7", // 5-day Squads v4 Timelock Vault
 ]);
 
 const CANONICAL_ETH_RESERVED_ADDRS = new Set<string>([
@@ -366,6 +411,16 @@ const CANONICAL_ETH_RESERVED_ADDRS = new Set<string>([
   SOLANA_BRIDGE.ethereumUsdc.toLowerCase(),
   SOLANA_BRIDGE.ethereumTokenMessengerV2.toLowerCase(),
   SOLANA_BRIDGE.ethereumMessageTransmitterV2.toLowerCase(),
+  BASE_BRIDGE.usdfr.toLowerCase(),
+  BASE_BRIDGE.vault.toLowerCase(),
+  BASE_BRIDGE.controller.toLowerCase(),
+  BASE_BRIDGE.redemptionQueue.toLowerCase(),
+  BASE_BRIDGE.exitValueOracle.toLowerCase(),
+  BASE_BRIDGE.compliance.toLowerCase(),
+  BASE_BRIDGE.endpoint.toLowerCase(),
+  BASE_BRIDGE.ethereumTimelock.toLowerCase(),
+  BASE_BRIDGE.opsAdmin.toLowerCase(),
+  BASE_BRIDGE.treasurySafe.toLowerCase(),
 ]);
 
 export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
@@ -373,15 +428,23 @@ export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
     throw new Error("Solana bridge bindings are unavailable.");
   }
   const v = value as Record<string, unknown>;
+  const meteoraPool =
+    v.meteoraPool !== undefined && v.meteoraPool !== null && v.meteoraPool !== ""
+      ? solanaPubkey(v.meteoraPool, "meteoraPool")
+      : undefined;
+  const ethereumBuyComposer =
+    v.ethereumBuyComposer !== undefined && v.ethereumBuyComposer !== null && v.ethereumBuyComposer !== ""
+      ? solanaEthAddress(v.ethereumBuyComposer, "ethereumBuyComposer")
+      : undefined;
   const bindings: SolanaBridgeBindings = {
     susdfrMint: solanaPubkey(v.susdfrMint, "susdfrMint"),
     oftProgram: solanaPubkey(v.oftProgram, "oftProgram"),
     oftStorePda: solanaPubkey(v.oftStorePda, "oftStorePda"),
     rateReceiverProgram: solanaPubkey(v.rateReceiverProgram, "rateReceiverProgram"),
     rateStatePda: solanaPubkey(v.rateStatePda, "rateStatePda"),
-    meteoraPool: solanaPubkey(v.meteoraPool, "meteoraPool"),
+    ...(meteoraPool ? {meteoraPool} : {}),
     ethereumDepositComposer: solanaEthAddress(v.ethereumDepositComposer, "ethereumDepositComposer"),
-    ethereumBuyComposer: solanaEthAddress(v.ethereumBuyComposer, "ethereumBuyComposer"),
+    ...(ethereumBuyComposer ? {ethereumBuyComposer} : {}),
     ethereumRedeemComposer: solanaEthAddress(v.ethereumRedeemComposer, "ethereumRedeemComposer"),
     ethereumRateSender: solanaEthAddress(v.ethereumRateSender, "ethereumRateSender"),
     primaryPolicyHash: solanaBytes32Hash(v.primaryPolicyHash, "primaryPolicyHash"),
@@ -392,7 +455,7 @@ export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
     bindings.oftStorePda,
     bindings.rateReceiverProgram,
     bindings.rateStatePda,
-    bindings.meteoraPool,
+    ...(bindings.meteoraPool ? [bindings.meteoraPool] : []),
   ];
   // R2-L04: reject overlap with each other OR with canonical Solana system/program/vault addresses.
   if (
@@ -403,7 +466,7 @@ export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
   }
   const ethAddrs = [
     bindings.ethereumDepositComposer,
-    bindings.ethereumBuyComposer,
+    ...(bindings.ethereumBuyComposer ? [bindings.ethereumBuyComposer] : []),
     bindings.ethereumRedeemComposer,
     bindings.ethereumRateSender,
   ].map((a) => a.toLowerCase());
@@ -425,7 +488,10 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
   const rateStatePda = solanaPubkey(v.rateStatePda, "rateStatePda");
 
   let kamino: SolanaKaminoMarketConfig | null = null;
-  if (v.kamino && typeof v.kamino === "object" && !Array.isArray(v.kamino)) {
+  if (v.kamino !== undefined && v.kamino !== null) {
+    if (typeof v.kamino !== "object" || Array.isArray(v.kamino)) {
+      throw new Error("Invalid Kamino market configuration.");
+    }
     const k = v.kamino as Record<string, unknown>;
     if (typeof k.liquidationThresholdBps !== "number" || typeof k.borrowLtvBps !== "number") {
       throw new Error("Invalid Kamino LTV bounds.");
@@ -448,7 +514,10 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
   }
 
   let jupiter: SolanaJupiterMarketConfig | null = null;
-  if (v.jupiter && typeof v.jupiter === "object" && !Array.isArray(v.jupiter)) {
+  if (v.jupiter !== undefined && v.jupiter !== null) {
+    if (typeof v.jupiter !== "object" || Array.isArray(v.jupiter)) {
+      throw new Error("Invalid Jupiter Lend market configuration.");
+    }
     const j = v.jupiter as Record<string, unknown>;
     if (typeof j.liquidationThresholdBps !== "number" || typeof j.borrowLtvBps !== "number") {
       throw new Error("Invalid Jupiter Lend LTV bounds.");
