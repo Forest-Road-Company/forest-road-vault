@@ -133,6 +133,7 @@ describe("/api/solana/* fail-closed routes, kill-switches, RPC allowlisting, and
       SOLANA_BRIDGE_BINDINGS_JSON: SAMPLE_BINDINGS,
       SOLANA_MARKETS_CONFIG_JSON: JSON.stringify({
         susdfrMint: (JSON.parse(SAMPLE_BINDINGS) as {susdfrMint: string}).susdfrMint,
+        rateReceiverProgram: (JSON.parse(SAMPLE_BINDINGS) as {rateReceiverProgram: string}).rateReceiverProgram,
         rateStatePda: (JSON.parse(SAMPLE_BINDINGS) as {rateStatePda: string}).rateStatePda,
         kamino: {
           lendingMarket: "2qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
@@ -280,14 +281,24 @@ describe("/api/solana/* fail-closed routes, kill-switches, RPC allowlisting, and
     fastExpBuf.writeBigUInt64BE(370_000_000n, 368); // expirationBlock = Solana slot 370_000_000
     const fastExpHex = `0x${fastExpBuf.toString("hex")}`;
 
-    // Already-attested Fast transfer whose Solana expiration slot passed MUST report "expired", NOT "complete"!
+    // Already-attested Fast transfer whose Solana expiration slot passed and nonce is confirmed UNUSED reports "expired"
     expect(
       parseAndVerifySolanaIrisMessage(
         {status: "complete", message: fastExpHex, attestation: fullAtt},
         composer,
         370_000_005n,
+        false,
       )?.status,
     ).toBe("expired");
+    // CRV-WEB-17: If on-chain nonce check is unavailable (undefined), fail closed to "pending" rather than false "expired"
+    expect(
+      parseAndVerifySolanaIrisMessage(
+        {status: "complete", message: fastExpHex, attestation: fullAtt},
+        composer,
+        370_000_005n,
+        undefined,
+      )?.status,
+    ).toBe("pending");
 
     // Same Fast transfer BEFORE its Solana expiration slot reports "complete"
     expect(

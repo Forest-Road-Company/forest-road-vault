@@ -154,7 +154,7 @@ function makeReaders(opts: {
         // 1 sUSDfr = $1.04 USDfr => shares24 = assets * 1e6 * 100 / 104
         return ((assets * 10n ** 6n * 100n) / 104n) as unknown as T;
       }
-      if (name === "convertToAssets") {
+      if (name === "convertToAssets" || name === "previewRedeem") {
         const shares24 = args[0] as bigint;
         return ((shares24 * 104n) / (100n * 10n ** 6n)) as unknown as T;
       }

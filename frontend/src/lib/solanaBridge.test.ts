@@ -199,6 +199,7 @@ describe("solanaBridge switches, codecs, ATA derivation, and disclosures", () =>
     expect(() =>
       parseSolanaMarketsConfig({
         susdfrMint: "CPygCXUqhUiaXb2DDucmJC9RdgPeDGiMQx1qzW8w6Xui",
+        rateReceiverProgram: "66666666666666666666666666666666666666666666",
         rateStatePda: "G1nBUrxsjE9vzYr6rkSSoqUBXAzdLsKCiLeLangKbqht",
         kamino: {
           lendingMarket: "4VDjp6XQaxoZf5RGwiPU9NR1EXSZn2TP4ATMmiSzLfhb",

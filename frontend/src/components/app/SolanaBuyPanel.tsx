@@ -118,7 +118,11 @@ export function SolanaBuyPanel({
         <p className="rounded-card border border-line bg-surface p-3 text-[12px] text-ink-faint" role="status" aria-live="polite">{current.message}</p>
       ) : current?.status === "ready" ? (
         <>
-          <SolanaRateStateBanner rateStatePda={current.bindings.rateStatePda} active={active} />
+          <SolanaRateStateBanner
+            rateStatePda={current.bindings.rateStatePda}
+            rateReceiverProgram={current.bindings.rateReceiverProgram}
+            active={active}
+          />
           <SolanaWalletBar susdfrMint={current.bindings.susdfrMint} active={active} />
           <dl className="space-y-1.5 rounded-card border border-line bg-surface p-3 font-mono text-[11px] text-ink-faint">
             <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">

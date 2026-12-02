@@ -112,7 +112,12 @@ export function SolanaMarketsSurface({active = true, onBusyChange}: {active?: bo
           <p className="text-[13px] text-ink-muted" role="status" aria-live="polite">{state.message}</p>
         ) : (
           <div className="space-y-4">
-            <SolanaRateStateBanner rateStatePda={state.markets.rateStatePda} active={active} onHealthChange={setRateHealth} />
+            <SolanaRateStateBanner
+              rateStatePda={state.markets.rateStatePda}
+              rateReceiverProgram={state.markets.rateReceiverProgram}
+              active={active}
+              onHealthChange={setRateHealth}
+            />
             <SolanaWalletBar susdfrMint={state.markets.susdfrMint} active={active} />
             <div className="grid gap-4 md:grid-cols-2">
               {state.markets.kamino ? (

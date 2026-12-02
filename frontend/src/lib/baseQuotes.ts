@@ -52,6 +52,7 @@ const BASE_PRIMARY_CORE_ABI = parseAbi([
   "function backingDeficit() view returns (uint256)",
   "function idleCustodyShortfall() view returns (uint256)",
   "function requireAccrualFresh() view",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
 ]);
 
 export class BaseQuoteUnavailable extends Error {}
@@ -146,6 +147,7 @@ export function assertBaseCctpBuyQuote(
   q: BaseCctpBuyQuote,
   bindings: BaseBridgeBindings,
   input: BaseCctpBuyInput,
+  timing?: {requestedAt?: number; now?: number},
 ): void {
   requireThat(
     Number.isSafeInteger(q.createdAt) &&
@@ -153,6 +155,29 @@ export function assertBaseCctpBuyQuote(
       q.expiresAt - q.createdAt === BASE_BRIDGE.quoteLifetimeMs,
     "The Base quote expired. Refresh and review it again.",
   );
+  requireThat(
+    q.ethereumBlock.number >= BigInt(bindings.ethereumStartBlock) &&
+      q.baseBlock.number >= BigInt(bindings.baseStartBlock),
+    "Base bridge quote block precedes the verified deployment start block.",
+  );
+  const anchorFromValidUntil =
+    typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
+      ? q.validUntil - BASE_BRIDGE.quoteLifetimeMs
+      : undefined;
+  const minAnchorMs = timing?.requestedAt ?? anchorFromValidUntil ?? q.createdAt;
+  const maxAnchorMs = timing?.now ?? (anchorFromValidUntil !== undefined ? q.validUntil! : q.createdAt);
+  requireThat(
+    Number.isSafeInteger(minAnchorMs) && Number.isSafeInteger(maxAnchorMs) && maxAnchorMs >= minAnchorMs,
+    "The Base quote clock bounds are invalid.",
+  );
+  const minBlockSec = BigInt(Math.floor(minAnchorMs / 1000) - 180);
+  const maxBlockSec = BigInt(Math.floor(maxAnchorMs / 1000) + 60);
+  for (const h of [q.ethereumBlock, q.baseBlock]) {
+    requireThat(
+      h.timestamp >= minBlockSec && h.timestamp <= maxBlockSec,
+      "The Base quote block timestamp is outside acceptable real-time bounds.",
+    );
+  }
   const expectedComposer = input.route === "mint" ? bindings.depositComposer : bindings.buyComposer;
   const expectedRouteId = input.route === "mint" ? 0n : baseUint(bindings.stakeRouteId, "stakeRouteId");
   const expectedFinality = input.finality === "fast" ? BASE_BRIDGE.cctpFastFinality : BASE_BRIDGE.cctpStandardFinality;
@@ -180,7 +205,9 @@ export function assertBaseCctpBuyQuote(
     "The Base slippage bound changed.",
   );
   requireThat(
-    q.deadline === q.ethereumBlock.timestamp + BASE_BRIDGE.cctpDeadlineSeconds && q.returnNativeFeeWei > 0n,
+    q.deadline === q.ethereumBlock.timestamp + BASE_BRIDGE.cctpDeadlineSeconds &&
+      q.returnNativeFeeWei > 0n &&
+      q.returnNativeFeeWei <= BASE_BRIDGE.maxNativeFeeWei,
     "The Base quote deadline or Ethereum return fee is invalid.",
   );
   const expectedHook =
@@ -395,12 +422,16 @@ export async function prepareBaseCctpBuyQuote(
     er<Fee>(bindings.adapter, STARGATE_ABI, "quoteSend", [returnParam, false]),
   ]);
   requireThat(
-    expectedShares24 <= returnLimit.maxAmountLD &&
+    expectedShares24 >= returnLimit.minAmountLD &&
+      expectedShares24 <= returnLimit.maxAmountLD &&
       returnReceipt.amountSentLD === expectedShares24 &&
       returnReceipt.amountReceivedLD === expectedShares24,
     "The Base share return bridge has insufficient capacity.",
   );
-  requireThat(returnFee.nativeFee > 0n && returnFee.lzTokenFee === 0n, "Could not quote LayerZero return fee.");
+  requireThat(
+    returnFee.nativeFee > 0n && returnFee.nativeFee <= BASE_BRIDGE.maxNativeFeeWei && returnFee.lzTokenFee === 0n,
+    "Could not quote LayerZero return fee.",
+  );
 
   const minFinalityThreshold = input.finality === "fast" ? BASE_BRIDGE.cctpFastFinality : BASE_BRIDGE.cctpStandardFinality;
   const deadline = e.timestamp + BASE_BRIDGE.cctpDeadlineSeconds;
@@ -499,7 +530,7 @@ export function parseBaseCctpBuyQuote(
     expiresAt: v.expiresAt as number,
     validUntil: requestedAt + BASE_BRIDGE.quoteLifetimeMs,
   };
-  assertBaseCctpBuyQuote(quote, bindings, input);
+  assertBaseCctpBuyQuote(quote, bindings, input, {requestedAt, now});
   assertBaseQuoteLive(quote.validUntil, now);
   return quote;
 }
@@ -600,6 +631,7 @@ export function assertBaseRedeemQuote(q: BaseRedeemQuote, composer: Address, inp
       q.dustRemainder === input.amount - amount &&
       q.ethereumShares24 === amount * 10n ** 6n &&
       q.nativeFeeWei > 0n &&
+      q.nativeFeeWei <= BASE_BRIDGE.maxNativeFeeWei &&
       expectedParUsdc > 0n &&
       q.parUsdc === expectedParUsdc &&
       q.maxCctpFeeUsdc === expectedMaxCctpFeeUsdc &&
@@ -655,16 +687,20 @@ export async function prepareBaseRedeemQuote(
   requireThat(!blockedEth && !blockedBase, "This wallet is subject to a compliance hold.");
   requireThat(kycOwner, "This wallet is not KYC-verified on Ethereum. Only KYC-verified wallets can redeem through the Ethereum 1:1 queue (use the local Curve pool for instant non-KYC swaps).");
 
-  const [composerCode, adapterCode, oftCode, accountCode] = await Promise.all([
+  const [composerCode, adapterCode, oftCode, baseAccountCode, ethAccountCode] = await Promise.all([
     eth.code(composer, e.number),
     eth.code(bindings.adapter, e.number),
     base.code(bindings.oft, b.number),
     base.code(input.account, b.number),
+    eth.code(input.account, e.number),
   ]);
   requireThat(composerCode && composerCode !== "0x" && same(keccak256(composerCode), redeem.composerCodeHash), "BaseRedeemComposer code changed.");
   requireThat(adapterCode && adapterCode !== "0x" && same(keccak256(adapterCode), bindings.codeHashes.adapter), "Share adapter code changed.");
   requireThat(oftCode && oftCode !== "0x" && same(keccak256(oftCode), bindings.codeHashes.oft), "Base OFT code changed.");
-  requireThat(!accountCode || accountCode === "0x", "Queue redemption supports standard wallets only (EOA).");
+  requireThat(
+    (!baseAccountCode || baseAccountCode === "0x") && (!ethAccountCode || ethAccountCode === "0x"),
+    "Queue redemption supports standard wallets only (EOA).",
+  );
 
   const [kycComposer, oftPeer, adapterPeer, outbound, inbound, balance, queueMinimum] = await Promise.all([
     ev<boolean>(BASE_BRIDGE.compliance, "isAllowed", [composer]),
@@ -684,7 +720,7 @@ export async function prepareBaseRedeemQuote(
   requireThat(shared <= outbound[1] && shared <= inbound[1], "The Base bridge hourly limit does not have room for this amount right now.");
 
   const ethereumShares24 = amount * 10n ** 6n;
-  const estimatedClaimUsdfr18 = await ev<bigint>(BASE_BRIDGE.vault, "convertToAssets", [ethereumShares24]);
+  const estimatedClaimUsdfr18 = await eth.read<bigint>(BASE_BRIDGE.vault, BASE_PRIMARY_CORE_ABI, "previewRedeem", [ethereumShares24], e.number);
   requireThat(estimatedClaimUsdfr18 > 0n, "This amount has no redemption value.");
   requireThat(clearsQueueMinimum(estimatedClaimUsdfr18, queueMinimum), queueMinimumRefusal(queueMinimum, estimatedClaimUsdfr18));
 
@@ -724,10 +760,16 @@ export async function prepareBaseRedeemQuote(
     base.read<Fee>(bindings.oft, STARGATE_ABI, "quoteSend", [send, false], b.number),
   ]);
   requireThat(
-    amount <= limit.maxAmountLD && receipt.amountSentLD === amount && receipt.amountReceivedLD === amount,
+    amount >= limit.minAmountLD &&
+      amount <= limit.maxAmountLD &&
+      receipt.amountSentLD === amount &&
+      receipt.amountReceivedLD === amount,
     "The Base share bridge cannot carry the full amount right now.",
   );
-  requireThat(fee.nativeFee > 0n && fee.lzTokenFee === 0n, "A native ETH bridge fee is required.");
+  requireThat(
+    fee.nativeFee > 0n && fee.nativeFee <= BASE_BRIDGE.maxNativeFeeWei && fee.lzTokenFee === 0n,
+    "A native ETH bridge fee is required.",
+  );
 
   const parUsdc = estimatedClaimUsdfr18 / BASE_REDEEM.usdScale;
   requireThat(parUsdc > 0n, "Amount is below 1 USDC unit at 1:1.");

@@ -188,9 +188,13 @@ export async function POST(request: Request) {
     if (redeemQuote.settlement.state !== "open") {
       warnings.push(`Ethereum queue settlement is frozen (${settlementCauses(redeemQuote.settlement)}).`);
     }
+    if (!redeemQuote.parMeetsFloor) {
+      warnings.push("Your chosen minimum price is above today's par return after bridge fees; completion may revert BelowUserFloor.");
+    }
     if (redeemQuote.parUsdt * 2n > redeemQuote.returnCredit) {
       warnings.push("Uses more than half of Stargate's current USDT return credit toward BNB Chain.");
     }
+    const queueDegraded = redeemQuote.settlement.state !== "open" || !redeemQuote.parMeetsFloor;
     candidates.push({
       venue: "redeem",
       label: "Ethereum 1:1 FIFO Queue + Stargate",
@@ -210,6 +214,7 @@ export async function POST(request: Request) {
       poolLiquidityUsd18: null,
       depthUtilizationBps: null,
       warning: warnings.length > 0 ? warnings.join(" ") : null,
+      degraded: queueDegraded,
     });
   } else {
     candidates.push({

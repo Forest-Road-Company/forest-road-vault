@@ -118,7 +118,11 @@ export function SolanaRedeemPanel({active, onBusyChange}: {active: boolean; onBu
         <p className="rounded-card border border-line bg-surface p-3 text-[12px] text-ink-faint" role="status" aria-live="polite">{current.message}</p>
       ) : current?.status === "ready" ? (
         <>
-          <SolanaRateStateBanner rateStatePda={current.bindings.rateStatePda} active={active} />
+          <SolanaRateStateBanner
+            rateStatePda={current.bindings.rateStatePda}
+            rateReceiverProgram={current.bindings.rateReceiverProgram}
+            active={active}
+          />
           <dl className="space-y-1.5 rounded-card border border-line bg-surface p-3 font-mono text-[11px] text-ink-faint">
             <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
               <dt className="shrink-0">Solana OFT program</dt><dd className="min-w-0 break-all text-right text-ink-muted">{current.bindings.oftProgram}</dd>

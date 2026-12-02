@@ -26,6 +26,7 @@ import {useVaultExitFreeze} from "@/components/app/useVaultExitFreeze";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/app/WriteBits";
 import {RedeemRouteVisual} from "@/components/app/ActionRouteVisuals";
 import {RestartingEventWatcher} from "@/components/app/RestartingEventWatcher";
+import {RemotePanelBoundary} from "@/components/app/RemotePanelBoundary";
 import {ACCOUNT_POLL, EVENT_WATCH_POLL_MS, QUEUE_POLL} from "@/lib/polling";
 import {
   baseRedeemBuildEnabled,
@@ -139,9 +140,9 @@ export function RedeemCard({
           onBusyChange={setEthBusy}
         />
       </div>
-      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"} className={network === "bsc" ? "flex flex-1 flex-col" : undefined}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></div> : null}
-      {showBase && (visited.base || network === "base" || baseBusy) ? <div hidden={network !== "base"} className={network === "base" ? "flex flex-1 flex-col" : undefined}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></div> : null}
-      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? <div hidden={network !== "solana"} className={network === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></div> : null}
+      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"} className={network === "bsc" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="BNB Chain redemption panel" onError={() => setBscBusy(false)}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></RemotePanelBoundary></div> : null}
+      {showBase && (visited.base || network === "base" || baseBusy) ? <div hidden={network !== "base"} className={network === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base redemption panel" onError={() => setBaseBusy(false)}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></RemotePanelBoundary></div> : null}
+      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? <div hidden={network !== "solana"} className={network === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana redemption panel" onError={() => setSolanaBusy(false)}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></RemotePanelBoundary></div> : null}
     </div>
   );
 }
@@ -590,7 +591,7 @@ function EthereumRedeemCard({
             <span className="text-warn">{cooldownDuration ?? "loading…"}</span>
           </p>
           <p>
-            {unresolvedPastDueExposure === undefined ? (
+            {unresolvedPastDueExposure === undefined || (unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined) ? (
               <>Settlement availability is being checked. The hold countdown alone does not confirm settlement.</>
             ) : unresolvedPastDueExposure > 0n ? (
               <span role="status" className="text-warn">Settlement paused until a verified cure or attested default resolves the overdue loan mark. You can still claim an already filled request.</span>
@@ -607,7 +608,7 @@ function EthereumRedeemCard({
                 <span className="text-ink-muted">{epochCountdown ?? "–"}</span>
               </>
             )}
-            {isSettling && unresolvedPastDueExposure === 0n && reserveLossExitsLocked !== true ? <span className="ml-2 text-warn">settling now</span> : null}
+            {isSettling && unresolvedPastDueExposure === 0n && reserveLossExitsLocked === false ? <span className="ml-2 text-warn">settling now</span> : null}
           </p>
           <p>
             The heartbeat is not your exit date. FIFO order and available liquidity may extend
@@ -890,7 +891,7 @@ function EthereumRedeemCard({
                             {eligibilityCountdown === null
                               ? "Loading cooldown eligibility…"
                               : eligibilityCountdown === "now"
-                                ? unresolvedPastDueExposure === undefined
+                                ? unresolvedPastDueExposure === undefined || (unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined)
                                   ? "Cooldown complete · settlement availability unavailable"
                                   : unresolvedPastDueExposure > 0n
                                     ? "Waiting for verified loan resolution · settlement paused"
@@ -914,7 +915,7 @@ function EthereumRedeemCard({
                               address: queue, abi: QUEUE_ABI, functionName: "claim", args: [r.id],
                             })
                           }
-                          disabled={!chainOk || claimFlow.busy}
+                          disabled={!chainOk || writeBusy || claimFlow.busy}
                           className="min-h-9 shrink-0 rounded-pill bg-accent px-3.5 py-2 text-[12px] font-medium text-raised transition-transform hover:scale-[1.02] disabled:opacity-50"
                         >
                           Claim

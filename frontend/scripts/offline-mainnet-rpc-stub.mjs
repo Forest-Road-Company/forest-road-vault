@@ -7,14 +7,30 @@ globalThis.fetch = async (input, init) => {
     throw new Error(`offline_audit_fetch_refused: ${url.origin}`);
   }
   const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+  const pathUpper = url.pathname.toUpperCase();
+  const isBaseL2 = pathUpper.includes("BASEL2") || pathUpper.includes("/BASE");
+  const isBsc = pathUpper.includes("BSCMAIN") || pathUpper.includes("/BSC");
+  const solOwners = {
+    "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu": {owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", executable: false},
+    "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87": {owner: "BPFLoaderUpgradeab1e11111111111111111111111", executable: true},
+    "4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6": {owner: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", executable: false},
+    "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj": {owner: "BPFLoaderUpgradeab1e11111111111111111111111", executable: true},
+    "6Go5nHReVJbKzkuu2XbxQvSa5BvonaAxqgjMXQqf6fMP": {owner: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj", executable: false},
+  };
   const rpcResult = (item) => {
     const method = item?.method;
     let result = null;
-    if (method === "eth_chainId") result = "0x1";
-    else if (method === "eth_blockNumber") result = "0x18e0000";
+    if (method === "eth_chainId") result = isBaseL2 ? "0x2105" : isBsc ? "0x38" : "0x1";
+    else if (method === "eth_blockNumber") result = isBaseL2 ? "0x4000000" : isBsc ? "0x8500000" : "0x1a00000";
     else if (method === "eth_getCode") result = "0x6000";
     else if (method === "eth_getLogs") result = [];
-    else throw new Error(`offline_audit_unsupported_rpc_method: ${String(method)}`);
+    else if (method === "eth_call") result = `0x${"0".repeat(64)}`;
+    else if (method === "getGenesisHash") result = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+    else if (method === "getAccountInfo") {
+      const pk = Array.isArray(item?.params) ? String(item.params[0] ?? "") : "";
+      const info = solOwners[pk] ?? null;
+      result = {context: {slot: 480000000}, value: info ? {owner: info.owner, executable: info.executable, data: ["", "base64"], lamports: 1, rentEpoch: 0} : null};
+    } else throw new Error(`offline_audit_unsupported_rpc_method: ${String(method)}`);
     return {jsonrpc: "2.0", id: item?.id ?? null, result};
   };
   const payload = Array.isArray(body) ? body.map(rpcResult) : rpcResult(body);

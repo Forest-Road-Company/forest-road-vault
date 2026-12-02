@@ -22,7 +22,12 @@ import {StakeCard} from "@/components/app/StakeCard";
 import {RedeemCard} from "@/components/app/RedeemCard";
 import {YieldPositionPanel} from "@/components/app/YieldPositionPanel";
 import {ACCOUNT_POLL, RPC_ALIGNMENT_POLL_MS} from "@/lib/polling";
-import {baseBridgeBuildEnabled, bscBridgeBuildEnabled} from "@/lib/multichainFlags";
+import {
+  baseBuyBuildEnabled,
+  baseRedeemBuildEnabled,
+  bscBuyBuildEnabled,
+  bscRedeemBuildEnabled,
+} from "@/lib/multichainFlags";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 
 const POLL = ACCOUNT_POLL;
@@ -218,9 +223,9 @@ export function AppSurface() {
         {isConnected ? (
           !rightNetwork ? (
             <span className="rounded-pill border border-line-strong px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
-              {chainId === 8453 && baseBridgeBuildEnabled()
+              {chainId === 8453 && (baseBuyBuildEnabled() || baseRedeemBuildEnabled())
                 ? "Base (8453)"
-                : chainId === getBridgeNetwork().bscChainId && bscBridgeBuildEnabled()
+                : chainId === getBridgeNetwork().bscChainId && (bscBuyBuildEnabled() || bscRedeemBuildEnabled())
                   ? `${getBridgeNetwork().bscLabel} (${chainId})`
                   : chainId !== undefined
                     ? `Chain ${chainId}`

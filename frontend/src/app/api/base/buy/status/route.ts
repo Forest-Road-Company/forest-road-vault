@@ -58,6 +58,12 @@ export async function POST(request: Request) {
     );
   }
   const payload = body as {baseTxHash?: unknown; refundEthTxHash?: unknown; owner?: unknown};
+  if (payload?.baseTxHash !== undefined && payload?.refundEthTxHash !== undefined) {
+    return Response.json(
+      {ok: false, message: "Provide either baseTxHash or refundEthTxHash, not both."},
+      {status: 400, headers: BRIDGE_RESPONSE_HEADERS},
+    );
+  }
   const isRefundLookup = payload?.refundEthTxHash !== undefined && payload?.baseTxHash === undefined;
   const txHash = isRefundLookup ? payload?.refundEthTxHash : payload?.baseTxHash;
   if (typeof txHash !== "string" || !TX_HASH.test(txHash) || ZERO_HASH.test(txHash)) {
@@ -109,7 +115,8 @@ export async function POST(request: Request) {
         }
         const expBlock = BigInt(iris.expirationBlock);
         if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
-          if (!config.baseRpc) {
+          // CRV-WEB-17: Never mark an unverified Fast Transfer expired unless on-chain usedNonces explicitly returned false.
+          if (!config.baseRpc || baseMinted !== false) {
             return new Response(
               bridgeJson({ok: true, iris: {status: "pending"}}),
               {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
@@ -167,7 +174,8 @@ export async function POST(request: Request) {
       const expBlock = BigInt(iris.expirationBlock);
       if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
         // Circle CCTP V2 Fast Transfer `expirationBlock` is a DESTINATION-chain block number (Ethereum for Base -> ETH).
-        if (!config.ethereumRpc) {
+        // CRV-WEB-17: Require explicit `ethereumExecuted === false` before returning "expired"; fail closed to "pending".
+        if (!config.ethereumRpc || ethereumExecuted !== false) {
           return new Response(
             bridgeJson({ok: true, iris: {status: "pending"}}),
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
@@ -218,7 +226,9 @@ export async function POST(request: Request) {
           }) as {nativeFee: bigint; lzTokenFee: bigint};
           if (fee.nativeFee > 0n && fee.lzTokenFee === 0n) {
             const buffered = (fee.nativeFee * 120n + 99n) / 100n;
-            returnNativeFeeWei = buffered.toString();
+            if (buffered <= BASE_BRIDGE.maxNativeFeeWei) {
+              returnNativeFeeWei = buffered.toString();
+            }
           }
         } catch {
           // Caller can fall back to the saved quote's returnNativeFeeWei if quoteSend transiently fails.

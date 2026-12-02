@@ -46,6 +46,10 @@ export function useBscWriteFlow(owner?: Address) {
       setStatus({phase: "idle"});
     }
   }, [owner]);
+  useEffect(() => () => {
+    generation.current += 1;
+    busyRef.current = false;
+  }, []);
   const run = useCallback(async (p: BscRunParams) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -62,7 +66,10 @@ export function useBscWriteFlow(owner?: Address) {
       p.checkResult?.(data);
       if (generation.current !== mine) return;
       set({phase: "signing"});
-      submitted = await sendBscCall(p.provider, p.account, p.call, p.read, () => p.assertBeforeWallet?.());
+      submitted = await sendBscCall(p.provider, p.account, p.call, p.read, () => {
+        if (generation.current !== mine) throw new Error("Connected wallet changed before signing.");
+        p.assertBeforeWallet?.();
+      });
       p.onSubmitted?.(submitted);
       set({phase: "pending", hash: submitted});
       const outcome = await waitBscReceipt(p.read, submitted);

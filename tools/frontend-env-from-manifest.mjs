@@ -84,7 +84,11 @@ function isPrivateOrReservedHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (
     host === "" || host === "localhost" || host.endsWith(".localhost") ||
-    host.endsWith(".local") || host.endsWith(".internal") || host === "0.0.0.0" ||
+    host === "localhost.localdomain" || host.endsWith(".localhost.localdomain") ||
+    host === "metadata.goog" || host.endsWith(".metadata.goog") ||
+    host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa") ||
+    host.endsWith(".lan") || host.endsWith(".home") || host.endsWith(".corp") || host.endsWith(".intranet") ||
+    host === "0.0.0.0" ||
     host === "example.com" || host.endsWith(".example.com") || host.endsWith(".example") ||
     (process.env.VERCEL === "1" && host.endsWith(".invalid"))
   ) return true;
@@ -94,8 +98,10 @@ function isPrivateOrReservedHost(hostname) {
     return false;
   }
   if (!host.includes(".")) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-    const parts = host.split(".").map(Number);
+  const labels = host.split(".");
+  if (labels.every((label) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/.test(label))) {
+    if (labels.length !== 4 || labels.some((label) => !/^(?:0|[1-9]\d{0,2})$/.test(label))) return true;
+    const parts = labels.map(Number);
     const [a, b, c] = parts;
     if (parts.some((n) => n > 255)) return true;
     if (a === 0 || a === 10 || a === 127) return true;
@@ -112,6 +118,22 @@ function isPrivateOrReservedHost(hostname) {
   }
   return false;
 }
+
+const BASE_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "8453-base-mainnet.json");
+const BASE_MAINNET_MANIFEST_SHA256 = "ec619f26c321b3833814a5a2a31b65eee35303fc27e99c06d1e59dd48f78bf3b";
+const SOLANA_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "solana-mainnet.json");
+const SOLANA_MAINNET_MANIFEST_SHA256 = "594a1002207a9fe8663615fb4e2e7461c052a5343de22db4d34d25a62f8fa504";
+const BSC_CURVE_MAINNET_PIN = Object.freeze({
+  pool: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec",
+  poolCodeHash: "0x3113dcc2ce1cf9b6fb7b1fd6efde9d083015acfb676dfd39cce9c3cd0b22d0bb",
+  adapter: "0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29",
+  adapterCodeHash: "0x43f120f33618f6dbc6a68240743098c66fff7ce7256b1648d71751b2c1da926d",
+  rateFeed: "0x5E89ccd6002c2782498156A34f090a033f12b869",
+  stableAsset: "USDT",
+  stableIndex: 0,
+  susdfrIndex: 1,
+});
+let pendingMultichainLiveChecks = null;
 
 // BNB Chain bindings (Corrovera BP-W2-03, 19 Nov 2026; BSC round E spec v2 section 10.3). On a chain-1 build the three
 // BSC deployment variables (BSC_BUY_DEPLOYMENT_JSON, BSC_REDEEM_DEPLOYMENT_JSON, BSC_MORPHO_MARKET_JSON) and the
@@ -185,6 +207,9 @@ if (verifyBuildEnv && buildChainId === 1) {
     "0xde6ddbfebbee79b5261a728d227ab3068fb21794",
     "0x9022d706d15273865dbf3deaa34d0ddc465524ab",
     "0xd7e72f3615aa65b92a4dbdc211e296a35512988b",
+    "0x5e89ccd6002c2782498156a34f090a033f12b869",
+    "0x01b0bd309aa75547f7a37ad7b1219a898e67a83a",
+    "0x7112d95cb5f6b13bf5f5b94a373bb3b2b381f979",
   ]);
   const BASE_CANONICAL_FORBIDDEN = new Set([
     "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
@@ -334,8 +359,42 @@ if (verifyBuildEnv && buildChainId === 1) {
     if (forbidden.has(bscCurve.pool.toLowerCase()) || forbidden.has(bscCurve.adapter.toLowerCase())) {
       throw new Error("BSC_CURVE_POOL_JSON pool or adapter overlaps another bridge or canonical contract");
     }
+    if (
+      bscCurve.pool !== BSC_CURVE_MAINNET_PIN.pool ||
+      bscCurve.adapter !== BSC_CURVE_MAINNET_PIN.adapter ||
+      bscCurve.poolCodeHash.toLowerCase() !== BSC_CURVE_MAINNET_PIN.poolCodeHash ||
+      bscCurve.adapterCodeHash.toLowerCase() !== BSC_CURVE_MAINNET_PIN.adapterCodeHash ||
+      bscCurve.stableAsset !== BSC_CURVE_MAINNET_PIN.stableAsset ||
+      bscCurve.stableIndex !== BSC_CURVE_MAINNET_PIN.stableIndex ||
+      bscCurve.susdfrIndex !== BSC_CURVE_MAINNET_PIN.susdfrIndex
+    ) {
+      throw new Error("BSC_CURVE_POOL_JSON does not match the pinned BSC mainnet Curve deployment");
+    }
     checkedExtra.push("BSC_CURVE_POOL_JSON");
   }
+
+  // Helper to load and SHA-256-verify a committed multichain deployment manifest (`CRV-WEB-09`).
+  const loadPinnedManifest = (label, filePath, expectedSha256, approvedEnvName, requireApprovedEnv) => {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`${label} deployment manifest not found: ${path.basename(filePath)}`);
+    }
+    const rawBytes = fs.readFileSync(filePath);
+    const actualSha256 = createHash("sha256").update(rawBytes).digest("hex");
+    if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error(`${label} deployment manifest SHA-256 differs from committed pin`);
+    }
+    const approvedSha = process.env[approvedEnvName]?.trim();
+    if (requireApprovedEnv && !approvedSha) {
+      throw new Error(`${approvedEnvName} is required on Vercel when ${label} mainnet features are enabled`);
+    }
+    if (approvedSha) {
+      if (!/^[0-9a-fA-F]{64}$/.test(approvedSha) || approvedSha.toLowerCase() !== expectedSha256.toLowerCase()) {
+        throw new Error(`${approvedEnvName} does not match the pinned ${label} deployment manifest SHA-256`);
+      }
+      checkedExtra.push(approvedEnvName);
+    }
+    return JSON.parse(rawBytes.toString("utf8"));
+  };
 
   // Validate Base RPCs, Circle Iris origin, and deployment JSONs
   if (process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" && process.env.NEXT_PUBLIC_BASE_BUY !== "true") {
@@ -488,6 +547,83 @@ if (verifyBuildEnv && buildChainId === 1) {
     }
     checkedExtra.push("BASE_MORPHO_MARKET_JSON");
   }
+  const hasAnyBaseEnv = Boolean(baseBuy || baseCore || baseRedeem || baseMorpho || process.env.BASE_APPROVED_MANIFEST_SHA256?.trim());
+  let baseManifest = null;
+  if (hasAnyBaseEnv || baseOn) {
+    baseManifest = loadPinnedManifest(
+      "Base",
+      BASE_MAINNET_MANIFEST_PATH,
+      BASE_MAINNET_MANIFEST_SHA256,
+      "BASE_APPROVED_MANIFEST_SHA256",
+      process.env.VERCEL === "1" && baseOn,
+    );
+    const eqHash = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+    if (baseBuy) {
+      const m = baseManifest.buy;
+      if (
+        baseBuy.adapter !== m.adapter ||
+        baseBuy.oft !== m.oft ||
+        baseBuy.buyComposer !== m.buyComposer ||
+        baseBuy.depositComposer !== m.depositComposer ||
+        baseBuy.curvePool !== m.curvePool ||
+        baseBuy.curveAdapter !== m.curveAdapter ||
+        baseBuy.usdcIndex !== m.usdcIndex ||
+        baseBuy.susdfrIndex !== m.susdfrIndex ||
+        baseBuy.stakeRouteId !== m.stakeRouteId ||
+        baseBuy.ethereumStartBlock !== m.ethereumStartBlock ||
+        baseBuy.baseStartBlock !== m.baseStartBlock ||
+        !eqHash(baseBuy.codeHashes.adapter, m.codeHashes.adapter) ||
+        !eqHash(baseBuy.codeHashes.oft, m.codeHashes.oft) ||
+        !eqHash(baseBuy.codeHashes.buyComposer, m.codeHashes.buyComposer) ||
+        !eqHash(baseBuy.codeHashes.depositComposer, m.codeHashes.depositComposer) ||
+        !eqHash(baseBuy.codeHashes.curvePool, m.codeHashes.curvePool) ||
+        !eqHash(baseBuy.codeHashes.curveAdapter, m.codeHashes.curveAdapter)
+      ) {
+        throw new Error("BASE_BUY_DEPLOYMENT_JSON does not match the pinned Base mainnet deployment manifest");
+      }
+    }
+    if (baseCore) {
+      const m = baseManifest.buy;
+      if (
+        baseCore.adapter !== m.adapter ||
+        baseCore.oft !== m.oft ||
+        baseCore.ethereumStartBlock !== m.ethereumStartBlock ||
+        baseCore.baseStartBlock !== m.baseStartBlock ||
+        !eqHash(baseCore.codeHashes.adapter, m.codeHashes.adapter) ||
+        !eqHash(baseCore.codeHashes.oft, m.codeHashes.oft) ||
+        (baseCore.buyComposer && baseCore.buyComposer !== m.buyComposer) ||
+        (baseCore.depositComposer && baseCore.depositComposer !== m.depositComposer) ||
+        (baseCore.curvePool && baseCore.curvePool !== m.curvePool) ||
+        (baseCore.curveAdapter && baseCore.curveAdapter !== m.curveAdapter)
+      ) {
+        throw new Error("BASE_CORE_DEPLOYMENT_JSON does not match the pinned Base mainnet deployment manifest");
+      }
+    }
+    if (baseRedeem) {
+      const m = baseManifest.redeem;
+      if (
+        baseRedeem.composer !== m.composer ||
+        !eqHash(baseRedeem.composerCodeHash, m.composerCodeHash) ||
+        baseRedeem.ethereumStartBlock !== m.ethereumStartBlock
+      ) {
+        throw new Error("BASE_REDEEM_DEPLOYMENT_JSON does not match the pinned Base mainnet deployment manifest");
+      }
+    }
+    if (baseMorpho) {
+      const m = baseManifest.morpho;
+      if (
+        baseMorpho.susdfr !== m.susdfr ||
+        baseMorpho.oracle !== m.oracle ||
+        !eqHash(baseMorpho.oracleCodeHash, m.oracleCodeHash) ||
+        baseMorpho.rateFeed !== m.rateFeed ||
+        !eqHash(baseMorpho.rateFeedCodeHash, m.rateFeedCodeHash) ||
+        !eqHash(baseMorpho.marketId, m.marketId) ||
+        baseMorpho.fromBlock !== m.fromBlock
+      ) {
+        throw new Error("BASE_MORPHO_MARKET_JSON does not match the pinned Base mainnet deployment manifest");
+      }
+    }
+  }
 
   // Validate Solana Native Stack RPC, Circle Iris origin, & deployment JSONs
   const solOn =
@@ -530,6 +666,9 @@ if (verifyBuildEnv && buildChainId === 1) {
     ) {
       throw new Error("SOLANA_BRIDGE_BINDINGS_JSON failed structural validation");
     }
+    if (process.env.NEXT_PUBLIC_SOLANA_BUY === "true" && (!hasOptionalMeteora || !hasOptionalBuyComposer)) {
+      throw new Error("SOLANA_BRIDGE_BINDINGS_JSON must include meteoraPool and ethereumBuyComposer when NEXT_PUBLIC_SOLANA_BUY=true");
+    }
     const solAddrs = [
       solBindings.susdfrMint,
       solBindings.oftProgram,
@@ -553,11 +692,20 @@ if (verifyBuildEnv && buildChainId === 1) {
     checkedExtra.push("SOLANA_BRIDGE_BINDINGS_JSON");
   }
   if (solMarkets) {
-    if (!isBase58Pk(solMarkets.susdfrMint) || !isBase58Pk(solMarkets.rateStatePda)) {
+    if (
+      !isBase58Pk(solMarkets.susdfrMint) ||
+      !isBase58Pk(solMarkets.rateReceiverProgram) ||
+      !isBase58Pk(solMarkets.rateStatePda)
+    ) {
       throw new Error("SOLANA_MARKETS_CONFIG_JSON failed structural validation");
     }
-    if (solBindings && (solMarkets.susdfrMint !== solBindings.susdfrMint || solMarkets.rateStatePda !== solBindings.rateStatePda)) {
-      throw new Error("SOLANA_MARKETS_CONFIG_JSON susdfrMint/rateStatePda does not match SOLANA_BRIDGE_BINDINGS_JSON");
+    if (
+      solBindings &&
+      (solMarkets.susdfrMint !== solBindings.susdfrMint ||
+        solMarkets.rateReceiverProgram !== solBindings.rateReceiverProgram ||
+        solMarkets.rateStatePda !== solBindings.rateStatePda)
+    ) {
+      throw new Error("SOLANA_MARKETS_CONFIG_JSON susdfrMint/rateReceiverProgram/rateStatePda does not match SOLANA_BRIDGE_BINDINGS_JSON");
     }
     const isValidLtv = (v) =>
       typeof v.liquidationThresholdBps === "number" &&
@@ -567,7 +715,7 @@ if (verifyBuildEnv && buildChainId === 1) {
       v.borrowLtvBps > 0 &&
       v.borrowLtvBps < v.liquidationThresholdBps &&
       v.liquidationThresholdBps <= 9500;
-    const marketAddrs = [solMarkets.susdfrMint, solMarkets.rateStatePda];
+    const marketAddrs = [solMarkets.susdfrMint, solMarkets.rateReceiverProgram, solMarkets.rateStatePda];
     let hasKamino = false;
     if (solMarkets.kamino !== undefined && solMarkets.kamino !== null) {
       const k = solMarkets.kamino;
@@ -603,10 +751,9 @@ if (verifyBuildEnv && buildChainId === 1) {
       const bridgeOnly = new Set([
         solBindings.oftProgram,
         solBindings.oftStorePda,
-        solBindings.rateReceiverProgram,
         ...(solBindings.meteoraPool ? [solBindings.meteoraPool] : []),
       ]);
-      const venueOnly = marketAddrs.slice(2);
+      const venueOnly = marketAddrs.slice(3);
       if (venueOnly.some((a) => bridgeOnly.has(a))) {
         throw new Error("SOLANA_MARKETS_CONFIG_JSON venue address overlaps SOLANA_BRIDGE_BINDINGS_JSON");
       }
@@ -618,6 +765,60 @@ if (verifyBuildEnv && buildChainId === 1) {
       throw new Error("SOLANA_MARKETS_CONFIG_JSON must include jupiter when NEXT_PUBLIC_SOLANA_JUPITER_MARKET=true");
     }
     checkedExtra.push("SOLANA_MARKETS_CONFIG_JSON");
+  }
+  const hasAnySolEnv = Boolean(solBindings || solMarkets || process.env.SOLANA_APPROVED_MANIFEST_SHA256?.trim());
+  let solManifest = null;
+  if (hasAnySolEnv || solOn) {
+    solManifest = loadPinnedManifest(
+      "Solana",
+      SOLANA_MAINNET_MANIFEST_PATH,
+      SOLANA_MAINNET_MANIFEST_SHA256,
+      "SOLANA_APPROVED_MANIFEST_SHA256",
+      process.env.VERCEL === "1" && solOn,
+    );
+    if (solBindings) {
+      const sm = solManifest.solana;
+      const em = solManifest.ethereum;
+      if (
+        solBindings.susdfrMint !== sm.susdfrMint ||
+        solBindings.oftProgram !== sm.oftProgram ||
+        solBindings.oftStorePda !== sm.oftStorePda ||
+        solBindings.rateReceiverProgram !== sm.rateReceiverProgram ||
+        solBindings.rateStatePda !== sm.rateStatePda ||
+        solBindings.ethereumDepositComposer !== em.depositComposer ||
+        solBindings.ethereumRedeemComposer !== em.redeemComposer ||
+        solBindings.ethereumRateSender !== em.rateSender ||
+        (solBindings.ethereumBuyComposer && solBindings.ethereumBuyComposer !== em.buyComposer) ||
+        (sm.meteoraPool !== null && solBindings.meteoraPool !== sm.meteoraPool)
+      ) {
+        throw new Error("SOLANA_BRIDGE_BINDINGS_JSON does not match the pinned Solana mainnet deployment manifest");
+      }
+    }
+    if (solMarkets) {
+      const sm = solManifest.solana;
+      if (
+        solMarkets.susdfrMint !== sm.susdfrMint ||
+        solMarkets.rateReceiverProgram !== sm.rateReceiverProgram ||
+        solMarkets.rateStatePda !== sm.rateStatePda
+      ) {
+        throw new Error("SOLANA_MARKETS_CONFIG_JSON does not match the pinned Solana mainnet deployment manifest");
+      }
+    }
+  }
+  if (baseOn || solOn || (bscOn && bscCurve)) {
+    pendingMultichainLiveChecks = {
+      bscCurve: bscOn && bscCurve ? {bscRpcUrl: process.env.BSC_BUY_BSC_RPC_URL.trim(), pin: BSC_CURVE_MAINNET_PIN} : null,
+      base: baseOn && baseManifest ? {
+        baseRpcUrl: process.env.BASE_RPC_URL.trim(),
+        ethRpcUrl: process.env.BASE_ETHEREUM_RPC_URL.trim(),
+        manifest: baseManifest,
+        verifyCodeHashes: Boolean(baseBuy || baseCore || baseRedeem || baseMorpho),
+      } : null,
+      solana: solOn && solManifest ? {
+        solanaRpcUrl: process.env.SOLANA_RPC_URL.trim(),
+        manifest: solManifest,
+      } : null,
+    };
   }
   if (checkedExtra.length > 0) {
     process.stdout.write(`Multichain build env gate: verified ${checkedExtra.join(", ")}.\n`);
@@ -782,6 +983,105 @@ async function verifyMainnetArchiveRpc(rpcUrl, deployment) {
   ]);
   if (!Array.isArray(logs)) {
     throw new Error("ETHEREUM_ARCHIVE_RPC_URL did not return a log array for the deployment block");
+  }
+  // deployedAtBlock marks the start of the multi-block protocol deployment sequence, so
+  // query canonical USDC (already live at deployedAtBlock) to prove historical EVM state access.
+  const historicalCallTarget =
+    deployment.stable ?? deployment.canonicalUSDC ?? deployment.usdfr;
+  const historicalCall = await rpcCall(rpcUrl, "eth_call", [
+    {to: historicalCallTarget, data: "0x18160ddd"},
+    deploymentBlock,
+  ]);
+  if (typeof historicalCall !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(historicalCall)) {
+    throw new Error("ETHEREUM_ARCHIVE_RPC_URL did not return valid historical state for eth_call at the deployment block");
+  }
+}
+
+async function verifyMultichainLiveRpcs(checks) {
+  if (!checks) return;
+  const {keccak256} = requireFromFrontend("viem");
+  const verifyEvmCode = async (rpcUrl, label, address, expectedCodeHash, enforceHash) => {
+    const code = await rpcCall(rpcUrl, "eth_getCode", [address, "latest"]);
+    if (typeof code !== "string" || !/^0x[0-9a-fA-F]*$/.test(code) || /^0x0*$/i.test(code)) {
+      throw new Error(`${label} has no deployed runtime bytecode at ${address}`);
+    }
+    if (enforceHash && expectedCodeHash && keccak256(code).toLowerCase() !== expectedCodeHash.toLowerCase()) {
+      throw new Error(`${label} runtime bytecode hash at ${address} does not match the pinned manifest`);
+    }
+  };
+  if (checks.bscCurve) {
+    const {bscRpcUrl, pin} = checks.bscCurve;
+    const chainIdRaw = await rpcCall(bscRpcUrl, "eth_chainId", []);
+    if (typeof chainIdRaw !== "string" || !/^0x[0-9a-fA-F]+$/.test(chainIdRaw) || BigInt(chainIdRaw) !== 56n) {
+      throw new Error("BSC_BUY_BSC_RPC_URL does not report BNB Chain mainnet chain ID 56");
+    }
+    await verifyEvmCode(bscRpcUrl, "BSC Curve pool", pin.pool, pin.poolCodeHash, true);
+    await verifyEvmCode(bscRpcUrl, "BSC Curve adapter", pin.adapter, pin.adapterCodeHash, true);
+  }
+  if (checks.base) {
+    const {baseRpcUrl, ethRpcUrl, manifest, verifyCodeHashes} = checks.base;
+    const [baseChainRaw, ethChainRaw, baseBlockRaw, ethBlockRaw] = await Promise.all([
+      rpcCall(baseRpcUrl, "eth_chainId", []),
+      rpcCall(ethRpcUrl, "eth_chainId", []),
+      rpcCall(baseRpcUrl, "eth_blockNumber", []),
+      rpcCall(ethRpcUrl, "eth_blockNumber", []),
+    ]);
+    if (typeof baseChainRaw !== "string" || !/^0x[0-9a-fA-F]+$/.test(baseChainRaw) || BigInt(baseChainRaw) !== 8453n) {
+      throw new Error("BASE_RPC_URL does not report Base mainnet chain ID 8453");
+    }
+    if (typeof ethChainRaw !== "string" || !/^0x[0-9a-fA-F]+$/.test(ethChainRaw) || BigInt(ethChainRaw) !== 1n) {
+      throw new Error("BASE_ETHEREUM_RPC_URL does not report Ethereum mainnet chain ID 1");
+    }
+    if (typeof baseBlockRaw !== "string" || !/^0x[0-9a-fA-F]+$/.test(baseBlockRaw) || BigInt(baseBlockRaw) < BigInt(manifest.buy.baseStartBlock)) {
+      throw new Error("BASE_RPC_URL has not reached the Base manifest start block");
+    }
+    if (typeof ethBlockRaw !== "string" || !/^0x[0-9a-fA-F]+$/.test(ethBlockRaw) || BigInt(ethBlockRaw) < BigInt(manifest.buy.ethereumStartBlock)) {
+      throw new Error("BASE_ETHEREUM_RPC_URL has not reached the Base manifest Ethereum start block");
+    }
+    const ethTargets = [
+      ["Base ETH shareAdapter", manifest.buy.adapter, manifest.buy.codeHashes.adapter],
+      ["Base ETH buyComposer", manifest.buy.buyComposer, manifest.buy.codeHashes.buyComposer],
+      ["Base ETH depositComposer", manifest.buy.depositComposer, manifest.buy.codeHashes.depositComposer],
+      ["Base ETH redeemComposer", manifest.redeem.composer, manifest.redeem.composerCodeHash],
+    ];
+    const baseTargets = [
+      ["Base OFT", manifest.buy.oft, manifest.buy.codeHashes.oft],
+      ["Base Curve pool", manifest.buy.curvePool, manifest.buy.codeHashes.curvePool],
+      ["Base Curve adapter", manifest.buy.curveAdapter, manifest.buy.codeHashes.curveAdapter],
+      ["Base Morpho oracle", manifest.morpho.oracle, manifest.morpho.oracleCodeHash],
+      ["Base Morpho rateFeed", manifest.morpho.rateFeed, manifest.morpho.rateFeedCodeHash],
+    ];
+    await Promise.all([
+      ...ethTargets.map(([label, addr, hash]) => verifyEvmCode(ethRpcUrl, label, addr, hash, verifyCodeHashes)),
+      ...baseTargets.map(([label, addr, hash]) => verifyEvmCode(baseRpcUrl, label, addr, hash, verifyCodeHashes)),
+    ]);
+  }
+  if (checks.solana) {
+    const {solanaRpcUrl, manifest} = checks.solana;
+    const genesis = await rpcCall(solanaRpcUrl, "getGenesisHash", []);
+    if (genesis !== manifest.genesisHash) {
+      throw new Error("SOLANA_RPC_URL does not report canonical Solana mainnet-beta genesis hash");
+    }
+    const sm = manifest.solana;
+    const checksList = [
+      ["Solana sUSDfr mint", sm.susdfrMint, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", false],
+      ["Solana OFT program", sm.oftProgram, "BPFLoaderUpgradeab1e11111111111111111111111", true],
+      ["Solana OFT store PDA", sm.oftStorePda, sm.oftProgram, false],
+      ["Solana RateReceiver program", sm.rateReceiverProgram, "BPFLoaderUpgradeab1e11111111111111111111111", true],
+      ["Solana RateState PDA", sm.rateStatePda, sm.rateReceiverProgram, false],
+    ];
+    await Promise.all(
+      checksList.map(async ([label, pubkey, expectedOwner, expectedExecutable]) => {
+        const res = await rpcCall(solanaRpcUrl, "getAccountInfo", [
+          pubkey,
+          {encoding: "base64", commitment: "finalized", dataSlice: {offset: 0, length: 0}},
+        ]);
+        const value = res && typeof res === "object" ? res.value : null;
+        if (!value || value.owner !== expectedOwner || Boolean(value.executable) !== expectedExecutable) {
+          throw new Error(`${label} (${pubkey}) failed live Solana mainnet account verification`);
+        }
+      }),
+    );
   }
 }
 
@@ -1155,8 +1455,9 @@ if (verifyBuildEnv) {
   // time: the site publishes all of them on its deployed-addresses page.
   await verifyMainnetRpc(mainnetRpcUrl, deployment, mappings);
   await verifyMainnetArchiveRpc(archiveRpcUrl, deployment);
+  await verifyMultichainLiveRpcs(pendingMultichainLiveChecks);
   process.stdout.write(
-    `Frontend manifest gate: ${manifestPath} matches its independent approvals, every mainnet build variable, live chain-1 contract code, and an archive log read.\n`,
+    `Frontend manifest gate: ${manifestPath} matches its independent approvals, every mainnet build variable, live chain-1 contract code, and an archive log/state read.\n`,
   );
 } else {
   process.stdout.write(`${lines.join("\n")}\n`);

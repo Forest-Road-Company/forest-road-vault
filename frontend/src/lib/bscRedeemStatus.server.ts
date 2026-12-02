@@ -152,25 +152,34 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
   if (c.ethFrom !== undefined && c.ethFrom < ethStart) c.ethFrom = ethStart;
   if (c.completionBlock !== undefined && (c.completionBlock < ethStart || c.completionBlock > ethHead)) c.completionBlock = undefined;
   if (c.bscFrom !== undefined && c.bscFrom < bscStart) c.bscFrom = bscStart;
+  const ETH_FINALITY_LAG = 2n;
+  const BSC_FINALITY_LAG = 15n;
   if (c.completionBlock === undefined && c.bscFrom === undefined) {
     const topics = [[toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])], guid] as const;
     let from = c.ethFrom ?? ethStart;
+    const safeEthHead = ethHead > ETH_FINALITY_LAG ? ethHead - ETH_FINALITY_LAG : 0n;
     for (let i = 0; i < 4 && from <= ethHead; i++) {
       const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
       const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
       if (logs.length) {c.completionBlock = logs[0].blockNumber; break;}
       from = to + 1n;
     }
-    if (c.completionBlock === undefined) {c.ethFrom = from; return;}
+    if (c.completionBlock === undefined) {
+      const nextEthFrom = from <= safeEthHead + 1n ? from : safeEthHead + 1n;
+      c.ethFrom = c.ethFrom !== undefined && c.ethFrom > nextEthFrom ? c.ethFrom : nextEthFrom;
+      return;
+    }
   }
   if (c.bscFrom === undefined) {
     const at = (await r.eth.block(c.completionBlock!)).timestamp;
     c.bscFrom = await bscBlockAtOrBefore(r.bsc, at > 600n ? at - 600n : 0n, bscStart);
   }
   const head = (await r.bsc.block()).number;
+  const safeBscHead = head > BSC_FINALITY_LAG ? head - BSC_FINALITY_LAG : 0n;
   const topic0 = toEventSelector(STARGATE_ABI.find(x => x.type === "event" && x.name === "OFTReceived")!);
-  for (let i = 0n; i < BSC_LOG_WINDOWS_PER_READ && c.bscFrom! <= head; i++) {
-    const from: bigint = c.bscFrom!;
+  let cursor = c.bscFrom!;
+  for (let i = 0n; i < BSC_LOG_WINDOWS_PER_READ && cursor <= head; i++) {
+    const from: bigint = cursor;
     const to: bigint = from + BSC_LOG_WINDOW - 1n < head ? from + BSC_LOG_WINDOW - 1n : head;
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
     const hit = logs.find(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
@@ -179,8 +188,10 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
       status.delivery = {hash: hit.transactionHash, amount: decoded.amountReceivedLD, block: hit.blockNumber};
       return;
     }
-    c.bscFrom = to + 1n;
+    cursor = to + 1n;
   }
+  const nextBscFrom = cursor <= safeBscHead + 1n ? cursor : safeBscHead + 1n;
+  c.bscFrom = c.bscFrom! > nextBscFrom ? c.bscFrom! : nextBscFrom;
 }
 
 /** Binary search for the last BNB Chain block at or before `timestamp`; bounded to 40 reads. */
@@ -215,8 +226,15 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
         if (await verifyChain("bsc") !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
         const receipt = await clients.bsc.getTransactionReceipt({hash: tx});
         if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("Inconsistent receipt.");
+        const block = await clients.bsc.getBlock({blockNumber: receipt.blockNumber});
+        if (!block.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
+          throw new Error("Receipt block hash is not canonical.");
+        }
         return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
-          logs: receipt.logs.map(l => ({address: getAddress(l.address), data: l.data, topics: l.topics as Hex[], transactionHash: l.transactionHash, blockNumber: l.blockNumber}))};
+          logs: receipt.logs.map(l => {
+            if (l.removed) throw new Error("Reorged receipt log.");
+            return {address: getAddress(l.address), data: l.data, topics: l.topics as Hex[], transactionHash: l.transactionHash, blockNumber: l.blockNumber};
+          })};
       } catch (error) {if (error instanceof TransactionReceiptNotFoundError) return null; throw error;}
     },
     async logs(chain, at, topics, from, to) {
@@ -225,6 +243,7 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
       if (await verifyChain(chain) !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
       const rows = await client.request({method: "eth_getLogs", params: [{address: at, fromBlock: toHex(from), toBlock: toHex(to), topics: topics as Hex[]}]});
       return rows.map(l => {
+        if (l.removed) throw new Error("Reorged log.");
         if (!l.blockNumber || !l.transactionHash || l.address.toLowerCase() !== at.toLowerCase()) throw new Error("Malformed log.");
         const n = BigInt(l.blockNumber);
         if (n < from || n > to) throw new Error("Log outside the requested range.");

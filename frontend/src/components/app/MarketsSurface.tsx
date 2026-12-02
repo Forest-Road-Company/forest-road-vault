@@ -9,6 +9,7 @@ import {
 } from "@/lib/multichainFlags";
 import {ConnectControl} from "./ConnectControl";
 import {MorphoMarketSurface} from "./MorphoMarketSurface";
+import {RemotePanelBoundary} from "./RemotePanelBoundary";
 import {NETWORK_TABS_BUSY_HINT} from "./useReportBusy";
 
 const BscMorphoMarketSurface = dynamic(
@@ -76,17 +77,23 @@ export function MarketsSurface() {
       </div>
       {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? (
         <div hidden={network !== "bsc"}>
-          <BscMorphoMarketSurface onBusyChange={setBscBusy} active={network === "bsc"} />
+          <RemotePanelBoundary label="BNB Chain market panel" onError={() => setBscBusy(false)}>
+            <BscMorphoMarketSurface onBusyChange={setBscBusy} active={network === "bsc"} />
+          </RemotePanelBoundary>
         </div>
       ) : null}
       {showBase && (visited.base || network === "base" || baseBusy) ? (
         <div hidden={network !== "base"}>
-          <BaseMorphoMarketSurface onBusyChange={setBaseBusy} active={network === "base"} />
+          <RemotePanelBoundary label="Base market panel" onError={() => setBaseBusy(false)}>
+            <BaseMorphoMarketSurface onBusyChange={setBaseBusy} active={network === "base"} />
+          </RemotePanelBoundary>
         </div>
       ) : null}
       {showSolana && (visited.solana || network === "solana" || solanaBusy) ? (
         <div hidden={network !== "solana"}>
-          <SolanaMarketsSurface onBusyChange={setSolanaBusy} active={network === "solana"} />
+          <RemotePanelBoundary label="Solana market panel" onError={() => setSolanaBusy(false)}>
+            <SolanaMarketsSurface onBusyChange={setSolanaBusy} active={network === "solana"} />
+          </RemotePanelBoundary>
         </div>
       ) : null}
     </div>

@@ -291,11 +291,12 @@ describe("Round 2 Critical & High Base regressions", () => {
     });
     expect(decodeBaseComposerError({cause: {data: notSenderHex}})).toMatch(/Refund USDC to Base/i);
 
-    // R2-H2: NEXT_PUBLIC_BASE_REDEEM=true with NEXT_PUBLIC_BASE_BUY=false still allowlists curvePool & curveAdapter
+    // R2-H2 + CRV-WEB-22: NEXT_PUBLIC_BASE_REDEEM=true with NEXT_PUBLIC_BASE_BUY=false still allowlists curvePool & curveAdapter when BASE_CURVE_ENABLED=true
     const {targets} = loadBaseReadTargets({
       NEXT_PUBLIC_CHAIN_ID: "1",
       NEXT_PUBLIC_BASE_BUY: "false",
       NEXT_PUBLIC_BASE_REDEEM: "true",
+      BASE_CURVE_ENABLED: "true",
       BASE_BUY_DEPLOYMENT_JSON: JSON.stringify(BUY_BINDINGS),
       BASE_REDEEM_DEPLOYMENT_JSON: JSON.stringify({composer: A6, composerCodeHash: H7, ethereumStartBlock: "24000000"}),
       BASE_RPC_URL: "https://base-redeem-only.invalid",
@@ -487,6 +488,7 @@ describe("Round 2 Solana & Cross-Chain Security regressions", () => {
     expect(() =>
       parseSolanaMarketsConfig({
         susdfrMint: testSolKey(31),
+        rateReceiverProgram: testSolKey(36),
         rateStatePda: testSolKey(32),
         kamino: "bad-string",
         jupiter: {
@@ -508,10 +510,10 @@ describe("Round 2 Solana & Cross-Chain Security regressions", () => {
     }
     expect(isPrivateOrReservedHost("base-mainnet.g.alchemy.com")).toBe(false);
 
-    // 4,500 bytes (9,000 hex chars) CCTP receiveMessage calldata allowed on messageTransmitterV2, rejected on other targets
-    const bigCctpCalldata = `0x${"ab".repeat(4_500)}`;
+    // 4,500 bytes (9,000 hex chars) CCTP receiveMessage(bytes,bytes) calldata allowed on messageTransmitterV2 at "latest", rejected on other targets
+    const bigCctpCalldata = `0x57ecfd28${"ab".repeat(4_496)}`;
     const allowedMt = validateBaseReadRequest(
-      {method: "eth_call", params: [{to: BASE_BRIDGE.messageTransmitterV2, data: bigCctpCalldata}, "0x180000A"]},
+      {method: "eth_call", params: [{to: BASE_BRIDGE.messageTransmitterV2, data: bigCctpCalldata}, "latest"]},
       [BASE_BRIDGE.messageTransmitterV2, A1],
     );
     expect(allowedMt.method).toBe("eth_call");

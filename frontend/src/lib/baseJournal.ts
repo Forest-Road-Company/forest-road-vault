@@ -12,7 +12,7 @@ export type BaseBuyJournalRecord = {
   txHash: Hex;
   account: Address;
   route: "stake" | "mint";
-  composer: Address;
+  composer?: Address;
   amountUsdc: string;
   expectedBaseShares18: string;
   returnNativeFeeWei: string;
@@ -81,7 +81,7 @@ function parseBuyRecord(raw: unknown): BaseBuyJournalRecord | null {
   try {
     const txHash = baseHash(r.txHash, "txHash");
     const account = baseAddress(r.account, "account");
-    const composer = baseAddress(r.composer, "composer");
+    const composer = r.composer !== undefined && r.composer !== null && r.composer !== "" ? baseAddress(r.composer, "composer") : undefined;
     if (r.route !== "stake" && r.route !== "mint") return null;
     if (r.finality !== "standard" && r.finality !== "fast") return null;
     if (
@@ -114,7 +114,7 @@ function parseBuyRecord(raw: unknown): BaseBuyJournalRecord | null {
       txHash,
       account,
       route: r.route,
-      composer,
+      ...(composer ? {composer} : {}),
       amountUsdc: r.amountUsdc,
       expectedBaseShares18: r.expectedBaseShares18,
       returnNativeFeeWei: r.returnNativeFeeWei,
@@ -172,6 +172,35 @@ function parseRedeemRecord(raw: unknown): BaseRedeemJournalRecord | null {
 const buyMemoryFallback = new Map<string, {storage: Storage | null; records: BaseBuyJournalRecord[]}>();
 const redeemMemoryFallback = new Map<string, {storage: Storage | null; records: BaseRedeemJournalRecord[]}>();
 
+function isBuyRecordTerminal(r: BaseBuyJournalRecord): boolean {
+  return Boolean(
+    r.executedEthTxHash ||
+      r.refundBaseClaimTxHash ||
+      (r.recoveredEthTxHash && r.recoveryMode === "recoverViaCctp"),
+  );
+}
+
+function isRedeemRecordTerminal(r: BaseRedeemJournalRecord): boolean {
+  return Boolean(r.baseClaimTxHash);
+}
+
+/** Keeps up to `MAX_RECORDS`, evicting oldest terminal records before evicting any in-flight record (`CRV-WEB-29`). */
+function trimRecords<T>(items: T[], isTerminal: (item: T) => boolean): T[] {
+  if (items.length <= MAX_RECORDS) return items;
+  const copy = [...items];
+  while (copy.length > MAX_RECORDS) {
+    let evictIdx = -1;
+    for (let i = copy.length - 1; i >= 0; i--) {
+      if (isTerminal(copy[i]!)) {
+        evictIdx = i;
+        break;
+      }
+    }
+    copy.splice(evictIdx >= 0 ? evictIdx : copy.length - 1, 1);
+  }
+  return copy;
+}
+
 export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent?: boolean}): BaseBuyJournalRecord[] {
   const key = account.toLowerCase();
   const storage = safeStorage();
@@ -201,7 +230,7 @@ export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalR
   const existing = loadBaseBuyRecords(record.account).filter(
     (item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase(),
   );
-  const next = [record, ...existing].slice(0, MAX_RECORDS);
+  const next = trimRecords([record, ...existing], isBuyRecordTerminal);
   const storage = safeStorage();
   if (storage) {
     try {
@@ -262,7 +291,7 @@ export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedee
   const existing = loadBaseRedeemRecords(record.account).filter(
     (item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase(),
   );
-  const next = [record, ...existing].slice(0, MAX_RECORDS);
+  const next = trimRecords([record, ...existing], isRedeemRecordTerminal);
   const storage = safeStorage();
   if (storage) {
     try {

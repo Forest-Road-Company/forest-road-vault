@@ -35,13 +35,15 @@ function decodeBase64Bytes(b64: string): Uint8Array {
 
 export type SolanaRateBannerState = SolanaRateHealth | {status: "unavailable"};
 
-/** Live on-chain Solana `RateState` PDA health widget backed by `/api/solana/rpc`. */
+/** Live on-chain Solana `RateState` PDA health widget backed by `/api/solana/rpc` (`CRV-WEB-16`). */
 export function SolanaRateStateBanner({
   rateStatePda,
+  rateReceiverProgram,
   active,
   onHealthChange,
 }: {
   rateStatePda: string;
+  rateReceiverProgram: string;
   active: boolean;
   onHealthChange?: (health: SolanaRateBannerState | null) => void;
 }) {
@@ -52,7 +54,7 @@ export function SolanaRateStateBanner({
   const activeReqRef = useRef<AbortController | null>(null);
   useEffect(() => { onHealthRef.current = onHealthChange; }, [onHealthChange]);
 
-  const scopeKey = active ? rateStatePda : "";
+  const scopeKey = active ? `${rateReceiverProgram}:${rateStatePda}` : "";
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
@@ -61,7 +63,7 @@ export function SolanaRateStateBanner({
   }
 
   useEffect(() => {
-    if (!active || !rateStatePda) {
+    if (!active || !rateStatePda || !rateReceiverProgram) {
       onHealthRef.current?.(null);
       return;
     }
@@ -76,20 +78,25 @@ export function SolanaRateStateBanner({
       effectController.signal.addEventListener("abort", onEffectAbort, {once: true});
       try {
         const res = (await solanaRpcCall("getAccountInfo", [rateStatePda], reqController.signal)) as {
-          value?: {data?: unknown} | null;
+          value?: {owner?: unknown; executable?: unknown; data?: unknown} | null;
         } | null;
         if (reqController.signal.aborted || seq !== seqRef.current) return;
         if (!res || typeof res !== "object" || !("value" in res)) {
           throw new Error("Malformed Solana getAccountInfo response.");
         }
-        if (res.value === null) {
+        const accountValue = res.value;
+        if (accountValue === null) {
           const next: SolanaRateHealth = {status: "uninitialised"};
           setHealth(next);
           setUnavailable(false);
           onHealthRef.current?.(next);
           return;
         }
-        const tuple = res.value?.data;
+        // CRV-WEB-16: Verify RateState account owner matches pinned rateReceiverProgram and executable === false before decoding.
+        if (!accountValue || typeof accountValue !== "object" || accountValue.owner !== rateReceiverProgram || accountValue.executable !== false) {
+          throw new Error("Solana RateState account owner or executable flag failed verification.");
+        }
+        const tuple = accountValue.data;
         if (!Array.isArray(tuple) || tuple.length < 2 || typeof tuple[0] !== "string" || tuple[1] !== "base64") {
           throw new Error("Malformed Solana RateState account encoding.");
         }
@@ -129,7 +136,7 @@ export function SolanaRateStateBanner({
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
       onHealthRef.current?.(null);
     };
-  }, [rateStatePda, active]);
+  }, [rateStatePda, rateReceiverProgram, active]);
 
   if (unavailable) {
     return (

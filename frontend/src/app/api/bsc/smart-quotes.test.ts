@@ -32,8 +32,8 @@ import {GET as getRedeemConfig} from "./redeem/route";
 import {GET as getBuySmart, POST as postBuySmart} from "./buy/smart-quote/route";
 import {GET as getRedeemSmart, POST as postRedeemSmart} from "./redeem/smart-quote/route";
 
-const POOL_HASH = keccak256("0x6001");
-const ADAPTER_HASH = keccak256("0x6002");
+const POOL_HASH = BSC_CURVE_MAINNET.poolCodeHash;
+const ADAPTER_HASH = BSC_CURVE_MAINNET.adapterCodeHash;
 const REDEEM_HASH = keccak256("0x6003");
 const CURVE_JSON = JSON.stringify({
   pool: BSC_CURVE_MAINNET.pool,

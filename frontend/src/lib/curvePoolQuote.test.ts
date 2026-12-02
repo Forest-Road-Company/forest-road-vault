@@ -102,6 +102,14 @@ function makeCurveReader(
         const idx = args[0] as bigint;
         return (idx === 0n ? bal0 : bal1) as unknown as T;
       }
+      if (name === "stored_rates") {
+        const stableUnit = 10n ** BigInt(36 - desc.stableDecimals);
+        const ratePrice = overrides.rateTuple ? overrides.rateTuple[0] : RATE_18;
+        const rates: [bigint, bigint] = [0n, 0n];
+        rates[desc.stableIndex] = stableUnit;
+        rates[desc.susdfrIndex] = ratePrice;
+        return rates as unknown as T;
+      }
       if (name === "fee") return 4_000_000n as unknown as T; // 4 bps
       if (name === "paused") return Boolean(overrides.paused) as unknown as T;
       if (name === "isBlocked") return Boolean(overrides.blocked) as unknown as T;

@@ -2,8 +2,9 @@
  * Shared Base & BNB Chain Curve StableSwap-NG Asset Type 1 quote preparation and browser verification.
  * Fail-closed on stale/frozen rate feeds, mismatched coins, changed code hashes, and slippage bounds.
  */
-import {keccak256, type Address, type Hex} from "viem";
+import {decodeFunctionResult, keccak256, type Address, type Hex} from "viem";
 import {
+  BASE_BRIDGE,
   CURVE_RATE_ADAPTER_ABI,
   CURVE_STABLESWAP_NG_ABI,
   baseAddress,
@@ -12,6 +13,7 @@ import {
   curveMinOut,
   evaluateCurveRateHealth,
 } from "./baseBridge";
+import {BSC_ASSETS} from "./bscBridge";
 import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 import {
   computeDepthUtilizationBps,
@@ -106,16 +108,72 @@ export function assertCurveQuoteLive(validUntil: number | undefined, now: number
   );
 }
 
+/** Verifies simulated `exchange(i, j, dx, min_dy, receiver)` return data decodes to `dy >= minOut`. */
+export function assertCurveExchangeResult(result: Hex, minOut: bigint): void {
+  let dy: bigint;
+  try {
+    dy = decodeFunctionResult({
+      abi: CURVE_STABLESWAP_NG_ABI,
+      functionName: "exchange",
+      data: result,
+    }) as bigint;
+  } catch {
+    throw new CurveQuoteUnavailable("Curve swap simulation returned an unreadable result. Refresh the quote.");
+  }
+  requireThat(typeof dy === "bigint" && dy >= minOut, "Simulated Curve swap output fell below your slippage floor.");
+}
+
+export type ExpectedCurvePool = {
+  chainId: 8453 | 56;
+  pool: Address;
+  adapter: Address;
+  stableToken: Address;
+  susdfrToken: Address;
+  stableIndex: 0 | 1;
+  susdfrIndex: 0 | 1;
+  stableDecimals?: number;
+  susdfrDecimals?: 18;
+  stableSymbol?: string;
+};
+
+function expectedCurveMetadata(expected: ExpectedCurvePool): {
+  stableDecimals: number;
+  susdfrDecimals: 18;
+  stableSymbol: string;
+  susdfrSymbol: "sUSDfr";
+} {
+  if (expected.chainId === 8453) {
+    requireThat(same(expected.stableToken, BASE_BRIDGE.baseUsdc), "Unexpected Base Curve stablecoin token.");
+    const stableDecimals = expected.stableDecimals ?? BASE_BRIDGE.usdcDecimals;
+    const stableSymbol = expected.stableSymbol ?? "USDC";
+    requireThat(stableDecimals === BASE_BRIDGE.usdcDecimals && stableSymbol === "USDC", "Invalid Base Curve token metadata.");
+    return {stableDecimals, susdfrDecimals: 18, stableSymbol, susdfrSymbol: "sUSDfr"};
+  }
+  const isUsdc = same(expected.stableToken, BSC_ASSETS.USDC.token);
+  const isUsdt = same(expected.stableToken, BSC_ASSETS.USDT.token);
+  requireThat(isUsdc || isUsdt, "Unexpected BNB Chain Curve stablecoin token.");
+  const canonicalSymbol = isUsdc ? "USDC" : "USDT";
+  const stableDecimals = expected.stableDecimals ?? 18;
+  const stableSymbol = expected.stableSymbol ?? canonicalSymbol;
+  requireThat(stableDecimals === 18 && stableSymbol === canonicalSymbol, "Invalid BNB Chain Curve token metadata.");
+  return {stableDecimals, susdfrDecimals: 18, stableSymbol, susdfrSymbol: "sUSDfr"};
+}
+
 /** Browser-side re-verification of every quote field and exact `exchange(i, j, dx, min_dy, receiver)` calldata. */
 export function assertCurveSwapQuote(
   q: CurveSwapQuote,
-  expected: {chainId: 8453 | 56; pool: Address; adapter: Address; stableToken: Address; susdfrToken: Address; stableIndex: 0 | 1; susdfrIndex: 0 | 1},
+  expected: ExpectedCurvePool,
   input: CurveSwapQuoteInput,
 ): void {
+  const meta = expectedCurveMetadata(expected);
   const expectedI = input.direction === "buy" ? expected.stableIndex : expected.susdfrIndex;
   const expectedJ = input.direction === "buy" ? expected.susdfrIndex : expected.stableIndex;
   const expectedIn = input.direction === "buy" ? expected.stableToken : expected.susdfrToken;
   const expectedOut = input.direction === "buy" ? expected.susdfrToken : expected.stableToken;
+  const expectedInDecimals = input.direction === "buy" ? meta.stableDecimals : meta.susdfrDecimals;
+  const expectedOutDecimals = input.direction === "buy" ? meta.susdfrDecimals : meta.stableDecimals;
+  const expectedInSymbol = input.direction === "buy" ? meta.stableSymbol : meta.susdfrSymbol;
+  const expectedOutSymbol = input.direction === "buy" ? meta.susdfrSymbol : meta.stableSymbol;
   requireThat(
     Number.isSafeInteger(q.createdAt) &&
       Number.isSafeInteger(q.expiresAt) &&
@@ -131,6 +189,10 @@ export function assertCurveSwapQuote(
       same(q.adapter, expected.adapter) &&
       same(q.tokenIn, expectedIn) &&
       same(q.tokenOut, expectedOut) &&
+      q.tokenInDecimals === expectedInDecimals &&
+      q.tokenOutDecimals === expectedOutDecimals &&
+      q.tokenInSymbol === expectedInSymbol &&
+      q.tokenOutSymbol === expectedOutSymbol &&
       q.i === expectedI &&
       q.j === expectedJ &&
       q.amountIn === input.amountIn &&
@@ -192,7 +254,7 @@ export async function prepareCurveSwapQuote(
     }
   }
 
-  const [rateTuple, maxStaleness, coin0, coin1, bal0, bal1, poolFee, tokenPaused, accountBlocked] = await Promise.all([
+  const [rateTuple, maxStaleness, coin0, coin1, bal0, bal1, poolFee, storedRates, tokenPaused, accountBlocked] = await Promise.all([
     reader.read<readonly [bigint, bigint, bigint, boolean, boolean]>(desc.adapter, CURVE_RATE_ADAPTER_ABI, "rateStatus", [], head.number),
     reader.read<bigint>(desc.adapter, CURVE_RATE_ADAPTER_ABI, "maxStaleness", [], head.number),
     reader.read<Address>(desc.pool, CURVE_STABLESWAP_NG_ABI, "coins", [0n], head.number),
@@ -200,6 +262,7 @@ export async function prepareCurveSwapQuote(
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "balances", [0n], head.number),
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "balances", [1n], head.number),
     reader.read<bigint>(desc.pool, CURVE_STABLESWAP_NG_ABI, "fee", [], head.number),
+    reader.read<readonly bigint[]>(desc.pool, CURVE_STABLESWAP_NG_ABI, "stored_rates", [], head.number),
     reader.read<boolean>(desc.susdfrToken, CURVE_TOKEN_GUARD_ABI, "paused", [], head.number),
     reader.read<boolean>(desc.susdfrToken, CURVE_TOKEN_GUARD_ABI, "isBlocked", [input.account], head.number),
   ]);
@@ -233,6 +296,15 @@ export async function prepareCurveSwapQuote(
   const expectedCoin1 = desc.stableIndex === 0 ? desc.susdfrToken : desc.stableToken;
   requireThat(same(coin0, expectedCoin0) && same(coin1, expectedCoin1), "Curve pool coin wiring does not match configuration.");
 
+  const expectedStableRate = 10n ** BigInt(36 - desc.stableDecimals);
+  requireThat(
+    Array.isArray(storedRates) &&
+      storedRates.length === 2 &&
+      storedRates[desc.stableIndex] === expectedStableRate &&
+      storedRates[desc.susdfrIndex] === health.price,
+    "Curve pool stored oracle rate does not match the verified rate adapter.",
+  );
+
   const i = input.direction === "buy" ? desc.stableIndex : desc.susdfrIndex;
   const j = input.direction === "buy" ? desc.susdfrIndex : desc.stableIndex;
   const poolInBalance = i === 0 ? bal0 : bal1;
@@ -260,6 +332,7 @@ export async function prepareCurveSwapQuote(
 
   const headAgain = await reader.block(head.number);
   requireThat(headAgain.hash === head.hash, "Curve quote block changed. Refresh the quote.");
+  requireThat(clock() - started < CURVE_QUOTE_LIFETIME_MS, "Curve quote preparation took too long. Refresh the quote.");
 
   const tokenIn = input.direction === "buy" ? desc.stableToken : desc.susdfrToken;
   const tokenOut = input.direction === "buy" ? desc.susdfrToken : desc.stableToken;
@@ -319,7 +392,7 @@ export async function prepareCurveSwapQuote(
 /** Parses untrusted JSON wire Curve quote and re-derives calldata & slippage bounds locally. */
 export function parseCurveSwapQuote(
   raw: unknown,
-  expected: {chainId: 8453 | 56; pool: Address; adapter: Address; stableToken: Address; susdfrToken: Address; stableIndex: 0 | 1; susdfrIndex: 0 | 1},
+  expected: ExpectedCurvePool,
   input: CurveSwapQuoteInput,
   requestedAt: number,
   now: number = Date.now(),

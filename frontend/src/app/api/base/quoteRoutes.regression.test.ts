@@ -95,6 +95,7 @@ beforeEach(() => {
   vi.stubEnv("BASE_BUY_ENABLED", "true");
   vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
   vi.stubEnv("BASE_REDEEM_ENABLED", "true");
+  vi.stubEnv("BASE_CURVE_ENABLED", "true");
   vi.stubEnv("BASE_BUY_DEPLOYMENT_JSON", BUY_BINDINGS_JSON);
   vi.stubEnv("BASE_REDEEM_DEPLOYMENT_JSON", REDEEM_BINDINGS_JSON);
   vi.stubEnv("BASE_RPC_URL", "https://base-quote-reg.invalid");

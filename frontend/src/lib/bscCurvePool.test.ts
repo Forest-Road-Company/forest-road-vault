@@ -11,8 +11,8 @@ import {
 import {loadBscCurvePoolConfig, loadBscReadAccess} from "./bscFeatures.server";
 import {fixtureBindings} from "@/test/fixtures/bscBridge";
 
-const POOL_HASH = `0x${"a1".repeat(32)}` as const;
-const ADAPTER_HASH = `0x${"b2".repeat(32)}` as const;
+const POOL_HASH = BSC_CURVE_MAINNET.poolCodeHash;
+const ADAPTER_HASH = BSC_CURVE_MAINNET.adapterCodeHash;
 
 const VALID_CURVE_RAW = {
   pool: BSC_CURVE_MAINNET.pool,

@@ -100,6 +100,7 @@ export type SolanaJupiterMarketConfig = {
 
 export type SolanaMarketsConfig = {
   susdfrMint: string;
+  rateReceiverProgram: string;
   rateStatePda: string;
   kamino: SolanaKaminoMarketConfig | null;
   jupiter: SolanaJupiterMarketConfig | null;
@@ -305,7 +306,10 @@ export type SolanaRateHealth =
   | {status: "clamped"; price: bigint; reportedPrice: bigint; ethTimestamp: bigint}
   | {status: "stale"; price: bigint; ethTimestamp: bigint; stalenessSec: bigint};
 
-/** Evaluates decoded Solana `RateState` PDA health matching on-chain fail-closed invariants. */
+const MAX_SOLANA_RATE_FUTURE_SKEW_SEC = 900n;
+const MAX_I64 = (1n << 63n) - 1n;
+
+/** Evaluates decoded Solana `RateState` PDA health matching on-chain fail-closed invariants (`CRV-WEB-25`). */
 export function evaluateSolanaRateHealth(
   state: DecodedSolanaRateState,
   nowUnixSec: bigint,
@@ -324,7 +328,17 @@ export function evaluateSolanaRateHealth(
   if (state.price === 0n || state.receivedAt === 0n) {
     return {status: "uninitialised"};
   }
-  const maxAge = state.maxReportAge > 0n ? state.maxReportAge : SOLANA_BRIDGE.rateMaxStalenessSec;
+  // Reject i64-overflow or future-skewed timestamps (> 900s ahead of browser clock).
+  if (
+    state.ethTimestamp > MAX_I64 ||
+    state.receivedAt > MAX_I64 ||
+    state.ethTimestamp > nowUnixSec + MAX_SOLANA_RATE_FUTURE_SKEW_SEC
+  ) {
+    return {status: "source-frozen", price: state.price, ethTimestamp: state.ethTimestamp};
+  }
+  const rawMaxAge = state.maxReportAge > 0n ? state.maxReportAge : SOLANA_BRIDGE.rateMaxStalenessSec;
+  const maxAge =
+    rawMaxAge > SOLANA_BRIDGE.rateMaxStalenessSec ? SOLANA_BRIDGE.rateMaxStalenessSec : rawMaxAge;
   const stalenessSec = nowUnixSec > state.ethTimestamp ? nowUnixSec - state.ethTimestamp : 0n;
   if (stalenessSec > maxAge) {
     return {status: "stale", price: state.price, ethTimestamp: state.ethTimestamp, stalenessSec};
@@ -485,6 +499,7 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
   }
   const v = value as Record<string, unknown>;
   const susdfrMint = solanaPubkey(v.susdfrMint, "susdfrMint");
+  const rateReceiverProgram = solanaPubkey(v.rateReceiverProgram, "rateReceiverProgram");
   const rateStatePda = solanaPubkey(v.rateStatePda, "rateStatePda");
 
   let kamino: SolanaKaminoMarketConfig | null = null;
@@ -541,8 +556,8 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
   if (!kamino && !jupiter) {
     throw new Error("At least one Solana lending venue must be configured.");
   }
-  // OPS-R1-L05 / R2-L04: reject overlapping Solana market/mint/oracle or canonical program/vault addresses
-  const allAddrs: string[] = [susdfrMint, rateStatePda];
+  // OPS-R1-L05 / R2-L04 / CRV-WEB-16: reject overlapping Solana market/mint/oracle/program or canonical vault addresses
+  const allAddrs: string[] = [susdfrMint, rateReceiverProgram, rateStatePda];
   if (kamino) {
     allAddrs.push(kamino.lendingMarket, kamino.susdfrReserve, kamino.usdcReserve, kamino.scopePriceFeed);
   }
@@ -555,7 +570,7 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
   ) {
     throw new Error("Solana market addresses overlap.");
   }
-  return {susdfrMint, rateStatePda, kamino, jupiter};
+  return {susdfrMint, rateReceiverProgram, rateStatePda, kamino, jupiter};
 }
 
 export function formatBpsPercent(bps: number): string {

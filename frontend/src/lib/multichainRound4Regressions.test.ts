@@ -363,6 +363,7 @@ describe("Round 4 multichain audit regressions", () => {
     });
     const jupiterOnlyMarkets = JSON.stringify({
       susdfrMint: "So11111111111111111111111111111111111111112",
+      rateReceiverProgram: "44444444444444444444444444444444444444444444",
       rateStatePda: "55555555555555555555555555555555555555555555",
       jupiter: {
         vaultAddress: "66666666666666666666666666666666666666666666",
@@ -552,6 +553,7 @@ describe("Round 4 multichain audit regressions", () => {
     });
     const overlappingMarkets = JSON.stringify({
       susdfrMint: "So11111111111111111111111111111111111111112",
+      rateReceiverProgram: "44444444444444444444444444444444444444444444",
       rateStatePda: "55555555555555555555555555555555555555555555",
       kamino: {
         lendingMarket: "33333333333333333333333333333333333333333333", // collides with oftStorePda!

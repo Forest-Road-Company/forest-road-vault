@@ -184,10 +184,14 @@ export async function POST(request: Request) {
   if (redeemQuote) {
     const grossOutUsd18 = normalizeTo18(redeemQuote.parReceiptUsdc, BASE_BRIDGE.usdcDecimals);
     const feeUsd18 = nativeFeeToUsd18(redeemQuote.nativeFeeWei, DEFAULT_NATIVE_USD_18.ETH);
-    const freezeWarn =
-      redeemQuote.settlement.state !== "open"
-        ? `Ethereum queue settlement is currently frozen (${settlementCauses(redeemQuote.settlement)}).`
-        : null;
+    const warnings: string[] = [];
+    if (redeemQuote.settlement.state !== "open") {
+      warnings.push(`Ethereum queue settlement is currently frozen (${settlementCauses(redeemQuote.settlement)}).`);
+    }
+    if (!redeemQuote.parMeetsFloor) {
+      warnings.push("Your chosen minimum price is above today's par return after CCTP fees; completion may revert BelowUserFloor.");
+    }
+    const queueDegraded = redeemQuote.settlement.state !== "open" || !redeemQuote.parMeetsFloor;
     candidates.push({
       venue: "redeem",
       label: "Ethereum 1:1 FIFO Queue + CCTP V2",
@@ -206,7 +210,8 @@ export async function POST(request: Request) {
       priceImpactBps: computePriceImpactBps(grossOutUsd18, redeemQuote.estimatedClaimUsdfr18),
       poolLiquidityUsd18: null,
       depthUtilizationBps: null,
-      warning: freezeWarn,
+      warning: warnings.length > 0 ? warnings.join(" ") : null,
+      degraded: queueDegraded,
     });
   } else {
     candidates.push({

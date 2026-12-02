@@ -146,7 +146,11 @@ function assertSolanaBindingsMarketsAgreement(
   bindings: SolanaBridgeBindings,
   markets: SolanaMarketsConfig,
 ): void {
-  if (markets.susdfrMint !== bindings.susdfrMint || markets.rateStatePda !== bindings.rateStatePda) {
+  if (
+    markets.susdfrMint !== bindings.susdfrMint ||
+    markets.rateStatePda !== bindings.rateStatePda ||
+    markets.rateReceiverProgram !== bindings.rateReceiverProgram
+  ) {
     throw new BridgeUnavailable("Solana markets config does not match bridge bindings.");
   }
   const bridgeOnly = new Set<string>([
@@ -358,6 +362,7 @@ export function loadSolanaMarketsConfig(env: Env = process.env): {
 
   const markets: SolanaMarketsConfig = {
     susdfrMint: full.susdfrMint,
+    rateReceiverProgram: full.rateReceiverProgram,
     rateStatePda: full.rateStatePda,
     kamino,
     jupiter,
@@ -463,6 +468,10 @@ export function validateSolanaWalletRpc(
     }
     if (largeCount > SOLANA_MULTI_MAX_LARGE_ACCOUNTS) {
       return {id, error: {code: -32602, message: "Too many large market accounts in a single batch."}};
+    }
+    // CRV-WEB-18: Forbid mixing large market accounts (32 KiB slice) and regular accounts (1 KiB slice) in one batch.
+    if (largeCount > 0 && largeCount < validated.length) {
+      return {id, error: {code: -32602, message: "Cannot mix large market accounts and regular accounts in getMultipleAccounts."}};
     }
     const hasLarge = largeCount > 0;
     return {
@@ -807,7 +816,8 @@ export function parseAndVerifySolanaIrisMessage(
     if (currentSolanaSlot === undefined) {
       status = "pending";
     } else if (currentSolanaSlot >= expirationBlock) {
-      status = "expired";
+      // CRV-WEB-17: Never report "expired" unless on-chain used_nonce check explicitly returned false; fail closed to "pending".
+      status = deliveredOnSolana === false ? "expired" : "pending";
     } else if (item.status === "complete" && hasFullAttestation) {
       status = "complete";
     } else {

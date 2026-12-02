@@ -86,8 +86,9 @@ export async function POST(request: Request) {
       const expBlock = BigInt(iris.expirationBlock);
       if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
         // Circle CCTP V2 Fast Transfer `expirationBlock` is a DESTINATION-chain block number (Base for ETH -> Base).
-        if (!config.baseRpc) {
-          // Fail CLOSED to pending when unminted Fast Transfer expiry cannot be verified on Base.
+        // CRV-WEB-17: Never mark an unverified Fast Transfer expired unless on-chain usedNonces explicitly returned false.
+        if (!config.baseRpc || baseMinted !== false) {
+          // Fail CLOSED to pending when unminted Fast Transfer expiry or nonce state cannot be verified on Base.
           return new Response(
             bridgeJson({ok: true, iris: {status: "pending"}}),
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},

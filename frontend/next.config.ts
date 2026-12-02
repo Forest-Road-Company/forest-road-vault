@@ -3,8 +3,6 @@ import {fileURLToPath} from "node:url";
 import type { NextConfig } from "next";
 import {PHASE_PRODUCTION_BUILD} from "next/constants.js";
 
-const isDevelopment = process.env.NODE_ENV === "development";
-const isLocalFork = process.env.NEXT_PUBLIC_CHAIN_ID === "31337";
 const sourceRevision = process.env.VERCEL_GIT_COMMIT_SHA?.toLowerCase();
 if (
   process.env.VERCEL === "1" &&
@@ -64,7 +62,11 @@ function isBlockedBuildRpcHost(hostname: string, isVercel = false): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (
     host === "" || host === "localhost" || host.endsWith(".localhost") ||
-    host.endsWith(".local") || host.endsWith(".internal") || host === "0.0.0.0" ||
+    host === "localhost.localdomain" || host.endsWith(".localhost.localdomain") ||
+    host === "metadata.goog" || host.endsWith(".metadata.goog") ||
+    host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa") ||
+    host.endsWith(".lan") || host.endsWith(".home") || host.endsWith(".corp") || host.endsWith(".intranet") ||
+    host === "0.0.0.0" ||
     host === "example.com" || host.endsWith(".example.com") || host.endsWith(".example") ||
     (isVercel && host.endsWith(".invalid"))
   ) return true;
@@ -74,8 +76,10 @@ function isBlockedBuildRpcHost(hostname: string, isVercel = false): boolean {
     return false;
   }
   if (!host.includes(".")) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-    const parts = host.split(".").map(Number);
+  const labels = host.split(".");
+  if (labels.every((label) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/.test(label))) {
+    if (labels.length !== 4 || labels.some((label) => !/^(?:0|[1-9]\d{0,2})$/.test(label))) return true;
+    const parts = labels.map(Number);
     const [a, b, c] = parts;
     if (parts.some((n) => n > 255)) return true;
     if (a === 0 || a === 10 || a === 127) return true;
@@ -190,19 +194,23 @@ function checkoutHead(): string | null {
   }
 }
 
-function extraConnectOrigins(): string[] {
+function extraConnectOrigins(env: Readonly<Record<string, string | undefined>>): string[] {
   const out = new Set<string>();
-  const rpcRaw = process.env.NEXT_PUBLIC_RPC_URL?.trim();
-  if (!rpcRaw && process.env.NEXT_PUBLIC_CHAIN_ID === "11155111") {
+  const rpcRaw = env.NEXT_PUBLIC_RPC_URL?.trim();
+  if (!rpcRaw && env.NEXT_PUBLIC_CHAIN_ID === "11155111") {
     // viem's built-in Sepolia default when NEXT_PUBLIC_RPC_URL is unset on testnet builds.
     out.add("https://11155111.rpc.thirdweb.com");
   }
-  for (const raw of [rpcRaw, process.env.NEXT_PUBLIC_SOLANA_RPC_URL]) {
-    const trimmed = raw?.trim();
-    if (!trimmed || trimmed.startsWith("/")) continue;
+  // Never widen connect-src with unvalidated NEXT_PUBLIC_SOLANA_RPC_URL (CRV-WEB-11); Solana browser reads route through /api/solana/rpc.
+  if (rpcRaw && !rpcRaw.startsWith("/")) {
     try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+      const parsed = new URL(rpcRaw);
+      if (
+        (parsed.protocol === "https:" || parsed.protocol === "wss:") &&
+        !parsed.username &&
+        !parsed.password &&
+        !isBlockedBuildRpcHost(parsed.hostname, env.VERCEL === "1")
+      ) {
         out.add(parsed.origin);
         if (parsed.protocol === "https:") out.add(`wss://${parsed.host}`);
       }
@@ -213,45 +221,59 @@ function extraConnectOrigins(): string[] {
   return [...out];
 }
 
-const localConnectSources = isDevelopment || isLocalFork
-  ? " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
-  : "";
+export function buildContentSecurityPolicy(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const dev = env.NODE_ENV === "development";
+  const localFork = env.NEXT_PUBLIC_CHAIN_ID === "31337";
+  const solanaMainnetEnabled =
+    env.NEXT_PUBLIC_SOLANA_BUY?.trim() === "true" ||
+    env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT?.trim() === "true" ||
+    env.NEXT_PUBLIC_SOLANA_REDEEM?.trim() === "true" ||
+    env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET?.trim() === "true" ||
+    env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET?.trim() === "true" ||
+    env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim() === "mainnet-beta";
+  const solanaDevnetEnabled = env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim() === "devnet";
+  const localConnectSources = dev || localFork
+    ? " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
+    : "";
+  const connectSources = [
+    "'self'",
+    "https://*.walletconnect.com",
+    "https://*.walletconnect.org",
+    "wss://*.walletconnect.com",
+    "wss://*.walletconnect.org",
+    "https://*.reown.com",
+    "wss://*.reown.com",
+    "https://*.web3modal.org",
+    "https://*.web3modal.com",
+    ...(solanaMainnetEnabled ? ["https://api.mainnet-beta.solana.com", "wss://api.mainnet-beta.solana.com"] : []),
+    ...(solanaDevnetEnabled ? ["https://api.devnet.solana.com", "wss://api.devnet.solana.com"] : []),
+    "https://safe-transaction-mainnet.safe.global",
+    "https://safe-client.safe.global",
+    "https://vitals.vercel-insights.com",
+    ...extraConnectOrigins(env),
+  ].join(" ");
 
-const connectSources = [
-  "'self'",
-  "https://*.walletconnect.com",
-  "https://*.walletconnect.org",
-  "wss://*.walletconnect.com",
-  "wss://*.walletconnect.org",
-  "https://*.reown.com",
-  "wss://*.reown.com",
-  "https://*.web3modal.org",
-  "https://*.web3modal.com",
-  "https://api.mainnet-beta.solana.com",
-  "wss://api.mainnet-beta.solana.com",
-  "https://api.devnet.solana.com",
-  "wss://api.devnet.solana.com",
-  "https://safe-transaction-mainnet.safe.global",
-  "https://safe-client.safe.global",
-  "https://vitals.vercel-insights.com",
-  ...extraConnectOrigins(),
-].join(" ");
+  return [
+    "default-src 'self'",
+    // Note (CRV-WEB-11): per-request nonce CSP in Next.js App Router requires dynamic SSR middleware,
+    // which disables static SSG prerendering across all 62 marketing/docs/app routes. Deferred by owner
+    // decision (2 Dec 2026) until static/dynamic split architecture is scheduled.
+    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval' https://va.vercel-scripts.com" : ""}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https://api.web3modal.org https://secure.walletconnect.org",
+    "font-src 'self' data: https://fonts.reown.com",
+    "frame-src https://verify.walletconnect.com https://verify.walletconnect.org",
+    // Explicit origin allowlist for WalletConnect/Reown, gated Solana RPC, Safe & analytics (plus loopback on dev/local fork).
+    `connect-src ${connectSources}${localConnectSources}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    ...(dev || localFork ? [] : ["upgrade-insecure-requests"]),
+  ].join("; ");
+}
 
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDevelopment ? " 'unsafe-eval' https://va.vercel-scripts.com" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://api.web3modal.org https://secure.walletconnect.org",
-  "font-src 'self' data: https://fonts.reown.com",
-  "frame-src https://verify.walletconnect.com https://verify.walletconnect.org",
-  // Explicit origin allowlist for WalletConnect/Reown, Solana RPC, Safe & analytics (plus loopback on dev/local fork).
-  `connect-src ${connectSources}${localConnectSources}`,
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-  ...(isDevelopment || isLocalFork ? [] : ["upgrade-insecure-requests"]),
-].join("; ");
+const contentSecurityPolicy = buildContentSecurityPolicy(process.env);
 
 const securityHeaders = [
   {key: "Content-Security-Policy", value: contentSecurityPolicy},
@@ -298,15 +320,23 @@ export default function createNextConfig(phase: string): NextConfig {
   return {
     poweredByHeader: false,
     env: {
-      NEXT_PUBLIC_BASE_BUY: process.env.NEXT_PUBLIC_BASE_BUY === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_PRIMARY_MINT: process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_REDEEM: process.env.NEXT_PUBLIC_BASE_REDEEM === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_MORPHO: process.env.NEXT_PUBLIC_BASE_MORPHO === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_BUY: process.env.NEXT_PUBLIC_SOLANA_BUY === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_PRIMARY_MINT: process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_REDEEM: process.env.NEXT_PUBLIC_SOLANA_REDEEM === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_KAMINO_MARKET: process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_JUPITER_MARKET: process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" ? "true" : "false",
+      NEXT_PUBLIC_CROSS_CHAIN_BUY: process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_PRIMARY_MINT: process.env.NEXT_PUBLIC_BSC_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT: process.env.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_REDEEM: process.env.NEXT_PUBLIC_BSC_REDEEM?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_MORPHO: process.env.NEXT_PUBLIC_BSC_MORPHO?.trim() === "true" ? "true" : "false",
+      ...(process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE?.trim()
+        ? {NEXT_PUBLIC_BSC_BRIDGE_PROFILE: process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE.trim()}
+        : {}),
+      NEXT_PUBLIC_BASE_BUY: process.env.NEXT_PUBLIC_BASE_BUY?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_PRIMARY_MINT: process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_REDEEM: process.env.NEXT_PUBLIC_BASE_REDEEM?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_MORPHO: process.env.NEXT_PUBLIC_BASE_MORPHO?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_BUY: process.env.NEXT_PUBLIC_SOLANA_BUY?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_PRIMARY_MINT: process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_REDEEM: process.env.NEXT_PUBLIC_SOLANA_REDEEM?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_KAMINO_MARKET: process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_JUPITER_MARKET: process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET?.trim() === "true" ? "true" : "false",
     },
     turbopack: {
       root: process.cwd(),

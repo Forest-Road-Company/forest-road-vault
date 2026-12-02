@@ -19,6 +19,7 @@ import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {IS_TESTNET} from "@/config/contracts";
 import {BuyUsdfrPanel} from "@/components/app/BuyUsdfrPanel";
 import {MintForm} from "@/components/app/MintCard";
+import {RemotePanelBoundary} from "@/components/app/RemotePanelBoundary";
 import {NETWORK_TABS_BUSY_HINT} from "@/components/app/useReportBusy";
 import {
   baseBuyBuildEnabled,
@@ -267,9 +268,9 @@ function GetUsdfrTabs({
               {solanaEnabled ? <button type="button" aria-pressed={origin === "solana"} disabled={busy} onClick={() => { setOrigin("solana"); setVisitedBuy((v) => (v.solana ? v : {...v, solana: true})); }} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-50 ${origin === "solana" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Solana</button> : null}
             </div>
             <div hidden={origin !== "ethereum"} className={origin === "ethereum" ? "flex flex-1 flex-col" : undefined}>{ethereumPanel}</div>
-            {bscEnabled && (visitedBuy.bsc || (tab === "buy" && origin === "bsc") || bscBuyBusy) ? <div hidden={origin !== "bsc"} className={origin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel active={tab === "buy" && origin === "bsc"} onBusyChange={setBscBuyBusy} /></div> : null}
-            {baseEnabled && (visitedBuy.base || (tab === "buy" && origin === "base") || baseBuyBusy) ? <div hidden={origin !== "base"} className={origin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel active={tab === "buy" && origin === "base"} onBusyChange={setBaseBuyBusy} /></div> : null}
-            {solanaEnabled && (visitedBuy.solana || (tab === "buy" && origin === "solana") || solanaBuyBusy) ? <div hidden={origin !== "solana"} className={origin === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaBuyPanel active={tab === "buy" && origin === "solana"} onBusyChange={setSolanaBuyBusy} /></div> : null}
+            {bscEnabled && (visitedBuy.bsc || (tab === "buy" && origin === "bsc") || bscBuyBusy) ? <div hidden={origin !== "bsc"} className={origin === "bsc" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label={`${network.bscLabel} purchase panel`} onError={() => setBscBuyBusy(false)}><BscBuyPanel active={tab === "buy" && origin === "bsc"} onBusyChange={setBscBuyBusy} /></RemotePanelBoundary></div> : null}
+            {baseEnabled && (visitedBuy.base || (tab === "buy" && origin === "base") || baseBuyBusy) ? <div hidden={origin !== "base"} className={origin === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base purchase panel" onError={() => setBaseBuyBusy(false)}><BaseBuyPanel active={tab === "buy" && origin === "base"} onBusyChange={setBaseBuyBusy} /></RemotePanelBoundary></div> : null}
+            {solanaEnabled && (visitedBuy.solana || (tab === "buy" && origin === "solana") || solanaBuyBusy) ? <div hidden={origin !== "solana"} className={origin === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana purchase panel" onError={() => setSolanaBuyBusy(false)}><SolanaBuyPanel active={tab === "buy" && origin === "solana"} onBusyChange={setSolanaBuyBusy} /></RemotePanelBoundary></div> : null}
           </>
         ) : ethereumPanel}
       </div>
@@ -300,9 +301,9 @@ function GetUsdfrTabs({
                 tabBusy={busy}
               />
             </div>
-            {primaryEnabled && (visitedMint.bsc || (tab === "mint" && mintOrigin === "bsc") || bscMintBusy) ? <div hidden={mintOrigin !== "bsc"} className={mintOrigin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "bsc"} onBusyChange={setBscMintBusy} /></div> : null}
-            {basePrimaryEnabled && (visitedMint.base || (tab === "mint" && mintOrigin === "base") || baseMintBusy) ? <div hidden={mintOrigin !== "base"} className={mintOrigin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "base"} onBusyChange={setBaseMintBusy} /></div> : null}
-            {solanaPrimaryEnabled && (visitedMint.solana || (tab === "mint" && mintOrigin === "solana") || solanaMintBusy) ? <div hidden={mintOrigin !== "solana"} className={mintOrigin === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "solana"} onBusyChange={setSolanaMintBusy} /></div> : null}
+            {primaryEnabled && (visitedMint.bsc || (tab === "mint" && mintOrigin === "bsc") || bscMintBusy) ? <div hidden={mintOrigin !== "bsc"} className={mintOrigin === "bsc" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label={`${network.bscLabel} Mint 1:1 panel`} onError={() => setBscMintBusy(false)}><BscBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "bsc"} onBusyChange={setBscMintBusy} /></RemotePanelBoundary></div> : null}
+            {basePrimaryEnabled && (visitedMint.base || (tab === "mint" && mintOrigin === "base") || baseMintBusy) ? <div hidden={mintOrigin !== "base"} className={mintOrigin === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base Mint 1:1 panel" onError={() => setBaseMintBusy(false)}><BaseBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "base"} onBusyChange={setBaseMintBusy} /></RemotePanelBoundary></div> : null}
+            {solanaPrimaryEnabled && (visitedMint.solana || (tab === "mint" && mintOrigin === "solana") || solanaMintBusy) ? <div hidden={mintOrigin !== "solana"} className={mintOrigin === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana Mint 1:1 panel" onError={() => setSolanaMintBusy(false)}><SolanaBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "solana"} onBusyChange={setSolanaMintBusy} /></RemotePanelBoundary></div> : null}
           </>
         ) : (
           <MintForm

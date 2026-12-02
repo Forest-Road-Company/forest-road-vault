@@ -5,6 +5,7 @@ import {decodeFunctionResult, encodeFunctionData, formatEther, formatUnits, pars
 import {useAccount} from "wagmi";
 import {
   BASE_BRIDGE,
+  BASE_CANONICAL_ADDRESSES,
   baseAddress,
   baseApiErrorMessage,
   baseRedeemComposerOverlaps,
@@ -48,11 +49,16 @@ import {
 import {STARGATE_ABI} from "@/lib/bscBridge";
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {
+  DEFAULT_NATIVE_USD_18,
+  nativeFeeToUsd18,
+  normalizeTo18,
   parseSmartRouteRanking,
+  reconcileSmartRouteRanking,
   type SmartRouteRanking,
   type SmartRouteVenue,
 } from "@/lib/chainSmartRouter";
 import {
+  assertCurveExchangeResult,
   assertCurveQuoteLive,
   assertCurveSwapQuote,
   parseCurveSwapQuote,
@@ -111,9 +117,34 @@ function parseRedeemApiResponse(json: unknown): RedeemApiBody {
     if (body.curve && typeof body.curve === "object" && !Array.isArray(body.curve)) {
       const c = body.curve as Record<string, unknown>;
       if ((c.stableIndex === 0 || c.stableIndex === 1) && (c.susdfrIndex === 0 || c.susdfrIndex === 1) && c.stableIndex !== c.susdfrIndex) {
+        const pool = baseAddress(c.pool, "curvePool");
+        const adapter = baseAddress(c.adapter, "curveAdapter");
+        const taken = new Set(
+          [
+            ...BASE_CANONICAL_ADDRESSES,
+            bindings.adapter,
+            bindings.oft,
+            composer,
+            ...(bindings.buyComposer ? [bindings.buyComposer] : []),
+            ...(bindings.depositComposer ? [bindings.depositComposer] : []),
+          ].map((a) => a.toLowerCase()),
+        );
+        if (
+          pool.toLowerCase() === adapter.toLowerCase() ||
+          taken.has(pool.toLowerCase()) ||
+          taken.has(adapter.toLowerCase())
+        ) {
+          return {status: "unavailable", message: "Base Curve pool bindings failed validation."};
+        }
+        if (
+          (bindings.curvePool && bindings.curvePool.toLowerCase() !== pool.toLowerCase()) ||
+          (bindings.curveAdapter && bindings.curveAdapter.toLowerCase() !== adapter.toLowerCase())
+        ) {
+          return {status: "unavailable", message: "Base Curve pool bindings do not match core deployment."};
+        }
         curve = {
-          pool: baseAddress(c.pool, "curvePool"),
-          adapter: baseAddress(c.adapter, "curveAdapter"),
+          pool,
+          adapter,
           stableIndex: c.stableIndex,
           susdfrIndex: c.susdfrIndex,
         };
@@ -398,7 +429,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
         return;
       }
       const body = json as {ranking?: unknown; quotes?: Record<string, unknown>};
-      const ranking = parseSmartRouteRanking(body.ranking);
+      const wireRanking = parseSmartRouteRanking(body.ranking);
       const quotesRaw = body.quotes && typeof body.quotes === "object" ? body.quotes : {};
       const checkedAt = Date.now();
 
@@ -414,6 +445,9 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 susdfrToken: ready.bindings.oft,
                 stableIndex: ready.curve.stableIndex,
                 susdfrIndex: ready.curve.susdfrIndex,
+                stableDecimals: BASE_BRIDGE.usdcDecimals,
+                susdfrDecimals: 18,
+                stableSymbol: "USDC",
               },
               {account: owner, direction: "sell", amountIn: reqAmount, slippageBps: reqSlippage},
               requestedAt,
@@ -424,6 +458,47 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       const redeem = quotesRaw.redeem && reqInput
         ? parseBaseRedeemQuote(quotesRaw.redeem, ready.composer, reqInput, requestedAt, checkedAt)
         : null;
+
+      const redeemNativeFeeUsd18 = redeem ? nativeFeeToUsd18(redeem.nativeFeeWei, DEFAULT_NATIVE_USD_18.ETH) : 0n;
+      const redeemCctpFeeUsd18 = redeem ? normalizeTo18(redeem.maxCctpFeeUsdc, BASE_BRIDGE.usdcDecimals) : 0n;
+      const redeemWarnings: string[] = [];
+      if (redeem && redeem.settlement.state !== "open") {
+        redeemWarnings.push(`Ethereum queue settlement is currently frozen (${settlementCauses(redeem.settlement)}).`);
+      }
+      if (redeem && !redeem.parMeetsFloor) {
+        redeemWarnings.push("Estimated 1:1 receipt after max CCTP fee is below your chosen minimum floor.");
+      }
+      const ranking = reconcileSmartRouteRanking(
+        wireRanking,
+        {
+          curve: curve
+            ? {
+                expectedOut: curve.expectedOut,
+                minOut: curve.minOut,
+                outputDecimals: curve.tokenOutDecimals,
+                outputSymbol: curve.tokenOutSymbol,
+                nativeFeeWei: 0n,
+                grossOutUsd18: normalizeTo18(curve.expectedOut, BASE_BRIDGE.usdcDecimals),
+                feeUsd18: 0n,
+              }
+            : null,
+          redeem: redeem
+            ? {
+                expectedOut: redeem.parReceiptUsdc,
+                minOut: redeem.minimumReceiptUsdc,
+                outputDecimals: BASE_BRIDGE.usdcDecimals,
+                outputSymbol: "USDC",
+                nativeFeeWei: redeem.nativeFeeWei,
+                grossOutUsd18: normalizeTo18(redeem.parReceiptUsdc, BASE_BRIDGE.usdcDecimals),
+                feeUsd18: redeemNativeFeeUsd18 + redeemCctpFeeUsd18,
+                feeAlreadyInGrossUsd18: redeemCctpFeeUsd18,
+                degraded: redeem.settlement.state !== "open" || !redeem.parMeetsFloor,
+                requiredWarning: redeemWarnings.length > 0 ? redeemWarnings.join(" ") : null,
+              }
+            : null,
+        },
+        "sell",
+      );
 
       setSmart({account: owner.toLowerCase(), amount: reqAmount, input: reqInput, slippageBps: reqSlippage, ranking, curve, redeem});
       const pick =
@@ -467,8 +542,9 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       return;
     }
     const account = owner;
-    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
     const submitGen = ++submitGenRef.current;
+    const isCurrentOwner = () =>
+      ownerRef.current?.toLowerCase() === account.toLowerCase() && submitGenRef.current === submitGen;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -486,6 +562,9 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             susdfrToken: ready.bindings.oft,
             stableIndex: ready.curve.stableIndex,
             susdfrIndex: ready.curve.susdfrIndex,
+            stableDecimals: BASE_BRIDGE.usdcDecimals,
+            susdfrDecimals: 18 as const,
+            stableSymbol: "USDC",
           };
           assertCurveSwapQuote(q, expectedCurve, {
             account,
@@ -518,6 +597,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             call: {to: q.pool, data: q.calldata, value: 0n},
             account,
             provider: p,
+            checkResult: (simData) => assertCurveExchangeResult(simData, q.minOut),
             assertBeforeWallet: () => {
               assertCurveSwapQuote(q, expectedCurve, {
                 account,
@@ -536,7 +616,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             },
           });
         } else if (activeRedeem && smart.input) {
-          if (!termsAccepted || (queueFrozen && !freezeAccepted)) return;
+          if (!activeRedeem.parMeetsFloor || !termsAccepted || (queueFrozen && !freezeAccepted)) return;
           const q = activeRedeem;
           assertBaseRedeemQuote(q, ready.composer, smart.input);
           assertBaseQuoteLive(q.validUntil, Date.now());
@@ -833,7 +913,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 !owner ||
                 !onBase ||
                 busy ||
-                (!activeCurve && (!activeRedeem || !termsAccepted || (queueFrozen && !freezeAccepted)))
+                (!activeCurve && (!activeRedeem || !activeRedeem.parMeetsFloor || !termsAccepted || (queueFrozen && !freezeAccepted)))
               }
               className="op-action px-3 py-2.5 text-[12px]"
             >
@@ -869,7 +949,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
           active={active}
           records={records.filter((r) => r.account.toLowerCase() === owner.toLowerCase())}
           onRecordsChange={(next) => {
-            setRecords(next);
+            if (ownerRef.current?.toLowerCase() === owner.toLowerCase()) setRecords(next);
             window.dispatchEvent(
               new CustomEvent("frv-base-redeem-change", {detail: {account: owner.toLowerCase(), records: next}}),
             );
