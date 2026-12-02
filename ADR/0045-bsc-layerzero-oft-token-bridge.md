@@ -16,8 +16,9 @@ holders to hold and use canonical Ethereum-backed `sUSDfr` on BNB Smart Chain.
 ## Decision
 
 1. **Lockbox-and-OFT token bridge only.** Deploy an immutable-backing Ethereum escrow adapter
-   (`SUSDfrOFTAdapter`, `0x90224734d2c75580f074f0e818a997eb2ef824ab`) paired with a LayerZero V2
-   OFT representation (`SUSDfrOFT`) on BNB Smart Chain (`0xde6d...1794`).
+   (`SUSDfrOFTAdapter`, `0x9022D706D15273865DbF3deAa34d0DdC465524aB`, LayerZero V2 EID `30101`) paired
+   with a LayerZero V2 OFT representation (`SUSDfrOFT`, `0xde6dDBFEbbEe79B5261A728d227ab3068fb21794`,
+   LayerZero V2 EID `30102`) on BNB Smart Chain.
 2. **Single-chain credit solvency preserved.** Every bridged BSC `sUSDfr` token is backed 1:1 by
    canonical `sUSDfr` locked in the Ethereum lockbox; no loans are originated on BSC and no
    additional `USDfr` or `sUSDfr` supply is created.
