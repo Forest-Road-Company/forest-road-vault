@@ -3,7 +3,7 @@
  * origin guard, Ethereum settlement freeze reader, and Circle Iris V2 attestation client for Base screens.
  * Every switch strictly requires `=== "true"` on Ethereum mainnet (`NEXT_PUBLIC_CHAIN_ID=1`).
  */
-import {createPublicClient, http, type Address, type Hex} from "viem";
+import {createPublicClient, decodeFunctionResult, encodeFunctionData, http, type Abi, type Address, type Hex} from "viem";
 import {
   BASE_BRIDGE,
   BASE_CANONICAL_ADDRESSES,
@@ -30,8 +30,9 @@ import {
   type BaseMarketLaunch,
   type BaseMorphoConfig,
 } from "./baseMorphoMarket";
-import {BRIDGE_RESPONSE_HEADERS, BridgeUnavailable} from "./bscBuy.server";
+import {BRIDGE_RESPONSE_HEADERS, BridgeUnavailable, bridgeFetch} from "./bscBuy.server";
 import type {BridgeReader} from "./bscBuyQuote";
+import type {CurvePoolDescriptor} from "./curvePoolQuote";
 import {readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
 import {rpcProxyOriginAllowed} from "./rpcProxy.server";
 
@@ -356,6 +357,82 @@ export function createBaseEthRpcClient(ethRpcUrl: string) {
   return createPublicClient({
     transport: http(ethRpcUrl, {timeout: BASE_RPC_TIMEOUT_MS, retryCount: 0}),
   });
+}
+
+/** Bounded Base + Ethereum `BridgeReader` instances with strict chain-id and block consistency checks. */
+export function createBaseBridgeReaders(
+  ethRpcUrl: string,
+  baseRpcUrl: string,
+  signal?: AbortSignal,
+): {ethereum: BridgeReader; base: BridgeReader} {
+  const makeReader = (url: string, chainId: number): BridgeReader => {
+    const client = createPublicClient({
+      transport: http(url, {
+        timeout: BASE_RPC_TIMEOUT_MS,
+        retryCount: 0,
+        fetchFn: (input, init) =>
+          bridgeFetch(input, {
+            ...init,
+            signal: signal ? AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal,
+          }),
+      }),
+    });
+    return {
+      chainId,
+      async block(number) {
+        const [actual, block] = await Promise.all([
+          client.getChainId(),
+          client.getBlock(number === undefined ? {blockTag: "latest"} : {blockNumber: number}),
+        ]);
+        if (actual !== chainId || block.number === null || !block.hash || (number !== undefined && block.number !== number)) {
+          throw new BridgeUnavailable("A Base bridge provider returned the wrong network or block.");
+        }
+        return {number: block.number, hash: block.hash, timestamp: block.timestamp};
+      },
+      code: (at, block) => client.getCode({address: at, blockNumber: block}),
+      storage: (at, slot, block) => client.getStorageAt({address: at, slot, blockNumber: block}),
+      async read<T>(at: Address, abi: Abi, name: string, args: readonly unknown[], block: bigint): Promise<T> {
+        const result = await client.call({to: at, data: encodeFunctionData({abi, functionName: name, args}), blockNumber: block});
+        const fn = abi.find((item) => item.type === "function" && item.name === name);
+        if ((!result.data || result.data === "0x") && !(fn?.type === "function" && fn.outputs.length === 0)) {
+          throw new BridgeUnavailable("A Base bridge contract returned no data.");
+        }
+        return decodeFunctionResult({abi, functionName: name, data: result.data ?? "0x"}) as T;
+      },
+    };
+  };
+  return {
+    ethereum: makeReader(ethRpcUrl, BASE_BRIDGE.ethereumChain),
+    base: makeReader(baseRpcUrl, BASE_BRIDGE.baseChain),
+  };
+}
+
+/** Builds a shared `CurvePoolDescriptor` from validated Phase-2 Base bridge bindings. */
+export function baseCurveDescriptorFromBindings(bindings: BaseBridgeBindings): CurvePoolDescriptor {
+  return {
+    chainId: BASE_BRIDGE.baseChain,
+    pool: bindings.curvePool,
+    poolCodeHash: bindings.codeHashes.curvePool,
+    adapter: bindings.curveAdapter,
+    adapterCodeHash: bindings.codeHashes.curveAdapter,
+    stableToken: BASE_BRIDGE.baseUsdc,
+    stableDecimals: BASE_BRIDGE.usdcDecimals,
+    stableSymbol: "USDC",
+    susdfrToken: bindings.oft,
+    susdfrDecimals: 18,
+    stableIndex: bindings.usdcIndex,
+    susdfrIndex: bindings.susdfrIndex,
+  };
+}
+
+/** Optional Phase-2 Base Curve pool descriptor for `/api/base/redeem/quote` (null in Phase 1). */
+export function optionalBaseCurveDescriptor(env: Env = process.env): CurvePoolDescriptor | null {
+  try {
+    const full = loadBaseBridgeBase(env);
+    return baseCurveDescriptorFromBindings(full.bindings);
+  } catch {
+    return null;
+  }
 }
 
 /** Reads Ethereum head block number (best-effort helper for CCTP V2 Fast-attestation `expirationBlock` check). */

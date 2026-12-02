@@ -1,14 +1,20 @@
 # Live Deployment Status
 
-**Updated 30 November 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 2 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. Detailed
 loan-book, queue, collateral and Morpho figures below were read from Ethereum mainnet at finalized
 block 26,530,474 (20:25 UTC, 30 November 2026): `11,198,150 USDfr` supply, USD 37.88 million Gross
 Collateral & Reserves (`343.22%` of loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr
-market live with `50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. The LMV Stage 2
-core governance upgrade proposal (`0x9392…3c1a`) was confirmed submitted at block 26,530,495
-(20:30 UTC, 30 November 2026). The [transparency dashboard](/transparency) shows protocol figures
-live, and the [deployed-addresses page](/docs/addresses) lists every contract.
+market live with `50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. On **1 December
+2026**, LMV Stage 2 core governance upgrade proposal (`0x9392…3c1a`) was voted **FOR** with
+`1,000,000,000 GROVE` (block `26,537,666`,
+[`0x3783…284a`](https://etherscan.io/tx/0x37832e6cbfbfab4e4fe66ae46dca82effd1fafae3821a5ef29263aed0507284a)),
+and companion cross-chain proposals `FRV-BASE-02` Part 1 (`0x488d…35db`) and `FRV-BSC-REDEEM-01`
+(`0xa3c6…21b4`) were submitted. On **2 December 2026**, Base and BSC multi-venue smart routing
+deployed to `forestroadvault.com` (all Base/BSC switches held OFF pending post-Stage-2 activation
+windows), and Solana Day-0 paused native bridge contracts deployed on Solana and Ethereum mainnet
+ahead of timelocked proposal `FRV-SOL-01`. The [transparency dashboard](/transparency) shows
+protocol figures live, and the [deployed-addresses page](/docs/addresses) lists every contract.
 
 Minting USDfr and redeeming it directly for USDC require a KYC-verified address. Holding,
 transferring and staking are open to any wallet that is not sanctions- or jurisdiction-blocked.
@@ -153,7 +159,7 @@ loan can be marked past due before 10 January 2027 (for the USD 20 facility) or 
 (for Renewables). A default for any other reason, such as insolvency, would need Forest Road's
 servicer and both attesters to declare it.
 
-**Upgrade status (30 November 2026).** Both LMV-09 and LMV-18, together with the contract
+**Upgrade status (2 December 2026).** Both LMV-09 and LMV-18, together with the contract
 findings from Corrovera Security's November reviews, are fixed in audited commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`), which passed Corrovera's independent re-audit
 (`PASS` on the delta remediation, 24 November 2026) and full hosted CI security gates (`66/66`).
@@ -165,18 +171,20 @@ are finalized on Ethereum mainnet and verified `exact_match` on Sourcify.
 
 The upgrade runs in two timelocked governance stages:
 
-1. **Stage 1 (Preliminary release monitor) — EXECUTED (29 November 2026).** Proposal
+1. **Stage 1 (Preliminary release monitor) - EXECUTED (29 November 2026).** Proposal
    `0xd14e120817bfd084d717dd230118014889c4909d51eb01ec3694a4255c102ce1` was executed at Ethereum
    block `26,523,513`
    ([execution tx](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)),
    upgrading `ReserveManager` to the Stage 1 release-history monitor.
-2. **Stage 2 (Core LMV proxy upgrades) — PROPOSED (`Pending`, voting opens 1 Dec 20:30 UTC).**
+2. **Stage 2 (Core LMV proxy upgrades) - ACTIVE (`1,000,000,000 GROVE FOR`).**
    Submitted on **30 November 2026 at 20:30 UTC** at Ethereum block `26,530,495`
    ([submission tx](https://etherscan.io/tx/0x6f4d05b8e61dcea66b2159c936fff929710afb71d95b80c137d2ef66c2671719),
    proposal ID `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b16678045728d1875373c1a`) under
-   `LMVReleaseGuardV2` (`0xF079…Ab88`, opening settlement liquidity `153,399.94 USDC`). Voting
-   opens **1 December 2026 (20:30 UTC)**, closes and can queue permissionlessly from
-   **3 December 2026 (20:30 UTC)**, and can execute from **5 December 2026 (20:30 UTC)**.
+   `LMVReleaseGuardV2` (`0xF079…Ab88`, opening settlement liquidity `153,399.94 USDC`), and voted
+   **FOR** on **1 December 2026 at 20:30 UTC** at Ethereum block `26,537,666`
+   ([vote tx](https://etherscan.io/tx/0x37832e6cbfbfab4e4fe66ae46dca82effd1fafae3821a5ef29263aed0507284a)).
+   Voting closes and the proposal can queue permissionlessly from **3 December 2026 (20:30 UTC)**,
+   with earliest execution from **5 December 2026 (20:30 UTC)**.
    **Until Stage 2 executes, the live proxies remain on their pre-LMV implementations and LMV-09 /
    LMV-18 remain Open on chain.**
 
@@ -203,6 +211,8 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 2 Dec | Base & BSC native Curve pool and multi-venue smart routing deployed to `forestroadvault.com` (`0e6a2575`, all Base/BSC switches held OFF pending post-Stage-2 execution windows). Operations Safe executed compliance allowlist updates for `BscRedeemComposer` ([`0x69f0…35cf`](https://etherscan.io/tx/0x69f0bed93485e5c1cde5ebe37ea1c9c8670e18efcf591bba88f028edf66135cf)) and Solana Day-0 Deposit & Redeem composers ([`0x731d…b397`](https://etherscan.io/tx/0x731dee8391f97c47e2ea3970279b10de4de3d5154d825ecc53209d07ee8fb397)). Solana Day-0 native bridge programs (`susdfr_rate_receiver` `3aGd4sDx…`, paused `susdfr_oft` `9sdSA6pd…`, SPL `sUSDfr` mint `9NEJopis…`, handed off to 5-day Squads v4 Vault `4GTKuxTk…zk4P7`) and four paused Ethereum Solana-bridge contracts (`0x4703…0347`, `0xca76…74CC`, `0x4b02…B266`, `0x3e81…7b0F`, Sourcify-verified) deployed ahead of timelocked governance `FRV-SOL-01`. |
+| 1 Dec | LMV Stage 2 core upgrade proposal `0x9392…3c1a` voted **FOR** (`1,000,000,000 GROVE`, [`0x3783…284a`](https://etherscan.io/tx/0x37832e6cbfbfab4e4fe66ae46dca82effd1fafae3821a5ef29263aed0507284a); earliest queue 3 Dec 20:30 UTC, earliest execute 5 Dec 20:30 UTC). Cross-chain proposals `FRV-BASE-02` Part 1 (`0x488d…35db`, [`0xfb8c…de38`](https://etherscan.io/tx/0xfb8cd3ce2835832dcb50510e0764b21940069c042a4b76777db4005a1118de38)) and `FRV-BSC-REDEEM-01` (`0xa3c6…21b4`, [`0x2da1…d35e`](https://etherscan.io/tx/0x2da17e982f2f248e72ca8765df64ae437bc5c99ce72da3a67113cf75dee5d35e)) submitted on Ethereum mainnet (earliest execution 6 Dec 20:32 UTC). Corrovera Security completed independent fix-check review of the post-Stage-2 US 30/360 accrual candidate (`0 C / 0 H / 0 M / 0 L`, held until after LMV Stage 2). |
 | 30 Nov | Renewables facility 16 originated and funded (`500,000 USDfr` mixed `6.00%` cash / `9.00%` PIK at `4.25%` LTV, maturing 30 November 2028, [`0x12ea…77f5`](https://etherscan.io/tx/0x12eac4a56e87f8de4d2fd00074aedc3fc608a91619484ba81440f3c32fc477f5)). Post-Facility-16 `LMVReleaseGuardV2` (`0xF079…Ab88`) deployed and Sourcify-verified `exact_match` ([`0xf307…9cc14`](https://etherscan.io/tx/0xf3079018dfcb58d35f3d930ac9233f561605d917976bbcc27ea5bd6433a9cc14)), and LMV Stage 2 core upgrade proposal `0x9392…3c1a` submitted on Ethereum mainnet ([`0x6f4d…1719`](https://etherscan.io/tx/0x6f4d05b8e61dcea66b2159c936fff929710afb71d95b80c137d2ef66c2671719); voting opens 1 Dec 20:30 UTC, earliest execution 5 Dec 20:30 UTC). |
 | 29 Nov | All three queued Ethereum governance proposals executed: Stage 1 release-history monitor ([`0x8344…6b3e`](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)), `FRV-BASE-01` Ethereum↔Base LayerZero bridge activation ([`0x54f5…c94d`](https://etherscan.io/tx/0x54f50185989deb70979f0519e46cb3e168850133fe2035ecc6910404227dc94d)), and `FRV-010` Digital Assets LTV and borrower-concentration updates ([`0x5ff3…5f7c`](https://etherscan.io/tx/0x5ff34e9f50e3b0c016845104c6da87ad77caca50d6e0cf506669a42d7c8c5f7c)). Global continuous live APY display deployed to `forestroadvault.com`. |
 | 25 Nov | Stage 1 governance proposal `0xd14e…2ce1` voted **FOR** (`1,000,000,000 GROVE`, [`0x1b3b...cd78`](https://etherscan.io/tx/0x1b3bfc20a54b8e57cde1dfb9d35d351cdcaa943c2a8ae896bd1cd1b92311cd78)). Pre-Stage-2 off-chain updates deployed and live-verified across all surfaces: audited `ee9b228a` liquidation bot (`HV-01` cold-relief `stateOverride` + `JO-08`; `FRV-NEW-02` retained Open in register pending independent Corrovera confirmation), activity-keeper catalog covering all 38 Stage 2 runtimes and 11 proxy transitions, queue keeper confirmed ready (`MAX_REQUESTS=10`, 8M settlement gas limit), `forestroadvault.com` Stage 2 fail-closed exit-freeze & cold-relief gas headroom, and `points.forestroadvault.com` Stage 2 `PointsModule` dual-implementation allowlist. |

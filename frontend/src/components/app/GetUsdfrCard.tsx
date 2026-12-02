@@ -23,6 +23,8 @@ import {bscBuyBuildEnabled} from "@/lib/bscBridge";
 import {primaryMintBuildEnabled} from "@/lib/bscPrimaryPolicy";
 import {BaseBuyPanel} from "@/components/app/BaseBuyPanel";
 import {baseBuyBuildEnabled, basePrimaryMintBuildEnabled} from "@/lib/baseBridge";
+import {SolanaBuyPanel} from "@/components/app/SolanaBuyPanel";
+import {solanaBuyBuildEnabled, solanaPrimaryMintBuildEnabled} from "@/lib/solanaBridge";
 
 type GetUsdfrTab = "buy" | "mint";
 
@@ -123,14 +125,16 @@ function GetUsdfrTabs({
   // Buy is selected on load for everyone. Most visitors are not KYC-verified, and nothing about
   // the connected wallet changes the default.
   const [tab, setTab] = useState<GetUsdfrTab>("buy");
-  const [origin, setOrigin] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const [origin, setOrigin] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const bscEnabled = bscBuyBuildEnabled();
   const baseEnabled = baseBuyBuildEnabled();
-  const anyBuyOrigin = bscEnabled || baseEnabled;
+  const solanaEnabled = solanaBuyBuildEnabled();
+  const anyBuyOrigin = bscEnabled || baseEnabled || solanaEnabled;
   const primaryEnabled = bscEnabled && primaryMintBuildEnabled();
   const basePrimaryEnabled = basePrimaryMintBuildEnabled();
-  const anyMintOrigin = primaryEnabled || basePrimaryEnabled;
-  const [mintOrigin, setMintOrigin] = useState<"ethereum" | "bsc" | "base">("ethereum");
+  const solanaPrimaryEnabled = solanaPrimaryMintBuildEnabled();
+  const anyMintOrigin = primaryEnabled || basePrimaryEnabled || solanaPrimaryEnabled;
+  const [mintOrigin, setMintOrigin] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const network = getBridgeNetwork();
   const baseId = useId();
   const titleId = `${baseId}-title`;
@@ -173,8 +177,8 @@ function GetUsdfrTabs({
     <div id="get-usdfr-card" className="panel app-action-card app-action-card--mint flex scroll-mt-24 flex-col p-6" data-viewport-replay="">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <h3 id={titleId} className="font-display text-[16px] font-semibold tracking-tight">
-          {(((bscEnabled && origin === "bsc") || (baseEnabled && origin === "base")) && tab === "buy") ||
-          (((primaryEnabled && mintOrigin === "bsc") || (basePrimaryEnabled && mintOrigin === "base")) && tab === "mint")
+          {(((bscEnabled && origin === "bsc") || (baseEnabled && origin === "base") || (solanaEnabled && origin === "solana")) && tab === "buy") ||
+          (((primaryEnabled && mintOrigin === "bsc") || (basePrimaryEnabled && mintOrigin === "base") || (solanaPrimaryEnabled && mintOrigin === "solana")) && tab === "mint")
             ? "Get sUSDfr"
             : "Get USDfr"}
         </h3>
@@ -219,10 +223,12 @@ function GetUsdfrTabs({
               <button type="button" aria-pressed={origin === "ethereum"} onClick={() => setOrigin("ethereum")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "ethereum" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.ethereumLabel}</button>
               {bscEnabled ? <button type="button" aria-pressed={origin === "bsc"} onClick={() => setOrigin("bsc")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "bsc" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.bscLabel}</button> : null}
               {baseEnabled ? <button type="button" aria-pressed={origin === "base"} onClick={() => setOrigin("base")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "base" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Base</button> : null}
+              {solanaEnabled ? <button type="button" aria-pressed={origin === "solana"} onClick={() => setOrigin("solana")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${origin === "solana" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Solana</button> : null}
             </div>
             <div hidden={origin !== "ethereum"} className={origin === "ethereum" ? "flex flex-1 flex-col" : undefined}>{ethereumPanel}</div>
             {bscEnabled ? <div hidden={origin !== "bsc"} className={origin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel active={tab === "buy" && origin === "bsc"} /></div> : null}
             {baseEnabled ? <div hidden={origin !== "base"} className={origin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel active={tab === "buy" && origin === "base"} /></div> : null}
+            {solanaEnabled ? <div hidden={origin !== "solana"} className={origin === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaBuyPanel active={tab === "buy" && origin === "solana"} /></div> : null}
           </>
         ) : ethereumPanel}
       </div>
@@ -239,6 +245,7 @@ function GetUsdfrTabs({
               <button type="button" aria-pressed={mintOrigin === "ethereum"} onClick={() => setMintOrigin("ethereum")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "ethereum" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.ethereumLabel}</button>
               {primaryEnabled ? <button type="button" aria-pressed={mintOrigin === "bsc"} onClick={() => setMintOrigin("bsc")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "bsc" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>{network.bscLabel}</button> : null}
               {basePrimaryEnabled ? <button type="button" aria-pressed={mintOrigin === "base"} onClick={() => setMintOrigin("base")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "base" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Base</button> : null}
+              {solanaPrimaryEnabled ? <button type="button" aria-pressed={mintOrigin === "solana"} onClick={() => setMintOrigin("solana")} className={`min-h-9 rounded-pill border px-3 py-2 text-[12px] ${mintOrigin === "solana" ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"}`}>Solana</button> : null}
             </div>
             <div hidden={mintOrigin !== "ethereum"}>
               <MintForm
@@ -251,6 +258,7 @@ function GetUsdfrTabs({
             </div>
             {primaryEnabled ? <div hidden={mintOrigin !== "bsc"} className={mintOrigin === "bsc" ? "flex flex-1 flex-col" : undefined}><BscBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "bsc"} /></div> : null}
             {basePrimaryEnabled ? <div hidden={mintOrigin !== "base"} className={mintOrigin === "base" ? "flex flex-1 flex-col" : undefined}><BaseBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "base"} /></div> : null}
+            {solanaPrimaryEnabled ? <div hidden={mintOrigin !== "solana"} className={mintOrigin === "solana" ? "flex flex-1 flex-col" : undefined}><SolanaBuyPanel mode="mint" active={tab === "mint" && mintOrigin === "solana"} /></div> : null}
           </>
         ) : (
           <MintForm

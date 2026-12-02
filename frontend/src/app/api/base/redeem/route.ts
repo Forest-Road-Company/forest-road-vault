@@ -1,4 +1,4 @@
-import {BRIDGE_RESPONSE_HEADERS, baseRouteGuard, loadBaseRedeemConfig} from "@/lib/baseFeatures.server";
+import {BRIDGE_RESPONSE_HEADERS, baseRouteGuard, loadBaseRedeemConfig, optionalBaseCurveDescriptor} from "@/lib/baseFeatures.server";
 import {bridgeJson} from "@/lib/bscBuyQuote";
 import {rpcProxyMethodNotAllowed} from "@/lib/rpcProxy.server";
 
@@ -18,8 +18,17 @@ export async function GET(request: Request) {
   }
   const refused = baseRouteGuard(request);
   if (refused) return refused;
+  const curveDesc = optionalBaseCurveDescriptor();
+  const curve = curveDesc
+    ? {
+        pool: curveDesc.pool,
+        adapter: curveDesc.adapter,
+        stableIndex: curveDesc.stableIndex,
+        susdfrIndex: curveDesc.susdfrIndex,
+      }
+    : undefined;
   return new Response(
-    bridgeJson({ok: true, bindings: c.bindings, redeem: c.redeem}),
+    bridgeJson({ok: true, bindings: c.bindings, redeem: c.redeem, ...(curve ? {curve} : {})}),
     {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
   );
 }

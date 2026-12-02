@@ -8,7 +8,7 @@ import {EXPECTED_CHAIN} from "@/lib/wagmi";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {bscBuyBuildEnabled, bscRedeemBuildEnabled} from "@/lib/bscBridge";
 import {primaryMintBuildEnabled} from "@/lib/bscPrimaryPolicy";
-import {BASE_BRIDGE, baseBuyBuildEnabled, baseRedeemBuildEnabled} from "@/lib/baseBridge";
+import {BASE_BRIDGE, baseBuyBuildEnabled, basePrimaryMintBuildEnabled, baseRedeemBuildEnabled} from "@/lib/baseBridge";
 
 export function NetworkBanner({
   walletChainId,
@@ -35,6 +35,10 @@ export function NetworkBanner({
     bscRedeemBuildEnabled() ? "redemption" : null,
   ].filter(Boolean).join(" and ");
   const baseFlows = baseBuyBuildEnabled() || baseRedeemBuildEnabled();
+  const baseFlowNames = [
+    baseBuyBuildEnabled() ? (basePrimaryMintBuildEnabled() ? "Buy or Mint 1:1 flow" : "purchase route") : null,
+    baseRedeemBuildEnabled() ? "redemption" : null,
+  ].filter(Boolean).join(" and ");
   const reportedChain = walletChainId ?? (chainId === undefined ? undefined : BigInt(chainId));
   if (!isConnected || reportedChain === undefined || reportedChain === BigInt(EXPECTED_CHAIN.id)) {
     return null;
@@ -54,7 +58,7 @@ export function NetworkBanner({
             {isBscContext
               ? `Use the ${network.bscLabel} ${bscFlowNames} below. ${network.ethereumLabel} minting, staking and redemption need ${network.testnet ? "a Sepolia" : "an Ethereum"} wallet connection.`
               : isBaseContext
-                ? "Read-only Base deployment details are shown below; Base wallet transactions are not enabled on this site yet. Minting, staking and redemption need an Ethereum wallet connection."
+                ? `Use the Base ${baseFlowNames} below. Ethereum minting, staking and redemption need an Ethereum wallet connection.`
                 : <>This build runs on {NETWORK_NAME}. Your wallet is on chain {reportedChain.toString()}.</>}
           </span>
         </p>

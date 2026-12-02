@@ -4,6 +4,15 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 2 December 2026 Multi-Chain Frontend, Status & Allowlist Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` | `0d68622711adcdafeb34531c8465f7392707b764` | Exact allowlisted export (`--scope frontend`, parked KYC routes and `frontend/src/lib/bscDeploymentManifest.test.ts` excluded, `UNDECIDED: 0`, `Secret scan: clean`). Includes Base & BSC native Curve pool and multi-venue smart routing (`PR #88`, `0e6a2575`), Solana Native Stack UI & API surfaces (`PR #81`, `53ad150f`, all switches default OFF), and the 2 December `/docs/status` refresh (`PR #89`, `0174c5cd`). |
+| `tools/frontend-env-from-manifest.mjs`, `tools/lib/bsc-deployment-manifest-lib.mjs`, `tools/lib/bsc-manifest-pin.mjs` | `0d68622711adcdafeb34531c8465f7392707b764` | Build-gate dependencies required by `frontend/package.json` `prebuild` (updated `bsc-manifest-pin.mjs` for BSC Phase 2 Round G2; zero secrets, deployer addresses, or private infrastructure identifiers). |
+
+Standalone verification inside this public repository tree (`0d686227`): `tsc --noEmit` (`0`), `eslint` (`0`), Vitest **`169/169` runnable files (`2,500/2,500` runnable tests PASS**; `baseAbiSync.test.ts` and `bscAbiSync.test.ts` cleanly skip when withheld `base-bridge/out` and `bsc-bridge/out` are absent), `prebuild` manifest gate PASS, production webpack build (`62/62` static pages) + `check-bundle-rpc-secrets --expect-proxy` (`0` matches across `189` static files), and **`42/42` server route integration tests** PASS. Secret/allowlist scan: `0` leaks.
+
 ## 30 November 2026 Frontend & Build-Gate Refresh
 
 | Surface | Private Source Commit | Scope & Transformation |
