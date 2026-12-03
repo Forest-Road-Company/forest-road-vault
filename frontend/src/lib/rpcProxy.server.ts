@@ -87,6 +87,9 @@ export const RPC_PROXY_MAX_MORPHO_LOG_BLOCK_SPAN = 10_000n;
 export const RPC_PROXY_MIN_CALL_GAS = 21_000n;
 export const RPC_PROXY_MAX_CALL_GAS = 5_000_000n;
 export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
+/** Covers up to 36 facilities in useBookFacilities' single atomic aggregate3 read (within 32 KiB calldata cap). */
+export const RPC_PROXY_MAX_MULTICALL_CALLS = 160;
+const MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR = toFunctionSelector("getCurrentBlockTimestamp()").toLowerCase();
 export const RPC_PROXY_MAINNET_MIN_HISTORY_BLOCK = 25_000_000n;
 export const RPC_PROXY_MAX_LOG_ADDRESSES = 8;
 export const RPC_PROXY_MAX_TOPIC_ENTRIES = 16;
@@ -1206,17 +1209,21 @@ function targetCallDataAllowed(
       const decoded = decodeFunctionData({abi: multicall3Abi, data: hexData});
       if (decoded.functionName !== "aggregate3") return false;
       const calls = decoded.args[0];
-      if (!Array.isArray(calls) || calls.length === 0 || calls.length > 64) return false;
+      if (!Array.isArray(calls) || calls.length === 0 || calls.length > RPC_PROXY_MAX_MULTICALL_CALLS) return false;
       return calls.every((c) => {
         const innerTarget = c?.target?.toLowerCase();
         const innerData = c?.callData;
         if (
           !innerTarget ||
-          innerTarget === MULTICALL3_MAINNET ||
           innerTarget === TREASURY_SAFE_MAINNET ||
           typeof innerData !== "string"
         ) {
           return false;
+        }
+        // Permit only the non-recursive 4-byte getCurrentBlockTimestamp() leaf used by
+        // useBookFacilities to pin valuation freshness to the exact multicall block.
+        if (innerTarget === MULTICALL3_MAINNET) {
+          return innerData.toLowerCase() === MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR;
         }
         return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1, undefined);
       });
