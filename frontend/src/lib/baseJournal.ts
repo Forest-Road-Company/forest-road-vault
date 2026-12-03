@@ -201,16 +201,9 @@ function trimRecords<T>(items: T[], isTerminal: (item: T) => boolean): T[] {
   return copy;
 }
 
-export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent?: boolean}): BaseBuyJournalRecord[] {
-  const key = account.toLowerCase();
-  const storage = safeStorage();
-  if (options?.fromStorageEvent) {
-    buyMemoryFallback.delete(key);
-  } else {
-    const fb = buyMemoryFallback.get(key);
-    if (fb && fb.storage === storage) return [...fb.records];
-  }
+function readStorageBuyRecords(storage: Storage | null, account: Address): BaseBuyJournalRecord[] {
   if (!storage) return [];
+  const key = account.toLowerCase();
   try {
     const raw = storage.getItem(baseBuyStorageKey(account));
     if (!raw) return [];
@@ -223,6 +216,55 @@ export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent
   } catch {
     return [];
   }
+}
+
+function readStorageRedeemRecords(storage: Storage | null, account: Address): BaseRedeemJournalRecord[] {
+  if (!storage) return [];
+  const key = account.toLowerCase();
+  try {
+    const raw = storage.getItem(baseRedeemStorageKey(account));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(parseRedeemRecord)
+      .filter((x): x is BaseRedeemJournalRecord => x !== null && x.account.toLowerCase() === key)
+      .slice(0, MAX_RECORDS);
+  } catch {
+    return [];
+  }
+}
+
+function mergeRecordSnapshots<T extends {txHash: Hex}>(
+  storageRecords: readonly T[],
+  fallbackRecords: readonly T[],
+  merge: (prev: T | undefined, incoming: T) => T,
+): T[] {
+  const byHash = new Map<string, T>();
+  const order: string[] = [];
+  for (const item of fallbackRecords) {
+    const h = item.txHash.toLowerCase();
+    if (!byHash.has(h)) order.push(h);
+    byHash.set(h, merge(byHash.get(h), item));
+  }
+  for (const item of storageRecords) {
+    const h = item.txHash.toLowerCase();
+    if (!byHash.has(h)) order.push(h);
+    byHash.set(h, merge(byHash.get(h), item));
+  }
+  return order.map((h) => byHash.get(h)!);
+}
+
+export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent?: boolean}): BaseBuyJournalRecord[] {
+  const key = account.toLowerCase();
+  const storage = safeStorage();
+  if (options?.fromStorageEvent) {
+    buyMemoryFallback.delete(key);
+  } else {
+    const fb = buyMemoryFallback.get(key);
+    if (fb && fb.storage === storage) return [...fb.records];
+  }
+  return readStorageBuyRecords(storage, account);
 }
 
 function mergeBuyRecords(prev: BaseBuyJournalRecord | undefined, incoming: BaseBuyJournalRecord): BaseBuyJournalRecord {
@@ -261,8 +303,12 @@ function mergeRedeemRecords(prev: BaseRedeemJournalRecord | undefined, incoming:
 export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalRecord[] {
   const key = record.account.toLowerCase();
   const storage = safeStorage();
-  // CRV-FC-14: Re-read latest cross-tab localStorage snapshot before merging so concurrent tabs cannot clobber each other.
-  const latest = storage ? loadBaseBuyRecords(record.account, {fromStorageEvent: true}) : loadBaseBuyRecords(record.account);
+  // CRV-FC-14 / CRV-FC2-09: Merge fresh cross-tab localStorage snapshot WITH existing in-memory fallback
+  // records by txHash, and delete the memory fallback ONLY after `storage.setItem` succeeds.
+  const storageSnapshot = readStorageBuyRecords(storage, record.account);
+  const fb = buyMemoryFallback.get(key);
+  const fallbackRecords = fb && fb.storage === storage ? fb.records : [];
+  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeBuyRecords);
   const prior = latest.find((item) => item.txHash.toLowerCase() === record.txHash.toLowerCase());
   const existing = latest.filter((item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase());
   const merged = mergeBuyRecords(prior, record);
@@ -283,7 +329,10 @@ export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalR
 export function removeBaseBuyRecord(account: Address, txHash: Hex): BaseBuyJournalRecord[] {
   const key = account.toLowerCase();
   const storage = safeStorage();
-  const latest = storage ? loadBaseBuyRecords(account, {fromStorageEvent: true}) : loadBaseBuyRecords(account);
+  const storageSnapshot = readStorageBuyRecords(storage, account);
+  const fb = buyMemoryFallback.get(key);
+  const fallbackRecords = fb && fb.storage === storage ? fb.records : [];
+  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeBuyRecords);
   const next = latest.filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   if (storage) {
     try {
@@ -307,25 +356,16 @@ export function loadBaseRedeemRecords(account: Address, options?: {fromStorageEv
     const fb = redeemMemoryFallback.get(key);
     if (fb && fb.storage === storage) return [...fb.records];
   }
-  if (!storage) return [];
-  try {
-    const raw = storage.getItem(baseRedeemStorageKey(account));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(parseRedeemRecord)
-      .filter((x): x is BaseRedeemJournalRecord => x !== null && x.account.toLowerCase() === key)
-      .slice(0, MAX_RECORDS);
-  } catch {
-    return [];
-  }
+  return readStorageRedeemRecords(storage, account);
 }
 
 export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedeemJournalRecord[] {
   const key = record.account.toLowerCase();
   const storage = safeStorage();
-  const latest = storage ? loadBaseRedeemRecords(record.account, {fromStorageEvent: true}) : loadBaseRedeemRecords(record.account);
+  const storageSnapshot = readStorageRedeemRecords(storage, record.account);
+  const fb = redeemMemoryFallback.get(key);
+  const fallbackRecords = fb && fb.storage === storage ? fb.records : [];
+  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeRedeemRecords);
   const prior = latest.find((item) => item.txHash.toLowerCase() === record.txHash.toLowerCase());
   const existing = latest.filter((item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase());
   const merged = mergeRedeemRecords(prior, record);
@@ -346,7 +386,10 @@ export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedee
 export function removeBaseRedeemRecord(account: Address, txHash: Hex): BaseRedeemJournalRecord[] {
   const key = account.toLowerCase();
   const storage = safeStorage();
-  const latest = storage ? loadBaseRedeemRecords(account, {fromStorageEvent: true}) : loadBaseRedeemRecords(account);
+  const storageSnapshot = readStorageRedeemRecords(storage, account);
+  const fb = redeemMemoryFallback.get(key);
+  const fallbackRecords = fb && fb.storage === storage ? fb.records : [];
+  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeRedeemRecords);
   const next = latest.filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   if (storage) {
     try {

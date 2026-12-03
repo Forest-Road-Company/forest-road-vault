@@ -5,6 +5,7 @@
 import {decodeFunctionResult, keccak256, type Address, type Hex} from "viem";
 import {
   BASE_BRIDGE,
+  BASE_MAINNET_PIN,
   CURVE_RATE_ADAPTER_ABI,
   CURVE_STABLESWAP_NG_ABI,
   baseAddress,
@@ -159,11 +160,18 @@ function expectedCurveMetadata(expected: ExpectedCurvePool): {
   return {stableDecimals, susdfrDecimals: 18, stableSymbol, susdfrSymbol: "sUSDfr"};
 }
 
-/** Browser-side re-verification of every quote field and exact `exchange(i, j, dx, min_dy, receiver)` calldata. */
+const CURVE_ZERO_BLOCK_HASH = /^0x0{64}$/;
+const CURVE_MIN_MAINNET_BLOCK: Record<8453 | 56, bigint> = {
+  8453: BigInt(BASE_MAINNET_PIN.baseStartBlock),
+  56: 132_616_430n,
+};
+
+/** Browser-side re-verification of every quote field, block freshness, and exact `exchange(i, j, dx, min_dy, receiver)` calldata. */
 export function assertCurveSwapQuote(
   q: CurveSwapQuote,
   expected: ExpectedCurvePool,
   input: CurveSwapQuoteInput,
+  timing?: {requestedAt?: number; now?: number},
 ): void {
   const meta = expectedCurveMetadata(expected);
   const expectedI = input.direction === "buy" ? expected.stableIndex : expected.susdfrIndex;
@@ -179,6 +187,33 @@ export function assertCurveSwapQuote(
       Number.isSafeInteger(q.expiresAt) &&
       q.expiresAt - q.createdAt === CURVE_QUOTE_LIFETIME_MS,
     "The Curve swap quote expired. Refresh and review it again.",
+  );
+  // CRV-FC2-08: enforce non-zero block hash, pinned mainnet start-block floor, and real-time block-timestamp window.
+  requireThat(
+    typeof q.block.hash === "string" &&
+      /^0x[0-9a-fA-F]{64}$/.test(q.block.hash) &&
+      !CURVE_ZERO_BLOCK_HASH.test(q.block.hash),
+    "The Curve swap quote block hash is invalid.",
+  );
+  requireThat(
+    q.block.number >= CURVE_MIN_MAINNET_BLOCK[expected.chainId],
+    "The Curve swap quote block precedes the verified deployment start block.",
+  );
+  const anchorFromValidUntil =
+    typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
+      ? q.validUntil - CURVE_QUOTE_LIFETIME_MS
+      : undefined;
+  const minAnchorMs = timing?.requestedAt ?? anchorFromValidUntil ?? q.createdAt;
+  const maxAnchorMs = timing?.now ?? (anchorFromValidUntil !== undefined ? q.validUntil! : q.createdAt);
+  requireThat(
+    Number.isSafeInteger(minAnchorMs) && Number.isSafeInteger(maxAnchorMs) && maxAnchorMs >= minAnchorMs,
+    "The Curve swap quote clock bounds are invalid.",
+  );
+  const minBlockSec = BigInt(Math.floor(minAnchorMs / 1000) - 180);
+  const maxBlockSec = BigInt(Math.floor(maxAnchorMs / 1000) + 60);
+  requireThat(
+    q.block.timestamp >= minBlockSec && q.block.timestamp <= maxBlockSec,
+    "The Curve swap quote block timestamp is outside acceptable real-time bounds.",
   );
   requireThat(
     q.version === 1 &&
@@ -198,7 +233,8 @@ export function assertCurveSwapQuote(
       q.amountIn === input.amountIn &&
       q.slippageBps === input.slippageBps &&
       q.expectedOut > 0n &&
-      q.oracleRate18 > 0n,
+      q.oracleRate18 > 0n &&
+      q.oracleRate18 <= 1_000_000n * 10n ** 18n,
     "The Curve swap quote no longer matches the selected pool or amount. Refresh the quote.",
   );
   const recomputedMin = curveMinOut(q.expectedOut, input.slippageBps);
@@ -478,7 +514,7 @@ export function parseCurveSwapQuote(
     expiresAt: v.expiresAt as number,
     validUntil: requestedAt + CURVE_QUOTE_LIFETIME_MS,
   };
-  assertCurveSwapQuote(quote, expected, input);
+  assertCurveSwapQuote(quote, expected, input, {requestedAt, now});
   assertCurveQuoteLive(quote.validUntil, now);
   return quote;
 }

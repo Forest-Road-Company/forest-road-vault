@@ -53,6 +53,7 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
       {label: "BscBuyComposer (ETH)", address: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7", explorerBase: "https://etherscan.io"},
       {label: "BscRedeemComposer (ETH, staged)", address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C", explorerBase: "https://etherscan.io"},
       {label: "Curve sUSDfr/USDT pool (BSC)", address: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec", explorerBase: "https://bscscan.com"},
+      {label: "Curve rate adapter (BSC)", address: "0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29", explorerBase: "https://bscscan.com"},
       {label: "Morpho oracle (BSC, staged)", address: "0x1A3150863f5D95630847b540D276987496BbB645", explorerBase: "https://bscscan.com"},
       {label: "Rate feed (BSC, staged)", address: "0x5E89ccd6002c2782498156A34f090a033f12b869", explorerBase: "https://bscscan.com"},
     ],
@@ -68,6 +69,7 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
       {label: "BaseCctpBuyComposer (ETH)", address: "0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f", explorerBase: "https://etherscan.io"},
       {label: "BaseRedeemComposer (ETH, awaiting gas bump)", address: "0x035297Eff0e3512353CE14603aD5D058D6A208c8", explorerBase: "https://etherscan.io"},
       {label: "Curve sUSDfr/USDC pool (Base)", address: "0xe2E00C00909e0850BF2b0521379fDf394718D240", explorerBase: "https://basescan.org"},
+      {label: "Curve rate adapter (Base)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://basescan.org"},
       {label: "Morpho oracle (Base, live)", address: "0x69Ea1f34C145dF1a09A928b9B0dBb40cd67aCe78", explorerBase: "https://basescan.org"},
       {label: "Rate feed (Base, live)", address: "0xAbDf9914F0Df50829aBDb0704ca99A9413F14044", explorerBase: "https://basescan.org"},
     ],
@@ -80,6 +82,7 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
     entries: [
       {label: "SPL sUSDfr mint (Solana)", address: "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu", explorerBase: "https://solscan.io", pathPrefix: "token"},
       {label: "susdfr_oft program (Solana, paused)", address: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "OFT Store PDA (Solana)", address: "4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "susdfr_rate_receiver program (Solana)", address: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "RateState PDA (Solana)", address: "6Go5nHReVJbKzkuu2XbxQvSa5BvonaAxqgjMXQqf6fMP", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "5-day Squads v4 Vault (Solana)", address: "4GTKuxTkBEedqaNzL6uvfKJtgmFgmsyyD8SJpySzk4P7", explorerBase: "https://solscan.io", pathPrefix: "account"},

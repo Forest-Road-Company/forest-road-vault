@@ -1,7 +1,7 @@
 /** Two-chain, read-only preparation of a BNB Chain redemption, and the browser's local re-derivation of the exact
  *  transaction from the quote. Every amount is an integer in its named units (see `bscRedeem.ts`). */
 import {decodeErrorResult, encodePacked, formatUnits, keccak256, parseAbi, type Address, type Hex} from "viem";
-import {BRIDGE, BRIDGE_VIEW_ABI, STARGATE_ABI, address, recipientWord, uint, type BridgeBindings, type SendParam} from "./bscBridge";
+import {BRIDGE, BRIDGE_VIEW_ABI, MAINNET_VAULT_PROXY_CODE_HASH, STARGATE_ABI, address, recipientWord, uint, type BridgeBindings, type SendParam} from "./bscBridge";
 import {BRIDGE_V3_QUOTER_ABI, bridgeJson, type BridgeHead, type BridgeReader} from "./bscBuyQuote";
 import {OFT_OPTIONS_ABI, OptionsNotEnforced, REDEEM, REDEEM_COMPOSER_BINDINGS, REDEEM_ERRORS_ABI, REDEEM_QUEUE_ABI, REDEEM_VIEW_ABI, assertComposerRecipient, assertMinReturnCredit, assertTerms,
   ethereumShares, floorUsdt, parAdvice, pricePerUsdfr, redeemOptionsFor, redeemSendParam, redeemableShares, type RedeemOptions, type RedeemTerms} from "./bscRedeem";
@@ -169,8 +169,16 @@ export function assertRedeemQuote(
 ) {
   requireThat(Number.isSafeInteger(q.createdAt) && Number.isSafeInteger(q.expiresAt) && q.expiresAt - q.createdAt === REDEEM.quoteLifetimeMs,
     "The redemption quote expired. Refresh and review it again.");
-  // CRV-FC-10: enforce positive block numbers and real-time block-timestamp freshness bounds matching Base quotes.
-  requireThat(q.ethereumBlock.number > 0n && q.bscBlock.number > 0n, "The redemption quote block numbers are invalid.");
+  // CRV-FC-10 / CRV-FC2-08: enforce pinned mainnet deployment start-block floors, non-zero block hashes, and real-time timestamp bounds.
+  const BSC_REDEEM_ETH_MIN_BLOCK = 26_378_419n;
+  const BSC_REDEEM_BSC_MIN_BLOCK = 132_616_430n;
+  requireThat(
+    q.ethereumBlock.number >= BSC_REDEEM_ETH_MIN_BLOCK &&
+      q.bscBlock.number >= BSC_REDEEM_BSC_MIN_BLOCK &&
+      !/^0x0{64}$/.test(q.ethereumBlock.hash) &&
+      !/^0x0{64}$/.test(q.bscBlock.hash),
+    "The redemption quote block numbers or hashes are invalid.",
+  );
   const anchorFromValidUntil =
     typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
       ? q.validUntil - REDEEM.quoteLifetimeMs
@@ -229,14 +237,16 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
   requireThat(!jurisdictionBlocked && !blockedBsc, "This wallet is subject to a compliance hold. Nothing was prepared.");
   requireThat(kycOwner, "This wallet is not KYC-verified on Ethereum. The redemption contract admits only KYC-verified owners to the queue, so it would hold your sUSDfr instead. Complete KYC before redeeming this way.");
   const {minReturnCredit} = await verifyComposer(eth, composer, config.redeem.composerCodeHash, b, e.number);
-  // CRV-FC-08: Verify EOA bytecode on BOTH BNB Chain and Ethereum (closing EIP-7702 parity with Base CRV-WEB-20).
-  const [adapterCode, oftCode, bscAccountCode, ethAccountCode] = await Promise.all([
+  // CRV-FC-08 / CRV-FC2-12: Verify EOA bytecode on BOTH BNB Chain and Ethereum plus pinned mainnet vault proxy codehash.
+  const [adapterCode, oftCode, vaultCode, bscAccountCode, ethAccountCode] = await Promise.all([
     eth.code(b.adapter, e.number),
     bsc.code(b.oft, s.number),
+    eth.code(B.vault, e.number),
     bsc.code(input.account, s.number),
     eth.code(input.account, e.number),
   ]);
   requireThat(adapterCode && oftCode && same(keccak256(adapterCode), b.codeHashes.adapter) && same(keccak256(oftCode), b.codeHashes.oft), "The share bridge's code changed.");
+  requireThat(vaultCode && vaultCode !== "0x" && same(keccak256(vaultCode), MAINNET_VAULT_PROXY_CODE_HASH), "The Ethereum vault proxy code changed.");
   requireThat(
     (!bscAccountCode || bscAccountCode === "0x") && (!ethAccountCode || ethAccountCode === "0x"),
     "This flow supports standard wallets only. A smart-contract wallet on BNB Chain or Ethereum could not act for itself across chains.",

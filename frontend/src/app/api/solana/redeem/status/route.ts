@@ -61,12 +61,14 @@ async function readOptionalSolanaSlot(
 
 /**
  * Batch-checks Circle's Solana `used_nonce` PDAs across all non-zero event nonces via
- * `getMultipleAccounts` (`commitment: "finalized"`, independent 5s timeout per CRV-WEB-26)
- * so already-delivered transfers only report terminal `solanaDelivered` once finalized on Solana.
+ * `getMultipleAccounts` (`commitment: "finalized"`, `minContextSlot` pinned to pre-read finalized slot
+ * per CRV-FC2-07, independent 5s timeout per CRV-WEB-26) so lagged RPC nodes cannot report delivered
+ * transfers as expired and terminal `solanaDelivered` only reports once finalized on Solana.
  */
 async function checkSolanaUsedNoncesBatch(
   safeUrl: string | null,
   eventNonces: readonly string[],
+  minSlot: bigint | undefined,
   clientSignal: AbortSignal,
 ): Promise<Map<string, boolean>> {
   const deliveredMap = new Map<string, boolean>();
@@ -74,6 +76,10 @@ async function checkSolanaUsedNoncesBatch(
   const uniqueNonces = [...new Set(eventNonces.filter((n) => !ZERO_HASH_RE.test(n)))];
   if (uniqueNonces.length === 0) return deliveredMap;
   const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(OPTIONAL_SOLANA_RPC_TIMEOUT_MS)]);
+  const rpcOpts: Record<string, unknown> = {encoding: "base64", commitment: "finalized"};
+  if (minSlot !== undefined && minSlot <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    rpcOpts.minContextSlot = Number(minSlot);
+  }
   try {
     for (let i = 0; i < uniqueNonces.length; i += MULTI_ACCOUNT_BATCH_SIZE) {
       const slice = uniqueNonces.slice(i, i + MULTI_ACCOUNT_BATCH_SIZE);
@@ -81,10 +87,16 @@ async function checkSolanaUsedNoncesBatch(
       const res = await forwardSolanaReadRpc(
         safeUrl,
         "getMultipleAccounts",
-        [pdas, {encoding: "base64", commitment: "finalized"}],
+        [pdas, rpcOpts],
         undefined,
         signal,
       );
+      if (minSlot !== undefined && res && typeof res === "object") {
+        const ctxSlot = (res as {context?: {slot?: unknown}}).context?.slot;
+        if (typeof ctxSlot === "number" && Number.isSafeInteger(ctxSlot) && BigInt(ctxSlot) < minSlot) {
+          return new Map();
+        }
+      }
       const values = res && typeof res === "object" && Array.isArray((res as {value?: unknown}).value)
         ? (res as {value: unknown[]}).value
         : null;
@@ -99,14 +111,46 @@ async function checkSolanaUsedNoncesBatch(
         } else if (isValidSolanaUsedNonceAccount(acct)) {
           deliveredMap.set(slice[j]!, true);
         }
-        // CRV-FC-11: Leave malformed non-null RPC account objects unset (undefined) so unfinalized
-        // Fast Transfers fail CLOSED to "pending" instead of falsely reporting "expired".
+        // CRV-FC-11 / CRV-FC2-07: Leave malformed or discriminator-mismatched non-null RPC account
+        // objects unset (undefined) so unfinalized Fast Transfers fail CLOSED to "pending".
       }
     }
   } catch {
     return new Map();
   }
   return deliveredMap;
+}
+
+const EXACT_BURN_MSG_HEX_RE = /^0x[0-9a-f]{752}$/;
+
+/**
+ * CRV-FC2-07: Returns true ONLY when an Iris row rejected by `parseAndVerifySolanaIrisMessage` is
+ * positively decoded as an exact 376-byte BurnMessageV2 belonging to a provably foreign destination
+ * domain or Ethereum composer. Every other rejected row (missing, `"0x"`, truncated, oversized,
+ * zero-nonce, malformed attestation, etc. — regardless of `rec.status === "complete"`) fails CLOSED
+ * into `pendingUnindexed = true` so multi-chunk payouts never prematurely report terminal `"complete"`.
+ */
+function isProvablyForeignSolanaIrisRow(item: unknown, expectedEthereumComposer: string): boolean {
+  if (!item || typeof item !== "object") return false;
+  const rec = item as Record<string, unknown>;
+  const msgStr = typeof rec.message === "string" ? rec.message.trim().toLowerCase() : "";
+  if (!EXACT_BURN_MSG_HEX_RE.test(msgStr)) return false;
+  const u32At = (byteOffset: number): number =>
+    Number.parseInt(msgStr.slice(2 + byteOffset * 2, 2 + byteOffset * 2 + 8), 16);
+  const wordAt = (byteOffset: number): string =>
+    `0x${msgStr.slice(2 + byteOffset * 2, 2 + byteOffset * 2 + 64)}`;
+  const version = u32At(0);
+  const sourceDomain = u32At(4);
+  const destDomain = u32At(8);
+  const nonce = wordAt(12);
+  const burnVersion = u32At(148);
+  const messageSender = wordAt(248);
+  if (version !== 1 || burnVersion !== 1 || sourceDomain !== SOLANA_BRIDGE.ethereumCctpDomain) {
+    return false;
+  }
+  if (ZERO_HASH_RE.test(nonce)) return false;
+  const expectedComposerWord = `0x${"0".repeat(24)}${expectedEthereumComposer.toLowerCase().replace(/^0x/, "")}`;
+  return destDomain !== SOLANA_BRIDGE.solanaCctpDomain || messageSender !== expectedComposerWord;
 }
 
 /**
@@ -194,25 +238,22 @@ export async function GET(request: Request) {
       );
       if (prelim) {
         prelimPairs.push({raw: item, entry: prelim});
-      } else if (item && typeof item === "object") {
-        const rec = item as Record<string, unknown>;
-        const msgStr = typeof rec.message === "string" ? rec.message.trim().toLowerCase() : "";
-        // CRV-FC-11: Treat missing, empty, placeholder "0x", or unparseable/truncated message payloads
-        // on non-complete Iris rows as pendingUnindexed so partial multi-chunk settlements stay pending.
-        const msgUnindexed =
-          rec.message === null ||
-          rec.message === undefined ||
-          msgStr === "" ||
-          msgStr === "0x" ||
-          !/^0x([0-9a-f]{2}){188,}$/.test(msgStr);
-        if (rec.status !== "complete" && msgUnindexed) pendingUnindexed = true;
+      } else if (!isProvablyForeignSolanaIrisRow(item, cfg.bindings.ethereumRedeemComposer)) {
+        // CRV-FC2-07: Fail closed for EVERY unverified Iris row (regardless of `rec.status`) unless
+        // positively decoded as an exact 376-byte BurnMessageV2 for a foreign domain or composer.
+        pendingUnindexed = true;
       }
     }
 
     // Second pass: batch-check Solana `used_nonce` PDAs with an independent 5s timeout (CRV-WEB-26)
-    // so a stalled optional Solana RPC cannot abort a completed Circle Iris lookup into HTTP 502.
+    // and `minContextSlot` pinned to `currentSolanaSlot` (CRV-FC2-07).
     const noncesToCheck = prelimPairs.map((p) => p.entry.eventNonce);
-    const deliveredMap = await checkSolanaUsedNoncesBatch(safeSolanaRpcUrl, noncesToCheck, request.signal);
+    const deliveredMap = await checkSolanaUsedNoncesBatch(
+      safeSolanaRpcUrl,
+      noncesToCheck,
+      currentSolanaSlot,
+      request.signal,
+    );
 
     const verified: VerifiedSolanaIrisEntry[] = [];
     for (const pair of prelimPairs) {

@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {encodeAbiParameters, encodeErrorResult, encodeEventTopics, type Address, type Hex} from "viem";
-import {COMPOSER, GUID, NOW, OWNER, healthyChains} from "@/test/fixtures/bscRedeem";
+import {BSC_HEAD, COMPOSER, ETH_HEAD, GUID, NOW, OWNER, healthyChains} from "@/test/fixtures/bscRedeem";
 import {STARGATE_ABI} from "./bscBridge";
 import {bridgeJson} from "./bscBuyQuote";
 import {BSC_USDT_POOL, OFT_SEND_ABI, REDEEM, REDEEM_COMPOSER_BINDINGS as B, REDEEM_ERRORS_ABI, REDEEM_EVENTS_ABI} from "./bscRedeem";
@@ -17,13 +17,13 @@ afterEach(() => vi.restoreAllMocks());
 
 function oftSentLog(oft: Address, from: Address = OWNER, dstEid = 30101): RawLog {
   return {address: oft, topics: encodeEventTopics({abi: OFT_SEND_ABI, eventName: "OFTSent", args: {guid: GUID, fromAddress: from}}) as Hex[],
-    data: encodeAbiParameters([{type: "uint32"}, {type: "uint256"}, {type: "uint256"}], [dstEid, 10n ** 19n, 10n ** 19n]), transactionHash: TX, blockNumber: 1_900n};
+    data: encodeAbiParameters([{type: "uint32"}, {type: "uint256"}, {type: "uint256"}], [dstEid, 10n ** 19n, 10n ** 19n]), transactionHash: TX, blockNumber: BSC_HEAD - 100n};
 }
 type Setup = ReturnType<typeof healthyChains> & {r: RedeemStatusReader; logs: RawLog[]; receipt: Awaited<ReturnType<RedeemStatusReader["bscReceipt"]>>};
 function setup(state = 2, extra: {seen?: bigint; remaining?: bigint; claimable?: bigint; market?: boolean; credit?: bigint} = {}): Setup {
   const c = healthyChains() as Setup;
   c.logs = [];
-  c.receipt = {status: "success", from: OWNER, to: c.config.bindings.oft, blockNumber: 1_900n, blockHash: `0x${"aa".repeat(32)}`, logs: [oftSentLog(c.config.bindings.oft)]};
+  c.receipt = {status: "success", from: OWNER, to: c.config.bindings.oft, blockNumber: BSC_HEAD - 100n, blockHash: `0x${"aa".repeat(32)}`, logs: [oftSentLog(c.config.bindings.oft)]};
   c.eth.set(COMPOSER, "requests", [OWNER, state, 50, 50, true, 10n ** 25n, 7n, extra.credit ?? 6n * 10n ** 14n, state === 3 ? RETURN_GUID : ZERO32, state === 3 ? 10_407_280n : 0n, state === 3 ? 10_386_465n : 0n]);
   c.eth.set(COMPOSER, "minUsdtPerUsdfr", REDEEM.maxFloor).set(COMPOSER, "soldAtMarket", extra.market ?? false).set(COMPOSER, "settledSeenAt", extra.seen ?? 0n);
   c.eth.set(B.queue, "request", [COMPOSER, extra.remaining ?? 0n, extra.claimable ?? 104n * 10n ** 17n, 3n, 500n]).set(B.queue, "eligibleToSettleAt", 600n);
@@ -41,7 +41,7 @@ describe("source on BNB Chain", () => {
   it("is pending until the receipt exists, then confirming for 20 blocks", async () => {
     const c = setup(); c.receipt = null;
     expect((await readRedeemStatus(c.config, byTx, c.r)).source).toEqual({hash: TX, status: "pending"});
-    const c2 = setup(); c2.bsc.head = {...c2.bsc.head, number: 1_900n + BSC_CONFIRMATIONS - 1n};
+    const c2 = setup(); c2.bsc.head = {...c2.bsc.head, number: BSC_HEAD - 100n + BSC_CONFIRMATIONS - 1n};
     const s = await readRedeemStatus(c2.config, byTx, c2.r);
     expect(s.source?.status).toBe("confirming");
     expect(s.guid).toBe(GUID);
@@ -128,11 +128,11 @@ describe("delivery on BNB Chain", () => {
     data: encodeAbiParameters([{type: "uint32"}, {type: "uint256"}], [30101, 10_386_465n])});
   it("finds the completion, the BNB Chain block of that time, and the Stargate receipt", async () => {
     const c = setup(3);
-    c.logs.push(completion(900n), received(1_950n));
+    c.logs.push(completion(ETH_HEAD - 100n), received(BSC_HEAD - 50n));
     const s = await readRedeemStatus(c.config, byGuid, c.r);
-    expect(s.delivery).toEqual({hash: `0x${"de".repeat(32)}`, amount: 10_386_465n, block: 1_950n});
+    expect(s.delivery).toEqual({hash: `0x${"de".repeat(32)}`, amount: 10_386_465n, block: BSC_HEAD - 50n});
     expect(displayPhase(s)).toBe("delivered-par");
-    expect(s.cursor.completionBlock).toBe(900n);
+    expect(s.cursor.completionBlock).toBe(ETH_HEAD - 100n);
   });
   it("advances bounded cursors without claiming delivery, and resumes from them", async () => {
     const c = setup(3, {market: true});
@@ -140,11 +140,11 @@ describe("delivery on BNB Chain", () => {
     expect(first.delivery).toBeNull();
     expect(first.cursor.completionBlock).toBeUndefined();
     // CRV-WEB-23: ETH_FINALITY_LAG = 2n keeps the resumed cursor safely behind unconfirmed head blocks.
-    expect(first.cursor.ethFrom).toBe(999n);
+    expect(first.cursor.ethFrom).toBe(ETH_HEAD - 1n);
     expect(displayPhase(first)).toBe("completed-market");
-    c.logs.push(completion(950n, true));
+    c.logs.push(completion(ETH_HEAD - 50n, true));
     const second = await readRedeemStatus(c.config, {...byGuid, cursor: {}}, c.r);
-    expect(second.cursor.completionBlock).toBe(950n);
+    expect(second.cursor.completionBlock).toBe(ETH_HEAD - 50n);
     expect(second.cursor.bscFrom).toBeDefined();
     // CRV-WEB-23: BSC_FINALITY_LAG = 15n keeps the resumed cursor behind shallow BSC reorgs.
     expect(second.cursor.bscFrom).toBe(c.bsc.head.number - 15n + 1n);

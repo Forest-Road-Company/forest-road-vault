@@ -10,7 +10,7 @@
  *   `read(address, abi, name, args, block)` calls by `(address, calldata/slot, blockNumber)` for
  *   the lifetime of that single request; rejected promises are evicted immediately.
  */
-import {encodeFunctionData, type Abi, type AbiParameter, type Address, type Hex} from "viem";
+import {encodeFunctionData, toFunctionSelector, type Abi, type AbiParameter, type Address, type Hex} from "viem";
 import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 
 function formatAbiParamType(p: AbiParameter): string {
@@ -22,11 +22,17 @@ function formatAbiParamType(p: AbiParameter): string {
   return `${nameTag}${p.type}`;
 }
 
-function outputAbiSignature(abi: Abi, name: string, argCount: number): string {
-  const fn = abi.find(
-    (item): item is Extract<Abi[number], {type: "function"}> =>
-      item.type === "function" && item.name === name && item.inputs.length === argCount,
-  );
+/** CRV-FC2-11: match the exact ABI overload by encoded 4-byte calldata selector instead of name+arity alone. */
+function outputAbiSignature(abi: Abi, name: string, calldata: string): string {
+  const selector = calldata.slice(0, 10).toLowerCase();
+  const fn = abi.find((item): item is Extract<Abi[number], {type: "function"}> => {
+    if (item.type !== "function" || item.name !== name) return false;
+    try {
+      return toFunctionSelector(item).toLowerCase() === selector;
+    } catch {
+      return false;
+    }
+  });
   if (!fn || !Array.isArray(fn.outputs)) return "unknown";
   return fn.outputs.map(formatAbiParamType).join(",");
 }
@@ -106,7 +112,7 @@ export function deduplicateBridgeReader(inner: BridgeReader): BridgeReader {
       } catch {
         return inner.read<T>(at, abi, name, args, block);
       }
-      const outSig = outputAbiSignature(abi, name, args.length);
+      const outSig = outputAbiSignature(abi, name, calldata);
       const hashTag = knownBlockHashes.get(block.toString()) ?? "";
       return cached(
         readCache as Map<string, Promise<T>>,

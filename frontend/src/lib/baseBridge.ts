@@ -778,6 +778,127 @@ export function assertBaseBuyCctpMessage(messageHex: Hex, expectedComposer: Addr
   return {nonce, amountUsdc, finalityThresholdExecuted, hookData, decodedHook};
 }
 
+export type VerifiedBasePayoutCctpMessage = {
+  nonce: Hex;
+  amountUsdc: bigint;
+  feeExecuted: bigint;
+  netUsdc: bigint;
+  finalityThresholdExecuted: number;
+  mintRecipient: Address;
+  messageSender: Address;
+};
+
+/** Pinned Ethereum composers permitted to burn Ethereum USDC -> Base USDC via Circle CCTP V2 (`CRV-FC2-02`, `CRV-FC2-05`). */
+export const BASE_PINNED_PAYOUT_COMPOSERS: readonly Address[] = [
+  BASE_MAINNET_PIN.buyComposer,
+  BASE_MAINNET_PIN.depositComposer,
+  BASE_MAINNET_PIN.redeemComposer,
+];
+
+/**
+ * Validates an Ethereum (domain 0) -> Base (domain 6) CCTP V2 `MessageV2`/`BurnMessageV2` payout or
+ * refund message before calling `MessageTransmitterV2.receiveMessage` on Base (both client self-claims
+ * in `BaseCctpTrackers.tsx` and `/api/base/read` simulation validation).
+ *
+ * Enforces exact 376-byte BurnMessageV2 (zero `hookData`), `sourceDomain === 0`, `destinationDomain === 6`,
+ * pinned `TokenMessengerV2` sender/recipient, canonical Ethereum USDC `burnToken`, pinned Ethereum composer
+ * `messageSender`, canonical non-zero EVM `mintRecipient` (matching `expectedOwner` when supplied), and
+ * `destinationCaller` either zero (permissionless) or matching `mintRecipient` / `expectedOwner`.
+ */
+export function assertBasePayoutCctpMessage(
+  messageHex: Hex,
+  expectedOwner?: Address,
+  allowedComposers: readonly Address[] = BASE_PINNED_PAYOUT_COMPOSERS,
+): VerifiedBasePayoutCctpMessage {
+  if (typeof messageHex !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(messageHex)) {
+    throw new Error("Invalid Ethereum-to-Base CCTP message bytes.");
+  }
+  const exactBytes = 376;
+  const byteLen = (messageHex.length - 2) / 2;
+  if (byteLen !== exactBytes) {
+    throw new Error("Ethereum-to-Base CCTP message must be an exact 376-byte BurnMessageV2 without hookData.");
+  }
+  const u32At = (offset: number): number => Number.parseInt(messageHex.slice(2 + offset * 2, 2 + offset * 2 + 8), 16);
+  const wordAt = (offset: number): Hex =>
+    `0x${messageHex.slice(2 + offset * 2, 2 + offset * 2 + 64).toLowerCase()}` as Hex;
+
+  const version = u32At(0);
+  const sourceDomain = u32At(4);
+  const destinationDomain = u32At(8);
+  const nonce = wordAt(12);
+  const sender = wordAt(44);
+  const recipient = wordAt(76);
+  const destinationCaller = wordAt(108);
+  const minFinality = u32At(140);
+  const finalityThresholdExecuted = u32At(144);
+  const burnVersion = u32At(148);
+  const burnToken = wordAt(152);
+  const mintRecipientWord = wordAt(184);
+  const amountUsdc = BigInt(wordAt(216));
+  const messageSenderWord = wordAt(248);
+  const maxFee = BigInt(wordAt(280));
+  const feeExecuted = BigInt(wordAt(312));
+
+  const messengerWord = baseRecipientWord(BASE_BRIDGE.tokenMessengerV2).toLowerCase();
+  const burnTokenWord = baseRecipientWord(BASE_BRIDGE.ethereumUsdc).toLowerCase();
+  const zeroWord = `0x${"0".repeat(64)}`;
+  const pinnedByWord = new Map(
+    allowedComposers.map((c) => {
+      const checked = baseAddress(c, "composer");
+      return [baseRecipientWord(checked).toLowerCase(), checked] as const;
+    }),
+  );
+  const matchedComposer = pinnedByWord.get(messageSenderWord);
+  const isCanonicalEvmWord = (w: string): boolean =>
+    /^0x0{24}[0-9a-f]{40}$/.test(w) && w !== zeroWord;
+
+  if (
+    version !== 1 ||
+    sourceDomain !== BASE_BRIDGE.ethereumCctpDomain ||
+    destinationDomain !== BASE_BRIDGE.baseCctpDomain ||
+    nonce === zeroWord ||
+    sender !== messengerWord ||
+    recipient !== messengerWord ||
+    (minFinality !== BASE_BRIDGE.cctpFastFinality && minFinality !== BASE_BRIDGE.cctpStandardFinality) ||
+    (finalityThresholdExecuted !== BASE_BRIDGE.cctpFastFinality &&
+      finalityThresholdExecuted !== BASE_BRIDGE.cctpStandardFinality) ||
+    finalityThresholdExecuted < minFinality ||
+    burnVersion !== 1 ||
+    burnToken !== burnTokenWord ||
+    !isCanonicalEvmWord(mintRecipientWord) ||
+    !matchedComposer ||
+    amountUsdc <= 0n ||
+    maxFee >= amountUsdc ||
+    feeExecuted > maxFee
+  ) {
+    throw new Error("Ethereum-to-Base CCTP message header does not match pinned Forest Road composers.");
+  }
+
+  const mintRecipient = getAddress(`0x${mintRecipientWord.slice(26)}`);
+  if (expectedOwner !== undefined) {
+    const owner = baseAddress(expectedOwner, "owner");
+    const ownerWord = baseRecipientWord(owner).toLowerCase();
+    if (mintRecipientWord !== ownerWord) {
+      throw new Error("Ethereum-to-Base CCTP payout recipient does not match the connected wallet.");
+    }
+    if (destinationCaller !== zeroWord && destinationCaller !== ownerWord) {
+      throw new Error("Ethereum-to-Base CCTP destinationCaller does not permit this wallet to claim.");
+    }
+  } else if (destinationCaller !== zeroWord && destinationCaller !== mintRecipientWord) {
+    throw new Error("Ethereum-to-Base CCTP destinationCaller must be permissionless or match mintRecipient.");
+  }
+
+  return {
+    nonce,
+    amountUsdc,
+    feeExecuted,
+    netUsdc: amountUsdc - feeExecuted,
+    finalityThresholdExecuted,
+    mintRecipient,
+    messageSender: matchedComposer,
+  };
+}
+
 /** Extracts a trimmed non-empty error string from a failed JSON response payload. */
 export function baseApiErrorMessage(json: unknown, fallback: string): string {
   const raw = json && typeof json === "object" ? (json as {message?: unknown}).message : undefined;

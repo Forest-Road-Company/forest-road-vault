@@ -529,7 +529,8 @@ export function validateSolanaWalletRpc(
       value = value * 58n + BigInt(digit);
     }
     const valueBytes = value === 0n ? 0 : Math.ceil(value.toString(16).length / 2);
-    return leadingOnes + valueBytes === 64;
+    // CRV-FC2-12: reject the all-zero 64-byte signature ("1".repeat(64)).
+    return value > 0n && leadingOnes + valueBytes === 64;
   };
   const sigs = rawParams[0];
   if (
@@ -864,10 +865,15 @@ export function parseAndVerifySolanaIrisMessage(
   };
 }
 
+/** Exact Anchor account discriminator `sha256("account:UsedNonce")[0..8]` for Circle CCTP V2 Solana `used_nonce` PDAs (verified live on mainnet). */
+export const SOLANA_CCTP_USED_NONCE_DISCRIMINATOR = Uint8Array.from([
+  0xd4, 0xde, 0x9d, 0xfc, 0x82, 0x47, 0xb3, 0xee,
+]);
+
 /**
  * Verifies a Solana `getAccountInfo` (`encoding: "base64"`) or `getMultipleAccounts` item for a
- * Circle CCTP V2 `used_nonce` PDA (CRV-SOL-08-DUST): requires Circle `MessageTransmitterV2`
- * ownership and non-empty account data (`>= 8` bytes).
+ * Circle CCTP V2 `used_nonce` PDA (CRV-SOL-08-DUST, CRV-FC2-07): requires Circle `MessageTransmitterV2`
+ * ownership, exact 9-byte layout, matching Anchor `UsedNonce` discriminator, and `is_used === 1`.
  */
 export function isValidSolanaUsedNonceAccount(info: unknown): boolean {
   if (!info || typeof info !== "object") return false;
@@ -879,7 +885,12 @@ export function isValidSolanaUsedNonceAccount(info: unknown): boolean {
   if (!Array.isArray(acct.data) || typeof acct.data[0] !== "string" || acct.data[1] !== "base64") {
     return false;
   }
-  return Buffer.from(acct.data[0], "base64").length >= 8;
+  const buf = Buffer.from(acct.data[0], "base64");
+  if (buf.length !== 9) return false;
+  for (let i = 0; i < 8; i += 1) {
+    if (buf[i] !== SOLANA_CCTP_USED_NONCE_DISCRIMINATOR[i]) return false;
+  }
+  return buf[8] === 1;
 }
 
 export function resetSolanaGenesisCacheForTests(): void {

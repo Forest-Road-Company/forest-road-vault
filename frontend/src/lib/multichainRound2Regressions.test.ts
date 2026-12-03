@@ -3,6 +3,7 @@ import {afterEach, describe, expect, it, vi} from "vitest";
 import {
   concat,
   encodeErrorResult,
+  encodeFunctionData,
   encodeFunctionResult,
   getAddress,
   keccak256,
@@ -520,8 +521,31 @@ describe("Round 2 Solana & Cross-Chain Security regressions", () => {
     }
     expect(isPrivateOrReservedHost("base-mainnet.g.alchemy.com")).toBe(false);
 
-    // 4,500 bytes (9,000 hex chars) CCTP receiveMessage(bytes,bytes) calldata allowed on messageTransmitterV2 at "latest", rejected on other targets
-    const bigCctpCalldata = `0x57ecfd28${"ab".repeat(4_496)}`;
+    // ~4,400 bytes CCTP receiveMessage(bytes,bytes) calldata with pinned ETH->Base BurnMessageV2 & valid attestation allowed on messageTransmitterV2 at "latest", rejected on other targets
+    const validPayoutMsg = concat([
+      toHex(1, {size: 4}),
+      toHex(0, {size: 4}),
+      toHex(6, {size: 4}),
+      toHex(1n, {size: 32}),
+      pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+      pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+      pad(zeroAddress, {size: 32}),
+      toHex(2000, {size: 4}),
+      toHex(2000, {size: 4}),
+      toHex(1, {size: 4}),
+      pad(BASE_BRIDGE.ethereumUsdc, {size: 32}),
+      pad(OWNER, {size: 32}),
+      toHex(100_000_000n, {size: 32}),
+      pad(BASE_MAINNET_PIN.redeemComposer, {size: 32}),
+      toHex(0n, {size: 32}),
+      toHex(0n, {size: 32}),
+      toHex(0n, {size: 32}),
+    ]) as Hex;
+    const bigCctpCalldata = encodeFunctionData({
+      abi: parseAbi(["function receiveMessage(bytes message, bytes attestation) returns (bool)"]),
+      functionName: "receiveMessage",
+      args: [validPayoutMsg, `0x${"ab".repeat(65 * 60)}` as Hex],
+    });
     const allowedMt = validateBaseReadRequest(
       {method: "eth_call", params: [{to: BASE_BRIDGE.messageTransmitterV2, data: bigCctpCalldata}, "latest"]},
       [BASE_BRIDGE.messageTransmitterV2, A1],

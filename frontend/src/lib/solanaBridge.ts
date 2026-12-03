@@ -437,6 +437,25 @@ const CANONICAL_ETH_RESERVED_ADDRS = new Set<string>([
   BASE_BRIDGE.treasurySafe.toLowerCase(),
 ]);
 
+/**
+ * Frozen Solana mainnet deployment pin (`contracts/deployments/solana-mainnet.json`, `CRV-FC2-04`).
+ * Runtime `parseSolanaBindings` and `parseSolanaMarketsConfig` pin all live Solana mainnet program/PDA/mint
+ * addresses, Ethereum composers, and `primaryPolicyHash` against this constant so a tampered env var cannot
+ * redirect browser or status tracking flows.
+ */
+export const SOLANA_MAINNET_PIN = {
+  susdfrMint: "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu",
+  oftProgram: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87",
+  oftStorePda: "4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6",
+  rateReceiverProgram: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj",
+  rateStatePda: "6Go5nHReVJbKzkuu2XbxQvSa5BvonaAxqgjMXQqf6fMP",
+  ethereumDepositComposer: getAddress("0xca76b0d8B90e7EA867e41A9921e4Dd98F69E74CC"),
+  ethereumBuyComposer: getAddress("0x4b028316499E4Af5a668759183cc652812f9B266"),
+  ethereumRedeemComposer: getAddress("0x3e8119c9f9Dce49B6098210a188C51B034867b0F"),
+  ethereumRateSender: getAddress("0x47037b3e051f1b2162e79cDE52ab83B877Ed0347"),
+  primaryPolicyHash: "0x9443d33bec89313f6193dd857a5ba28c580e4b583491a31923cf6c2d4df9cd42" as Hex,
+} as const;
+
 export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Solana bridge bindings are unavailable.");
@@ -489,6 +508,21 @@ export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
     ethAddrs.some((addr) => CANONICAL_ETH_RESERVED_ADDRS.has(addr))
   ) {
     throw new Error("Solana Ethereum composer addresses overlap.");
+  }
+  // CRV-FC2-04: pin every deployed Solana mainnet address, Ethereum composer, and primaryPolicyHash.
+  if (
+    bindings.susdfrMint !== SOLANA_MAINNET_PIN.susdfrMint ||
+    bindings.oftProgram !== SOLANA_MAINNET_PIN.oftProgram ||
+    bindings.oftStorePda !== SOLANA_MAINNET_PIN.oftStorePda ||
+    bindings.rateReceiverProgram !== SOLANA_MAINNET_PIN.rateReceiverProgram ||
+    bindings.rateStatePda !== SOLANA_MAINNET_PIN.rateStatePda ||
+    bindings.ethereumDepositComposer !== SOLANA_MAINNET_PIN.ethereumDepositComposer ||
+    (bindings.ethereumBuyComposer && bindings.ethereumBuyComposer !== SOLANA_MAINNET_PIN.ethereumBuyComposer) ||
+    bindings.ethereumRedeemComposer !== SOLANA_MAINNET_PIN.ethereumRedeemComposer ||
+    bindings.ethereumRateSender !== SOLANA_MAINNET_PIN.ethereumRateSender ||
+    bindings.primaryPolicyHash !== SOLANA_MAINNET_PIN.primaryPolicyHash
+  ) {
+    throw new Error("Solana bridge bindings do not match the pinned Solana mainnet manifest.");
   }
   return bindings;
 }
@@ -569,6 +603,13 @@ export function parseSolanaMarketsConfig(value: unknown): SolanaMarketsConfig {
     allAddrs.some((addr) => CANONICAL_SOLANA_RESERVED_ADDRS.has(addr))
   ) {
     throw new Error("Solana market addresses overlap.");
+  }
+  if (
+    susdfrMint !== SOLANA_MAINNET_PIN.susdfrMint ||
+    rateReceiverProgram !== SOLANA_MAINNET_PIN.rateReceiverProgram ||
+    rateStatePda !== SOLANA_MAINNET_PIN.rateStatePda
+  ) {
+    throw new Error("Solana market core bindings do not match the pinned Solana mainnet manifest.");
   }
   return {susdfrMint, rateReceiverProgram, rateStatePda, kamino, jupiter};
 }

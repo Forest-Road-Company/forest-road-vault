@@ -164,30 +164,34 @@ export const KEYED_PROVIDER_URLS = [
 ];
 
 function decodeEscapedText(raw) {
+  // CRV-FC2-11: iteratively unwrap RSC double-escapes (`\\/`, `\\u002f`, `\\u003d`),
+  // arbitrary ASCII JS `\u00XX`/`\xXX` escapes, HTML entities, and URL `%XX` percent-encoding.
   let out = raw;
-  if (out.includes("\\")) {
-    out = out
-      .replace(/\\\//g, "/")
-      .replace(/\\u002f/gi, "/")
-      .replace(/\\u0026/gi, "&")
-      .replace(/\\u003f/gi, "?")
-      .replace(/\\u003d/gi, "=")
-      .replace(/\\x2f/gi, "/")
-      .replace(/\\x26/gi, "&")
-      .replace(/\\x3f/gi, "?")
-      .replace(/\\x3d/gi, "=");
-  }
-  if (out.includes("&")) {
-    out = out
-      .replace(/&amp;/gi, "&")
-      .replace(/&#0*38;/g, "&")
-      .replace(/&#x0*26;/gi, "&")
-      .replace(/&#0*47;/g, "/")
-      .replace(/&#x0*2f;/gi, "/")
-      .replace(/&#0*61;/g, "=")
-      .replace(/&#x0*3d;/gi, "=")
-      .replace(/&#0*63;/g, "?")
-      .replace(/&#x0*3f;/gi, "?");
+  for (let pass = 0; pass < 4; pass += 1) {
+    const prev = out;
+    if (out.includes("\\")) {
+      out = out
+        .replace(/\\\\(?=[/uUxX\\])/g, "\\")
+        .replace(/\\\//g, "/")
+        .replace(/\\u00([2-7][0-9a-fA-F])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+        .replace(/\\x([2-7][0-9a-fA-F])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+    if (out.includes("&")) {
+      out = out
+        .replace(/&amp;/gi, "&")
+        .replace(/&#0*38;/g, "&")
+        .replace(/&#x0*26;/gi, "&")
+        .replace(/&#0*47;/g, "/")
+        .replace(/&#x0*2f;/gi, "/")
+        .replace(/&#0*61;/g, "=")
+        .replace(/&#x0*3d;/gi, "=")
+        .replace(/&#0*63;/g, "?")
+        .replace(/&#x0*3f;/gi, "?");
+    }
+    if (out.includes("%")) {
+      out = out.replace(/%([2-7][0-9a-fA-F])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+    if (out === prev) break;
   }
   return out;
 }

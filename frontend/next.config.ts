@@ -260,7 +260,7 @@ export function buildContentSecurityPolicy(
   const localConnectSources = dev || localFork
     ? " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
     : "";
-  const connectSources = [
+  const mergedConnectSources = [
     "'self'",
     "https://*.walletconnect.com",
     "https://*.walletconnect.org",
@@ -276,7 +276,12 @@ export function buildContentSecurityPolicy(
     "https://safe-client.safe.global",
     "https://vitals.vercel-insights.com",
     ...extraConnectOrigins(env),
-  ].join(" ");
+  ];
+  // CRV-FC2-13: apply Solana devnet exclusion after merging configured RPC origins so non-curator routes
+  // cannot inherit api.devnet.solana.com from NEXT_PUBLIC_RPC_URL on non-Vercel builds.
+  const connectSources = mergedConnectSources
+    .filter((origin) => solanaDevnetEnabled || !/^https?:\/\/api\.devnet\.solana\.com$|^wss:\/\/api\.devnet\.solana\.com$/i.test(origin))
+    .join(" ");
 
   return [
     "default-src 'self'",

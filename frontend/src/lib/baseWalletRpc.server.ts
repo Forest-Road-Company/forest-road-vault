@@ -2,8 +2,9 @@
  * Request validators for `/api/base/rpc` (WalletConnect head-only Base namespace RPC, WEB-A01)
  * and `/api/base/read` (allowlisted Base contract/receipt read proxy for browser & WalletConnect flows).
  */
-import {decodeFunctionData, parseAbi, toFunctionSelector, type Address, type Hex} from "viem";
-import {BASE_BRIDGE} from "./baseBridge";
+import {decodeFunctionData, parseAbi, toFunctionSelector, zeroAddress, type Address, type Hex} from "viem";
+import {assertBasePayoutCctpMessage, BASE_BRIDGE, BASE_MAINNET_PIN, baseRecipientWord} from "./baseBridge";
+import {isBaseRedeemPayload} from "./baseRedeem";
 
 export const BASE_READ_MIN_CALL_GAS = 21_000n;
 export const BASE_READ_MAX_CALL_GAS = 5_000_000n;
@@ -11,9 +12,22 @@ const BASE_READ_DEFAULT_CALL_GAS_HEX = `0x${BASE_READ_MAX_CALL_GAS.toString(16)}
 const DEPOSIT_FOR_BURN_WITH_HOOK_SELECTOR = toFunctionSelector(
   "depositForBurnWithHook(uint256,uint32,bytes32,address,bytes32,uint256,uint32,bytes)",
 ).toLowerCase();
+const RECEIVE_MESSAGE_SELECTOR = toFunctionSelector("receiveMessage(bytes,bytes)").toLowerCase();
+const OFT_SEND_SELECTOR = toFunctionSelector(
+  "send((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),(uint256,uint256),address)",
+).toLowerCase();
 const TOKEN_MESSENGER_BURN_ABI = parseAbi([
   "function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)",
 ]);
+const MESSAGE_TRANSMITTER_RECEIVE_ABI = parseAbi([
+  "function receiveMessage(bytes message, bytes attestation) returns (bool)",
+]);
+const BASE_OFT_SEND_ABI = parseAbi([
+  "function send((uint32 dstEid, bytes32 to, uint256 amountLD, uint256 minAmountLD, bytes extraOptions, bytes composeMsg, bytes oftCmd) sendParam, (uint256 nativeFee, uint256 lzTokenFee) fee, address refundAddress) payable",
+]);
+const CCTP_ATTESTATION_SIG_BYTES = 65;
+const CCTP_MIN_ATTESTATION_BYTES = CCTP_ATTESTATION_SIG_BYTES * 2;
+const CCTP_MAX_ATTESTATION_BYTES = 4_096;
 
 function selectorSet(signatures: readonly string[]): ReadonlySet<string> {
   return new Set(signatures.map((sig) => toFunctionSelector(sig).toLowerCase()));
@@ -237,9 +251,92 @@ export function validateBaseReadRequest(
           throw new Error("Base CCTP burn simulation must target Ethereum domain 0 and Base USDC.");
         }
       }
+      // CRV-FC2-02: pin MessageTransmitterV2.receiveMessage(bytes,bytes) to exact 376-byte Ethereum->Base
+      // BurnMessageV2 payloads from pinned Forest Road composers with valid Circle attestation bounds.
+      if (
+        toLower === BASE_BRIDGE.messageTransmitterV2.toLowerCase() &&
+        selector === RECEIVE_MESSAGE_SELECTOR
+      ) {
+        let decoded: ReturnType<typeof decodeFunctionData<typeof MESSAGE_TRANSMITTER_RECEIVE_ABI>>;
+        try {
+          decoded = decodeFunctionData({abi: MESSAGE_TRANSMITTER_RECEIVE_ABI, data: call.data as Hex});
+        } catch {
+          throw new Error("Malformed Base CCTP receiveMessage simulation calldata.");
+        }
+        const [message, attestation] = decoded.args;
+        assertBasePayoutCctpMessage(message);
+        if (typeof attestation !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(attestation)) {
+          throw new Error("Malformed Base CCTP attestation bytes.");
+        }
+        const attBytes = (attestation.length - 2) / 2;
+        if (
+          attBytes < CCTP_MIN_ATTESTATION_BYTES ||
+          attBytes > CCTP_MAX_ATTESTATION_BYTES ||
+          attBytes % CCTP_ATTESTATION_SIG_BYTES !== 0
+        ) {
+          throw new Error("Base CCTP attestation length is out of bounds.");
+        }
+      }
+      // CRV-FC2-02: pin Base SUSDfrOFT.send to Ethereum redeemComposer compose sends with positive
+      // dust-aligned amountLD, _refundAddress === call.from, exact fee match, and valid redeem payload
+      // (plus async EOA check on `call.from` in `/api/base/read/route.ts`).
+      if (selector === OFT_SEND_SELECTOR) {
+        if (
+          toLower !== BASE_MAINNET_PIN.oft.toLowerCase() ||
+          typeof call.from !== "string" ||
+          call.from.toLowerCase() === zeroAddress ||
+          typeof call.value !== "string"
+        ) {
+          throw new Error("Base OFT send simulation requires pinned OFT target, non-zero EOA from, and native fee value.");
+        }
+        let decoded: ReturnType<typeof decodeFunctionData<typeof BASE_OFT_SEND_ABI>>;
+        try {
+          decoded = decodeFunctionData({abi: BASE_OFT_SEND_ABI, data: call.data as Hex});
+        } catch {
+          throw new Error("Malformed Base OFT send simulation calldata.");
+        }
+        const [sendParam, fee, refundAddress] = decoded.args;
+        const callValue = BigInt(call.value);
+        const expectedComposerWord = baseRecipientWord(BASE_MAINNET_PIN.redeemComposer).toLowerCase();
+        if (
+          refundAddress.toLowerCase() !== call.from.toLowerCase() ||
+          sendParam.dstEid !== BASE_BRIDGE.ethereumEid ||
+          sendParam.to.toLowerCase() !== expectedComposerWord ||
+          sendParam.amountLD <= 0n ||
+          sendParam.amountLD % BASE_BRIDGE.baseShareDust !== 0n ||
+          sendParam.minAmountLD !== sendParam.amountLD ||
+          fee.lzTokenFee !== 0n ||
+          fee.nativeFee <= 0n ||
+          fee.nativeFee > BASE_BRIDGE.maxNativeFeeWei ||
+          callValue !== fee.nativeFee ||
+          sendParam.oftCmd.toLowerCase() !== "0x" ||
+          !isBaseRedeemPayload(sendParam.composeMsg)
+        ) {
+          throw new Error("Base OFT send simulation failed strict redeem parameter validation.");
+        }
+      }
       const boundedCall = call.gas === undefined ? {...call, gas: BASE_READ_DEFAULT_CALL_GAS_HEX} : call;
       return {method: v.method, params: [boundedCall, "latest"]};
     }
   }
   throw new Error("This Base read method is not available.");
+}
+
+/** Returns `call.from` when a validated `/api/base/read` request simulates `SUSDfrOFT.send`, requiring an EOA check. */
+export function extractBaseOftSendSimulationFrom(read: {
+  method: string;
+  params: readonly unknown[];
+}): Address | null {
+  if (read.method !== "eth_call") return null;
+  const call = read.params[0] as Record<string, unknown> | undefined;
+  if (!call || typeof call.to !== "string" || typeof call.data !== "string" || typeof call.from !== "string") {
+    return null;
+  }
+  if (
+    call.to.toLowerCase() === BASE_MAINNET_PIN.oft.toLowerCase() &&
+    call.data.slice(0, 10).toLowerCase() === OFT_SEND_SELECTOR
+  ) {
+    return call.from as Address;
+  }
+  return null;
 }

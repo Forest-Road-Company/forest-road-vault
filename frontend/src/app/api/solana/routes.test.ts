@@ -8,7 +8,7 @@ import * as marketsRoute from "./markets/route";
 import * as redeemRoute from "./redeem/route";
 import * as redeemStatusRoute from "./redeem/status/route";
 import * as rpcRoute from "./rpc/route";
-import {SOLANA_BRIDGE} from "@/lib/solanaBridge";
+import {SOLANA_BRIDGE, SOLANA_MAINNET_PIN} from "@/lib/solanaBridge";
 import {
   checkSolanaClientRateLimit,
   isValidSolanaUsedNonceAccount,
@@ -45,17 +45,17 @@ const ENV_KEYS = [
 ];
 
 const SAMPLE_BINDINGS = JSON.stringify({
-  susdfrMint: "CPygCXUqhUiaXb2DDucmJC9RdgPeDGiMQx1qzW8w6Xui",
-  oftProgram: "G1nBUrxsjE9vzYr6rkSSoqUBXAzdLsKCiLeLangKbqht",
-  oftStorePda: "FPWuCr7CXVAbGRAUcTYygs1vCEwQGL5X2wZuYGUYBbZd",
-  rateReceiverProgram: "Eu5QZdmHQvs7WtL2fzzHP9NEHvz38Hh9cTDToHojNaYJ",
-  rateStatePda: "4VDjp6XQaxoZf5RGwiPU9NR1EXSZn2TP4ATMmiSzLfhb",
+  susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+  oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+  oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+  rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+  rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
   meteoraPool: "F7gu9kLcpn4bSTZn183mhn2RXUuMy7zckdxJZdUjuALw",
-  ethereumDepositComposer: "0x1111111111111111111111111111111111111111",
-  ethereumBuyComposer: "0x2222222222222222222222222222222222222222",
-  ethereumRedeemComposer: "0x3333333333333333333333333333333333333333",
-  ethereumRateSender: "0x4444444444444444444444444444444444444444",
-  primaryPolicyHash: `0x${"cd".repeat(32)}`,
+  ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+  ethereumBuyComposer: SOLANA_MAINNET_PIN.ethereumBuyComposer,
+  ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+  ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+  primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
 });
 
 function padEvm32(addr: Address): Buffer {
@@ -156,7 +156,7 @@ describe("/api/solana/* fail-closed routes, kill-switches, RPC allowlisting, and
 
     // W-D4(1): redeem status tracking stays open when NEXT_PUBLIC_SOLANA_REDEEM=true even if SOLANA_REDEEM_ENABLED is OFF!
     expect(loadSolanaRedeemTrackingConfig(env).bindings.ethereumRedeemComposer).toBe(
-      "0x3333333333333333333333333333333333333333",
+      SOLANA_MAINNET_PIN.ethereumRedeemComposer,
     );
 
     // Enabling Kamino venue without lending/borrowing open keeps entry switches FALSE
@@ -357,7 +357,7 @@ describe("/api/solana/* fail-closed routes, kill-switches, RPC allowlisting, and
       isValidSolanaUsedNonceAccount({
         value: {
           owner: SOLANA_BRIDGE.solanaMessageTransmitterV2,
-          data: [Buffer.alloc(16, 1).toString("base64"), "base64"],
+          data: [Buffer.from("d4de9dfc8247b3ee01", "hex").toString("base64"), "base64"],
           lamports: 1_000_000,
         },
       }),

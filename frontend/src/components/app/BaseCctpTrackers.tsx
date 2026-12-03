@@ -15,9 +15,11 @@ import {
   BASE_BRIDGE,
   BASE_CANONICAL_ADDRESSES,
   BASE_COMPOSER_WRITE_ABI,
+  BASE_MAINNET_PIN,
   BASE_PINNED_BUY_COMPOSERS,
   CCTP_MESSAGE_TRANSMITTER_V2_ABI,
   assertBaseBuyCctpMessage,
+  assertBasePayoutCctpMessage,
   baseAddress,
   baseApiErrorMessage,
   baseHash,
@@ -185,7 +187,7 @@ export function BaseBuyTracker({
     return () => { refundLookupAbortRef.current?.abort(); };
   }, [owner]);
   const {chainId, connector} = useAccount();
-  const refundClaimFlow = useBaseWriteFlow(owner);
+  const refundClaimFlow = useBaseWriteFlow(owner, chainId);
   const onBase = chainId === BASE_CHAIN_ID;
   const anyBusy = Object.values(childBusy).some(Boolean) || refundClaimFlow.busy;
   useReportBusy(anyBusy, onBusyChange);
@@ -258,6 +260,15 @@ export function BaseBuyTracker({
           setRefundLookupPoll({phase: "error", message: "Incomplete Circle attestation bytes."});
           return;
         }
+        try {
+          assertBasePayoutCctpMessage(message, owner, BASE_PINNED_BUY_COMPOSERS);
+        } catch (err) {
+          setRefundLookupPoll({
+            phase: "error",
+            message: err instanceof Error ? err.message : "Refund CCTP message failed verification.",
+          });
+          return;
+        }
         setRefundLookupPoll({phase: "complete", message, attestation, baseMinted: iris.baseMinted === true, ethTxHash: ethHash});
         return;
       }
@@ -287,6 +298,8 @@ export function BaseBuyTracker({
           await switchToBase(p);
           return;
         }
+        // CRV-FC2-05: verify Ethereum->Base CCTP BurnMessageV2 header, pinned composer, and recipient === owner before signing.
+        assertBasePayoutCctpMessage(refundLookupPoll.message, owner, BASE_PINNED_BUY_COMPOSERS);
         const data = encodeFunctionData({
           abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
           functionName: "receiveMessage",
@@ -297,6 +310,9 @@ export function BaseBuyTracker({
           account: owner,
           provider: p,
           call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+          assertBeforeWallet: () => {
+            assertBasePayoutCctpMessage(refundLookupPoll.message, owner, BASE_PINNED_BUY_COMPOSERS);
+          },
         });
         if (txHash) {
           setRefundLookupClaimTx(txHash);
@@ -460,7 +476,7 @@ function BaseBuyRecordCard({
   const {chainId, connector} = useAccount();
   const {switchChainAsync, isPending: switching} = useSwitchChain();
   const ethFlow = useWriteFlow();
-  const baseFlow = useBaseWriteFlow(owner);
+  const baseFlow = useBaseWriteFlow(owner, chainId);
   const {stopWaiting: stopBaseWaiting} = baseFlow;
   const [poll, setPoll] = useState<BuyIrisPollState>({phase: "loading"});
   const [refundPoll, setRefundPoll] = useState<RedeemIrisPollState>({phase: "idle"});
@@ -474,7 +490,52 @@ function BaseBuyRecordCard({
   const cardBusy = ethFlow.busy || baseFlow.busy;
   useReportBusy(cardBusy, onBusyChange);
 
-  const terminal = Boolean(record.executedEthTxHash || record.recoveredEthTxHash || (poll.phase === "complete" && poll.ethereumExecuted));
+  // CRV-WEB-02 / CRV-FC-03 / CRV-FC2-05: Pin Step-2 Ethereum targetComposer strictly to BASE_PINNED_BUY_COMPOSERS
+  // intersected with allowedComposers and verify raw MessageV2/BurnMessageV2 bytes BEFORE trusting
+  // `poll.ethereumExecuted` for terminal state or deriving route/amount/deadline.
+  const pinnedRecordComposer = isAllowedBuyComposer(record.composer, allowedComposers) ? record.composer : null;
+  const pollComposerRaw = poll.phase === "complete" ? poll.composer : undefined;
+  const pollComposer = isAllowedBuyComposer(pollComposerRaw, allowedComposers) ? pollComposerRaw : null;
+  let step2VerificationError: string | null = null;
+  if (poll.phase === "complete") {
+    if (pollComposerRaw && !pollComposer) {
+      step2VerificationError = "Attested Ethereum composer is not in the pinned Base deployment.";
+    } else if (pinnedRecordComposer && pollComposer && pinnedRecordComposer.toLowerCase() !== pollComposer.toLowerCase()) {
+      step2VerificationError = "Attested Ethereum composer does not match the original burn record.";
+    }
+  }
+  const targetComposer: Address | null = step2VerificationError ? null : (pinnedRecordComposer ?? pollComposer ?? null);
+  let verifiedMessage: VerifiedBaseBuyCctpMessage | null = null;
+  if (poll.phase === "complete" && !step2VerificationError) {
+    if (!targetComposer) {
+      step2VerificationError = "Verified Ethereum composer address is missing for this burn.";
+    } else {
+      try {
+        const verified = assertBaseBuyCctpMessage(poll.message, targetComposer);
+        const recordHasAmount = /^[1-9][0-9]*$/.test(record.amountUsdc);
+        const recordHasDeadline = /^[1-9][0-9]*$/.test(record.deadline);
+        if (verified.decodedHook.recipient.toLowerCase() !== owner.toLowerCase()) {
+          step2VerificationError = "Attested Base CCTP message recipient does not match the connected wallet.";
+        } else if (recordHasAmount && verified.amountUsdc.toString() !== record.amountUsdc) {
+          step2VerificationError = "Attested Base CCTP message amount does not match the tracked burn record.";
+        } else if (recordHasAmount && verified.decodedHook.route !== record.route) {
+          step2VerificationError = "Attested Base CCTP message route does not match the tracked burn record.";
+        } else if (recordHasDeadline && verified.decodedHook.deadline.toString() !== record.deadline) {
+          step2VerificationError = "Attested Base CCTP message deadline does not match the tracked burn record.";
+        } else {
+          verifiedMessage = verified;
+        }
+      } catch (err) {
+        step2VerificationError = err instanceof Error ? err.message : "Base CCTP message verification failed.";
+      }
+    }
+  }
+
+  const terminal = Boolean(
+    record.executedEthTxHash ||
+      record.recoveredEthTxHash ||
+      (poll.phase === "complete" && poll.ethereumExecuted && !step2VerificationError && verifiedMessage !== null),
+  );
   const needsRefundClaim = Boolean(
     record.recoveredEthTxHash &&
       record.recoveryMode !== "recoverViaCctp" &&
@@ -663,6 +724,16 @@ function BaseBuyRecordCard({
             );
             return;
           }
+          try {
+            assertBasePayoutCctpMessage(message, owner, BASE_PINNED_BUY_COMPOSERS);
+          } catch (err) {
+            setRefundPoll((prev) =>
+              prev.phase === "complete"
+                ? prev
+                : {phase: "error", message: err instanceof Error ? err.message : "Refund CCTP message failed verification."},
+            );
+            return;
+          }
           const minted = iris.baseMinted === true;
           setRefundPoll({phase: "complete", message, attestation, baseMinted: minted});
           if (minted) stopBaseWaiting();
@@ -696,47 +767,6 @@ function BaseBuyRecordCard({
   }, [active, needsRefundClaim, owner, record.recoveredEthTxHash, stopBaseWaiting]);
 
   const onEthereum = chainId === BASE_BRIDGE.ethereumChain;
-  // CRV-WEB-02 / CRV-FC-03: Pin Step-2 Ethereum targetComposer strictly to BASE_PINNED_BUY_COMPOSERS
-  // intersected with allowedComposers, verify the raw MessageV2/BurnMessageV2 bytes FIRST, and derive
-  // displayed/persisted route, amountUsdc, and deadline EXCLUSIVELY from the verified message cross-checked
-  // against the local journal record and connected wallet address.
-  const pinnedRecordComposer = isAllowedBuyComposer(record.composer, allowedComposers) ? record.composer : null;
-  const pollComposerRaw = poll.phase === "complete" ? poll.composer : undefined;
-  const pollComposer = isAllowedBuyComposer(pollComposerRaw, allowedComposers) ? pollComposerRaw : null;
-  let step2VerificationError: string | null = null;
-  if (poll.phase === "complete") {
-    if (pollComposerRaw && !pollComposer) {
-      step2VerificationError = "Attested Ethereum composer is not in the pinned Base deployment.";
-    } else if (pinnedRecordComposer && pollComposer && pinnedRecordComposer.toLowerCase() !== pollComposer.toLowerCase()) {
-      step2VerificationError = "Attested Ethereum composer does not match the original burn record.";
-    }
-  }
-  const targetComposer: Address | null = step2VerificationError ? null : (pinnedRecordComposer ?? pollComposer ?? null);
-  let verifiedMessage: VerifiedBaseBuyCctpMessage | null = null;
-  if (poll.phase === "complete" && !step2VerificationError) {
-    if (!targetComposer) {
-      step2VerificationError = "Verified Ethereum composer address is missing for this burn.";
-    } else {
-      try {
-        const verified = assertBaseBuyCctpMessage(poll.message, targetComposer);
-        const recordHasAmount = /^[1-9][0-9]*$/.test(record.amountUsdc);
-        const recordHasDeadline = /^[1-9][0-9]*$/.test(record.deadline);
-        if (verified.decodedHook.recipient.toLowerCase() !== owner.toLowerCase()) {
-          step2VerificationError = "Attested Base CCTP message recipient does not match the connected wallet.";
-        } else if (recordHasAmount && verified.amountUsdc.toString() !== record.amountUsdc) {
-          step2VerificationError = "Attested Base CCTP message amount does not match the tracked burn record.";
-        } else if (recordHasAmount && verified.decodedHook.route !== record.route) {
-          step2VerificationError = "Attested Base CCTP message route does not match the tracked burn record.";
-        } else if (recordHasDeadline && verified.decodedHook.deadline.toString() !== record.deadline) {
-          step2VerificationError = "Attested Base CCTP message deadline does not match the tracked burn record.";
-        } else {
-          verifiedMessage = verified;
-        }
-      } catch (err) {
-        step2VerificationError = err instanceof Error ? err.message : "Base CCTP message verification failed.";
-      }
-    }
-  }
 
   const effectiveRoute: "mint" | "stake" = verifiedMessage?.decodedHook.route ?? record.route;
   const effectiveAmountUsdc = verifiedMessage
@@ -920,6 +950,8 @@ function BaseBuyRecordCard({
           await switchToBase(p);
           return;
         }
+        // CRV-FC2-05: verify Ethereum->Base CCTP BurnMessageV2 header, pinned composer, and recipient === owner before signing.
+        assertBasePayoutCctpMessage(refundPoll.message, owner, BASE_PINNED_BUY_COMPOSERS);
         const data = encodeFunctionData({
           abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
           functionName: "receiveMessage",
@@ -930,6 +962,9 @@ function BaseBuyRecordCard({
           account: owner,
           provider: p,
           call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+          assertBeforeWallet: () => {
+            assertBasePayoutCctpMessage(refundPoll.message, owner, BASE_PINNED_BUY_COMPOSERS);
+          },
         });
         if (txHash) {
           onUpdate({...record, refundBaseClaimTxHash: txHash});
@@ -1194,7 +1229,7 @@ export function BaseRedeemTracker({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const {chainId, connector} = useAccount();
-  const baseFlow = useBaseWriteFlow(owner);
+  const baseFlow = useBaseWriteFlow(owner, chainId);
   const {stopWaiting: stopRedeemBaseWaiting} = baseFlow;
   const [scopeOwner, setScopeOwner] = useState(owner.toLowerCase());
   const [ethTxInput, setEthTxInput] = useState("");
@@ -1255,6 +1290,12 @@ export function BaseRedeemTracker({
         const attestation = parseHexField(iris.attestation);
         if (!message || !attestation) {
           reportPollError("Incomplete Circle attestation bytes.");
+          return;
+        }
+        try {
+          assertBasePayoutCctpMessage(message, owner, [BASE_MAINNET_PIN.redeemComposer]);
+        } catch (err) {
+          reportPollError(err instanceof Error ? err.message : "Base CCTP payout message failed verification.");
           return;
         }
         const minted = iris.baseMinted === true;
@@ -1330,6 +1371,8 @@ export function BaseRedeemTracker({
           await switchToBase(p);
           return;
         }
+        // CRV-FC2-05: verify Ethereum->Base redeem CCTP BurnMessageV2 header, pinned redeemComposer, and recipient === owner before signing.
+        assertBasePayoutCctpMessage(poll.message, owner, [BASE_MAINNET_PIN.redeemComposer]);
         const data = encodeFunctionData({
           abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
           functionName: "receiveMessage",
@@ -1340,6 +1383,9 @@ export function BaseRedeemTracker({
           call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
           account: owner,
           provider: p,
+          assertBeforeWallet: () => {
+            assertBasePayoutCctpMessage(poll.message, owner, [BASE_MAINNET_PIN.redeemComposer]);
+          },
           onSuccess: (hash) => {
             setClaimed({ethTxHash: claimForEthHash, claimTxHash: hash});
             // CRV-WEB-21: Only attach claim tx when ethSettleTxHash matches explicitly; never overwrite unrelated records.

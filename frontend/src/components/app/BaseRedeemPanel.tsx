@@ -173,7 +173,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const requestKey = allowed && active ? "redeem:active" : null;
   const id = useId();
   const {address: owner, chainId, connector} = useAccount();
-  const flow = useBaseWriteFlow(owner);
+  const flow = useBaseWriteFlow(owner, chainId);
   const [trackerBusy, setTrackerBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RedeemApiResult | null>(null);
@@ -207,6 +207,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const [prevActive, setPrevActive] = useState(active);
   if (prevWalletScope !== walletScope) {
     setPrevWalletScope(walletScope);
+    setSubmitting(false);
     setQuoting(false);
     setSmart(null);
     setSelectedVenue(null);
@@ -216,7 +217,6 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   }
   if (prevOwner !== (owner?.toLowerCase() ?? "")) {
     setPrevOwner(owner?.toLowerCase() ?? "");
-    setSubmitting(false);
   }
   if (prevActive !== active) {
     setPrevActive(active);

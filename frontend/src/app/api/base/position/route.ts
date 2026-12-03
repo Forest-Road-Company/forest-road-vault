@@ -1,5 +1,6 @@
 import {keccak256, parseAbi} from "viem";
 import {BASE_BRIDGE, baseAddress} from "@/lib/baseBridge";
+import {MAINNET_VAULT_PROXY_CODE_HASH} from "@/lib/bscBridge";
 import {
   BRIDGE_RESPONSE_HEADERS,
   baseGetMethodNotAllowed,
@@ -66,9 +67,16 @@ export async function GET(request: Request) {
         throw new Error("Stale or future head.");
       }
     }
-    const oftCode = await readers.base.code(access.config.bindings.oft, baseHead.number);
+    const [oftCode, vaultCode] = await Promise.all([
+      readers.base.code(access.config.bindings.oft, baseHead.number),
+      readers.ethereum.code(BASE_BRIDGE.vault, ethHead.number),
+    ]);
     if (!oftCode || keccak256(oftCode).toLowerCase() !== access.config.bindings.codeHashes.oft.toLowerCase()) {
       throw new Error("Base OFT runtime code mismatch.");
+    }
+    // CRV-FC2-12: verify Ethereum vault proxy runtime codehash parity with /api/bsc/buy/position.
+    if (!vaultCode || vaultCode === "0x" || keccak256(vaultCode).toLowerCase() !== MAINNET_VAULT_PROXY_CODE_HASH.toLowerCase()) {
+      throw new Error("Ethereum vault proxy runtime code mismatch.");
     }
     const balance = await readers.base.read<bigint>(
       access.config.bindings.oft,

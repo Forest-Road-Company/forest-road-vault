@@ -113,7 +113,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   const ownerRef = useRef(owner);
   const submittingRef = useRef(false);
   const submitGenRef = useRef(0);
-  const flow = useBscWriteFlow(owner);
+  const flow = useBscWriteFlow(owner, chainId);
   const balanceQuery = useQuery({queryKey: ["bsc-redeem-oft-balance", owner ?? null, deployment?.oft ?? null], enabled: !!owner && !!deployment && active,
     queryFn: () => bscReadClient().readContract({address: deployment!.oft, abi: MARKET_TOKEN_ABI, functionName: "balanceOf", args: [owner!]}), ...ACCOUNT_POLL});
   const balance = balanceQuery.data;
@@ -123,6 +123,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   const [prevActive, setPrevActive] = useState(active);
   if (prevWalletScope !== walletScope) {
     setPrevWalletScope(walletScope);
+    setSubmitting(false);
     setQuoting(false);
     setQuote(null);
     setSmart(null);
@@ -134,7 +135,6 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   }
   if (prevOwner !== (owner?.toLowerCase() ?? "")) {
     setPrevOwner(owner?.toLowerCase() ?? "");
-    setSubmitting(false);
     setRecords([]);
     setUnreadable(null);
     setTrackNote(null);

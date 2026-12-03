@@ -428,7 +428,8 @@ let sharedState: SharedWalletSnapshot = {
 };
 let sharedProvider: SolanaProviderLike | null = null;
 let sharedCleanup: (() => void) | null = null;
-let sharedGen = 0;
+/** Monotonic token for connect/disconnect attempts (decoupled from active-session events per CRV-FC2-10). */
+let sharedConnectGen = 0;
 let sharedConnectionGen = 0;
 const pendingDisconnectCount = new WeakMap<SolanaProviderLike, number>();
 const storeSubscribers = new Set<() => void>();
@@ -447,7 +448,7 @@ function clearSharedListeners(): void {
   sharedCleanup = null;
 }
 
-function resetSharedConnection(error: string | null = null): void {
+function clearActiveSession(error: string | null = null, clearConnecting = false): void {
   sharedProvider = null;
   sharedConnectionGen += 1;
   clearSharedListeners();
@@ -455,9 +456,13 @@ function resetSharedConnection(error: string | null = null): void {
     walletPubkey: null,
     usdcAta: null,
     providerName: null,
-    connecting: false,
+    ...(clearConnecting ? {connecting: false} : {}),
     error,
   });
+}
+
+function resetSharedConnection(error: string | null = null): void {
+  clearActiveSession(error, true);
 }
 
 function attachSharedListeners(provider: SolanaProviderLike, connectionGen: number): void {
@@ -465,27 +470,28 @@ function attachSharedListeners(provider: SolanaProviderLike, connectionGen: numb
   if (typeof provider.on !== "function") return;
   const onAccountChanged = (nextKey?: SolanaPublicKeyLike | null) => {
     if (sharedProvider !== provider || sharedConnectionGen !== connectionGen) return;
-    sharedGen += 1;
     try {
       const raw = readPubkeyString(nextKey);
       if (!raw) {
-        resetSharedConnection(null);
+        // CRV-FC2-10: Ignore delayed Wallet Standard `change({accounts: []})` -> `accountChanged(null)`
+        // emitted by an earlier in-flight disconnect() on the same provider.
+        if ((pendingDisconnectCount.get(provider) ?? 0) > 0) return;
+        clearActiveSession(null, false);
         return;
       }
       const validated = solanaPubkey(raw, "wallet");
       const derivedAta = deriveSolanaUsdcAta(validated);
       setShared({walletPubkey: validated, usdcAta: derivedAta, error: null});
     } catch {
-      resetSharedConnection("Connected Solana wallet switched to an invalid public key.");
+      clearActiveSession("Connected Solana wallet switched to an invalid public key.", false);
     }
   };
   const onDisconnect = () => {
     if (sharedProvider !== provider || sharedConnectionGen !== connectionGen) return;
-    // CRV-FC-14: Ignore a delayed disconnect event emitted by an earlier in-flight disconnect() on the same provider.
+    // CRV-FC-14 / CRV-FC2-10: Ignore a delayed disconnect event emitted by an earlier in-flight disconnect() on the same provider.
     const pending = pendingDisconnectCount.get(provider) ?? 0;
     if (pending > 0) return;
-    sharedGen += 1;
-    resetSharedConnection(null);
+    clearActiveSession(null, false);
   };
   provider.on("accountChanged", onAccountChanged);
   provider.on("disconnect", onDisconnect);
@@ -500,7 +506,7 @@ function attachSharedListeners(provider: SolanaProviderLike, connectionGen: numb
 
 /** Test-only helper to reset shared Solana wallet state between isolated test runs. */
 export function resetSolanaWalletStore(): void {
-  sharedGen += 1;
+  sharedConnectGen += 1;
   standardWallets.clear();
   rejectedStandardNames.clear();
   resetSharedConnection(null);
@@ -549,11 +555,11 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
       });
       return;
     }
-    const opGen = ++sharedGen;
+    const opGen = ++sharedConnectGen;
     setShared({connecting: true, error: null});
     try {
       const res = await detected.provider.connect();
-      if (sharedGen !== opGen) return;
+      if (sharedConnectGen !== opGen) return;
       const rawKey = readPubkeyString(res?.publicKey) ?? readPubkeyString(detected.provider.publicKey);
       if (!rawKey) throw new Error("Wallet did not return a public key.");
       const validated = solanaPubkey(rawKey, "wallet");
@@ -569,16 +575,20 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
         error: null,
       });
     } catch (err) {
-      if (sharedGen !== opGen) return;
+      if (sharedConnectGen !== opGen) return;
       setShared({
         connecting: false,
         error: walletErrorMessage(err, "Failed to connect Solana wallet."),
       });
+    } finally {
+      if (sharedConnectGen === opGen && sharedState.connecting) {
+        setShared({connecting: false});
+      }
     }
   }, []);
 
   const disconnect = useCallback(async () => {
-    sharedGen += 1;
+    sharedConnectGen += 1;
     const target = sharedProvider;
     resetSharedConnection(null);
     if (!target) return;

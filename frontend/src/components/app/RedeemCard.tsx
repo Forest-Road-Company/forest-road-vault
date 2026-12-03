@@ -26,7 +26,7 @@ import {useVaultExitFreeze} from "@/components/app/useVaultExitFreeze";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "@/components/app/WriteBits";
 import {RedeemRouteVisual} from "@/components/app/ActionRouteVisuals";
 import {RestartingEventWatcher} from "@/components/app/RestartingEventWatcher";
-import {RemotePanelBoundary} from "@/components/app/RemotePanelBoundary";
+import {RemotePanelBoundary, createRetryableDynamic} from "@/components/app/RemotePanelBoundary";
 import {ACCOUNT_POLL, EVENT_WATCH_POLL_MS, QUEUE_POLL} from "@/lib/polling";
 import {
   baseRedeemBuildEnabled,
@@ -35,17 +35,14 @@ import {
 } from "@/lib/multichainFlags";
 import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
 
-const BscRedeemPanel = dynamic(
-  () => import("@/components/app/BscRedeemPanel").then((m) => m.BscRedeemPanel),
-  {ssr: false},
+const {Panel: BscRedeemPanel, reset: resetBscRedeemPanel} = createRetryableDynamic(() =>
+  dynamic(() => import("@/components/app/BscRedeemPanel").then((m) => m.BscRedeemPanel), {ssr: false}),
 );
-const BaseRedeemPanel = dynamic(
-  () => import("@/components/app/BaseRedeemPanel").then((m) => m.BaseRedeemPanel),
-  {ssr: false},
+const {Panel: BaseRedeemPanel, reset: resetBaseRedeemPanel} = createRetryableDynamic(() =>
+  dynamic(() => import("@/components/app/BaseRedeemPanel").then((m) => m.BaseRedeemPanel), {ssr: false}),
 );
-const SolanaRedeemPanel = dynamic(
-  () => import("@/components/app/SolanaRedeemPanel").then((m) => m.SolanaRedeemPanel),
-  {ssr: false},
+const {Panel: SolanaRedeemPanel, reset: resetSolanaRedeemPanel} = createRetryableDynamic(() =>
+  dynamic(() => import("@/components/app/SolanaRedeemPanel").then((m) => m.SolanaRedeemPanel), {ssr: false}),
 );
 
 /** How many trailing queue requests to scan for this wallet's positions. One
@@ -140,9 +137,9 @@ export function RedeemCard({
           onBusyChange={setEthBusy}
         />
       </div>
-      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"} className={network === "bsc" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="BNB Chain redemption panel" onError={() => setBscBusy(false)}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></RemotePanelBoundary></div> : null}
-      {showBase && (visited.base || network === "base" || baseBusy) ? <div hidden={network !== "base"} className={network === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base redemption panel" onError={() => setBaseBusy(false)}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></RemotePanelBoundary></div> : null}
-      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? <div hidden={network !== "solana"} className={network === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana redemption panel" onError={() => setSolanaBusy(false)}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></RemotePanelBoundary></div> : null}
+      {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? <div hidden={network !== "bsc"} className={network === "bsc" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="BNB Chain redemption panel" onError={() => setBscBusy(false)} onRetry={resetBscRedeemPanel}><BscRedeemPanel active={network === "bsc"} onBusyChange={setBscBusy} /></RemotePanelBoundary></div> : null}
+      {showBase && (visited.base || network === "base" || baseBusy) ? <div hidden={network !== "base"} className={network === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base redemption panel" onError={() => setBaseBusy(false)} onRetry={resetBaseRedeemPanel}><BaseRedeemPanel active={network === "base"} onBusyChange={setBaseBusy} /></RemotePanelBoundary></div> : null}
+      {showSolana && (visited.solana || network === "solana" || solanaBusy) ? <div hidden={network !== "solana"} className={network === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana redemption panel" onError={() => setSolanaBusy(false)} onRetry={resetSolanaRedeemPanel}><SolanaRedeemPanel active={network === "solana"} onBusyChange={setSolanaBusy} /></RemotePanelBoundary></div> : null}
     </div>
   );
 }

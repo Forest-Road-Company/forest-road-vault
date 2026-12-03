@@ -39,7 +39,9 @@ export function isPrivateOrReservedHost(hostname, options = {}) {
   if (host.includes(":")) {
     // Allowlist strictly public global unicast IPv6 (2000::/3), excluding doc (2001:db8::/32, 3fff::/20), Teredo, 6to4, benchmarking, ORCHID.
     if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
-    if (/^2001:(0?db8|0{0,4}|0{0,3}2|0{0,2}[12][0-9a-f])(:|$)/.test(host) || /^2002:/.test(host) || /^3fff:/.test(host)) return true;
+    if (/^2001:(0?db8|0{0,4}|0{0,3}2|0{0,2}[12][0-9a-f])(:|$)/.test(host) || /^2002:/.test(host)) return true;
+    // RFC 9637 documentation prefix 3fff::/20 (3fff:0000:: through 3fff:0fff:ffff:...)
+    if (/^3fff:(?:$|:|0?[0-9a-f]{1,3}(?::|$))/.test(host)) return true;
     return false;
   }
   // Public internet DNS hostnames and IPv4 literals always contain a dot; single-label names target internal DNS search domains.

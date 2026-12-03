@@ -252,25 +252,47 @@ export async function waitBaseReceipt(
     pollMs = 2_000,
     readRpc = baseReadRpc,
     sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    signal,
   }: {
     confirmations?: bigint;
     timeoutMs?: number;
     pollMs?: number;
     readRpc?: RpcRequest;
     sleep?: (ms: number) => Promise<void>;
+    signal?: AbortSignal;
   } = {},
 ): Promise<"success" | "reverted"> {
+  const abortableSleep = (ms: number) =>
+    signal
+      ? new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new Error("Receipt polling aborted."));
+            return;
+          }
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error("Receipt polling aborted."));
+          };
+          const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          signal.addEventListener("abort", onAbort, {once: true});
+        })
+      : sleep(ms);
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
+    if (signal?.aborted) throw new Error("Receipt polling aborted.");
     let receipt: {transactionHash?: string; blockNumber?: string; blockHash?: string; status?: string} | null = null;
     try {
       receipt = (await readRpc({method: "eth_getTransactionReceipt", params: [tx]})) as
         | {transactionHash?: string; blockNumber?: string; blockHash?: string; status?: string}
         | null;
     } catch {
-      await sleep(pollMs);
+      await abortableSleep(pollMs);
       continue;
     }
+    if (signal?.aborted) throw new Error("Receipt polling aborted.");
     if (receipt && typeof receipt === "object") {
       if (
         typeof receipt.transactionHash !== "string" ||
@@ -290,7 +312,7 @@ export async function waitBaseReceipt(
         try {
           headRaw = await readRpc({method: "eth_blockNumber"});
         } catch {
-          await sleep(pollMs);
+          await abortableSleep(pollMs);
           continue;
         }
         if (typeof headRaw === "string" && HEX_UINT.test(headRaw)) {
@@ -304,11 +326,11 @@ export async function waitBaseReceipt(
                 params: [receipt.blockNumber, false],
               })) as {hash?: string} | null;
             } catch {
-              await sleep(pollMs);
+              await abortableSleep(pollMs);
               continue;
             }
             if (!canon || typeof canon.hash !== "string" || canon.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
-              await sleep(pollMs);
+              await abortableSleep(pollMs);
               continue;
             }
             return receipt.status === "0x1" || receipt.status === "0x01" ? "success" : "reverted";
@@ -316,7 +338,7 @@ export async function waitBaseReceipt(
         }
       }
     }
-    await sleep(pollMs);
+    await abortableSleep(pollMs);
   }
   throw new Error("Transaction confirmation timed out. Check BaseScan before trying again.");
 }

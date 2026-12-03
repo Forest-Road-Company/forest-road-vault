@@ -32,32 +32,40 @@ export type BscRunParams = {
   describeError: (error: unknown) => string;
 };
 
-export function useBscWriteFlow(owner?: Address) {
+export function useBscWriteFlow(owner?: Address, chainId?: number) {
   const [status, setStatus] = useState<BscWriteStatus>({phase: "idle"});
   const generation = useRef(0);
   const busyRef = useRef(false);
   const unmountedRef = useRef(false);
-  const lastOwner = useRef<Address | undefined>(owner);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const scopeKey = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const lastScope = useRef<string>(scopeKey);
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
       generation.current += 1;
       busyRef.current = false;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
   }, []);
   useEffect(() => {
-    if (lastOwner.current?.toLowerCase() !== owner?.toLowerCase()) {
-      lastOwner.current = owner;
+    if (lastScope.current !== scopeKey) {
+      lastScope.current = scopeKey;
       generation.current += 1;
       busyRef.current = false;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
       setStatus({phase: "idle"});
     }
-  }, [owner]);
+  }, [scopeKey]);
   const run = useCallback(async (p: BscRunParams) => {
     if (busyRef.current || unmountedRef.current) return;
     busyRef.current = true;
     const mine = ++generation.current;
+    const abortController = new AbortController();
+    activeAbortRef.current = abortController;
     const isCurrent = () => generation.current === mine && !unmountedRef.current;
     const set = (next: BscWriteStatus) => {if (isCurrent()) setStatus(next);};
     let submitted: Hex | undefined;
@@ -66,8 +74,11 @@ export function useBscWriteFlow(owner?: Address) {
       await p.preflight?.();
       if (!isCurrent()) return;
       await assertBscWallet(p.provider, p.account, p.read);
+      if (!isCurrent()) return;
       await assertBscAligned(p.provider, p.read);
+      if (!isCurrent()) return;
       const data = await simulateBscCall(p.read, p.account, p.call);
+      if (!isCurrent()) return;
       p.checkResult?.(data);
       if (!isCurrent()) return;
       set({phase: "signing"});
@@ -75,16 +86,21 @@ export function useBscWriteFlow(owner?: Address) {
         if (!isCurrent()) throw new Error("Connected wallet changed before signing.");
         p.assertBeforeWallet?.();
       });
-      if (isCurrent()) p.onSubmitted?.(submitted);
+      // CRV-FC2-03: ALWAYS persist an already-broadcast txHash to the originating owner's
+      // recovery journal even if wallet/chain switched or component unmounted mid-broadcast.
+      p.onSubmitted?.(submitted);
+      if (!isCurrent()) return;
       set({phase: "pending", hash: submitted});
-      const outcome = await waitBscReceipt(p.read, submitted);
+      const outcome = await waitBscReceipt(p.read, submitted, {signal: abortController.signal});
       if (outcome !== "success") {set({phase: "error", message: "The transaction reverted on BNB Chain.", hash: submitted}); return;}
       set({phase: "success", hash: submitted});
       if (isCurrent()) p.onSuccess?.(submitted);
     } catch (error) {
+      if (!isCurrent()) return;
       if (submitted) set({phase: "pending", hash: submitted, unresolved: true});
       else set({phase: "error", message: p.describeError(error)});
     } finally {
+      if (activeAbortRef.current === abortController) activeAbortRef.current = null;
       if (generation.current === mine) busyRef.current = false;
     }
   }, []);

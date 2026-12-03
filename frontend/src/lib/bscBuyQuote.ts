@@ -54,13 +54,41 @@ export function assertBuyQuoteLive(validUntil: number | undefined, now: number):
   requireThat(typeof validUntil === "number" && Number.isSafeInteger(validUntil) && Number.isSafeInteger(now) && now < validUntil, "The bridge quote expired. Refresh and review it again.");
 }
 
-/** Refuse an altered quote before every wallet handoff: its shape, its bindings and the transaction it names. Liveness is
+/** Refuse an altered quote before every wallet handoff: its shape, its bindings, block freshness and the transaction it names. Liveness is
  *  separate: the server checks its own clock, the browser `assertBuyQuoteLive`. A wallet prompt already open cannot be
  *  cancelled here. */
-export function assertCurrentQuote(q: BscBuyQuote, b: BridgeBindings, input: BuyInput): void {
+export function assertCurrentQuote(q: BscBuyQuote, b: BridgeBindings, input: BuyInput, timing?: {requestedAt?: number; now?: number}): void {
   const bridge = bridgeContext(b);
   sourceAsset(input.asset);
   requireThat(Number.isSafeInteger(q.createdAt) && Number.isSafeInteger(q.expiresAt) && q.expiresAt - q.createdAt === bridge.quoteLifetimeMs, "The bridge quote expired. Refresh and review it again.");
+  // CRV-FC2-08: enforce non-zero block hashes, deployment start-block floors, and real-time block-timestamp window.
+  requireThat(
+    q.ethereumBlock.number > 0n &&
+      q.bscBlock.number > 0n &&
+      q.ethereumBlock.number >= BigInt(b.ethereumStartBlock) &&
+      q.bscBlock.number >= BigInt(b.bscStartBlock) &&
+      !/^0x0{64}$/.test(q.ethereumBlock.hash) &&
+      !/^0x0{64}$/.test(q.bscBlock.hash),
+    "The bridge quote block precedes the verified deployment start block or has a zero hash.",
+  );
+  const anchorFromValidUntil =
+    typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
+      ? q.validUntil - bridge.quoteLifetimeMs
+      : undefined;
+  const minAnchorMs = timing?.requestedAt ?? anchorFromValidUntil ?? q.createdAt;
+  const maxAnchorMs = timing?.now ?? (anchorFromValidUntil !== undefined ? q.validUntil! : q.createdAt);
+  requireThat(
+    Number.isSafeInteger(minAnchorMs) && Number.isSafeInteger(maxAnchorMs) && maxAnchorMs >= minAnchorMs,
+    "The bridge quote clock bounds are invalid.",
+  );
+  const minBlockSec = BigInt(Math.floor(minAnchorMs / 1000) - 180);
+  const maxBlockSec = BigInt(Math.floor(maxAnchorMs / 1000) + 60);
+  for (const h of [q.ethereumBlock, q.bscBlock]) {
+    requireThat(
+      h.timestamp >= minBlockSec && h.timestamp <= maxBlockSec,
+      "The bridge quote block timestamp is outside acceptable real-time bounds.",
+    );
+  }
   requireThat(q.binding === bindingId(b) && same(q.account,input.account) && q.asset === input.asset && q.route === input.route && q.amountRequested === input.amount, "The wallet, deployment or amount changed. Review a new quote.");
   requireThat(q.minimumShares === minimumShares(q.expectedShares,input.slippageBps), "The slippage bound changed.");
   requireThat(q.composeValueWei <= BROWSER_MAX_BUY_COMPOSE_VALUE, "The quote asks for more ETH funding on Ethereum than this page will send. Nothing was sent; contact Forest Road.");
@@ -207,7 +235,7 @@ export function parseBuyQuote(value: unknown, bindings: BridgeBindings, input: B
   // follows from it. For a USDT mint, enforce the 99.50% USDT->USDC conversion floor (CRV-WEB-23).
   if(input.route==="mint" && input.asset==="USDC")requireThat(q.quotedUsdc===q.amountArrivingEthereum,"Invalid bridge amount quote.");
   if(input.route==="mint" && input.asset==="USDT")requireThat(q.quotedUsdc>=q.amountArrivingEthereum*9950n/10_000n,"The USDT conversion is below its approved floor.");
-  assertCurrentQuote(q,bindings,input);
+  assertCurrentQuote(q,bindings,input,requestedAt!==null?{requestedAt,now}:undefined);
   if(requestedAt!==null){
     requireThat(Number.isSafeInteger(requestedAt) && v.validUntil===undefined,"Invalid quote times or deployment.");
     q.validUntil=requestedAt+bridge.quoteLifetimeMs;

@@ -197,7 +197,9 @@ export function assertBaseCctpBuyQuote(
       q.minFinalityThreshold === expectedFinality &&
       q.slippageBps === input.slippageBps &&
       q.expectedShares24 > 0n &&
-      q.expectedBaseShares18 === baseSharesFromEthereum(q.expectedShares24),
+      q.expectedBaseShares18 === baseSharesFromEthereum(q.expectedShares24) &&
+      q.sharePriceUsd18 > 0n &&
+      q.sharePriceUsd18 <= 1_000_000n * 10n ** 18n,
     "The Base quote no longer matches the selected wallet, deployment, or amount.",
   );
   const recomputedMin = baseMinimumShares(q.expectedShares24, input.slippageBps);

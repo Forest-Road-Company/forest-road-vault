@@ -63,10 +63,20 @@ class ReceiptIntegrityError extends Error {}
 
 /** Poll the read proxy until the receipt is canonical and `confirmations` deep. Never resubmits. */
 export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "getTransactionReceipt" | "getBlockNumber" | "getBlock">, tx: Hex,
-  {confirmations = 3n, timeoutMs = 120_000, pollMs = 2_000, maxTransientErrors = 3, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))} = {}): Promise<"success" | "reverted"> {
+  {confirmations = 3n, timeoutMs = 120_000, pollMs = 2_000, maxTransientErrors = 3, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)), signal}: {confirmations?: bigint; timeoutMs?: number; pollMs?: number; maxTransientErrors?: number; sleep?: (ms: number) => Promise<void>; signal?: AbortSignal} = {}): Promise<"success" | "reverted"> {
+  const abortableSleep = (ms: number) =>
+    signal
+      ? new Promise<void>((resolve, reject) => {
+          if (signal.aborted) { reject(new Error("Receipt polling aborted.")); return; }
+          const onAbort = () => { clearTimeout(timer); reject(new Error("Receipt polling aborted.")); };
+          const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
+          signal.addEventListener("abort", onAbort, {once: true});
+        })
+      : sleep(ms);
   const until = Date.now() + timeoutMs;
   let consecutiveErrors = 0;
   while (Date.now() < until) {
+    if (signal?.aborted) throw new Error("Receipt polling aborted.");
     try {
       if (await read.getChainId() !== BSC_CHAIN_ID) throw new ReceiptIntegrityError("The receipt read network changed.");
       const receipt = await read.getTransactionReceipt({hash: tx});
@@ -75,17 +85,18 @@ export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "ge
       consecutiveErrors = 0;
       if (block.hash === receipt.blockHash && head + 1n >= receipt.blockNumber + confirmations) return receipt.status;
     } catch (error) {
+      if (signal?.aborted) throw new Error("Receipt polling aborted.");
       if (error instanceof ReceiptIntegrityError) throw error;
       if (error instanceof TransactionReceiptNotFoundError) {
         consecutiveErrors = 0;
       } else {
         consecutiveErrors += 1;
         if (consecutiveErrors >= maxTransientErrors) throw error;
-        await sleep(Math.min(pollMs, 400 * consecutiveErrors));
+        await abortableSleep(Math.min(pollMs, 400 * consecutiveErrors));
         continue;
       }
     }
-    await sleep(pollMs);
+    await abortableSleep(pollMs);
   }
   throw new Error("The transaction receipt is not available yet. It may still confirm; check its hash before trying again.");
 }

@@ -27,6 +27,7 @@ import {
   evaluateSolanaRateHealth,
   parseSolanaBindings,
   SOLANA_BRIDGE,
+  SOLANA_MAINNET_PIN,
   SOLANA_RATE_STATE_BYTE_LEN,
   SOLANA_RATE_STATE_DISCRIMINATOR,
 } from "./solanaBridge";
@@ -48,7 +49,6 @@ import {fixtureBindings} from "@/test/fixtures/bscBridge";
 
 const A1 = getAddress("0x1000000000000000000000000000000000000001");
 const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
 const A7 = getAddress("0x7000000000000000000000000000000000000007");
 const H1 = `0x${"71".repeat(32)}` as const;
 const VALID_ATT: Hex = `0x${"aa".repeat(130)}`;
@@ -576,15 +576,15 @@ describe("Round 1 BSC regressions (loadBscBuyConfig policy fallback, SSRF, archi
 describe("Round 1 Solana regressions (optional meteoraPool, RateState, recipient guard, RPC 32KiB/ATA/pending)", () => {
   it("allows optional meteoraPool & ethereumBuyComposer, blocks system/program recipients, and decodes RateState srcEid + largeMovePending", () => {
     const parsed = parseSolanaBindings({
-      susdfrMint: testSolKey(1),
-      oftProgram: testSolKey(2),
-      oftStorePda: testSolKey(3),
-      rateReceiverProgram: testSolKey(4),
-      rateStatePda: testSolKey(5),
-      ethereumDepositComposer: A1,
-      ethereumRedeemComposer: A2,
-      ethereumRateSender: A3,
-      primaryPolicyHash: H1,
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
       ethereumStartBlock: "26540841",
     });
     expect(parsed.meteoraPool).toBeUndefined();
@@ -687,15 +687,15 @@ describe("Round 1 Solana regressions (optional meteoraPool, RateState, recipient
       SOLANA_PRIMARY_MINT_ENABLED: "true",
       SOLANA_RPC_URL: "https://sol-buy-test.invalid",
       SOLANA_BRIDGE_BINDINGS_JSON: JSON.stringify({
-        susdfrMint: testSolKey(1),
-        oftProgram: testSolKey(2),
-        oftStorePda: testSolKey(3),
-        rateReceiverProgram: testSolKey(4),
-        rateStatePda: testSolKey(5),
-        ethereumDepositComposer: A1,
-        ethereumRedeemComposer: A2,
-        ethereumRateSender: A3,
-        primaryPolicyHash: H1,
+        susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+        oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+        oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+        rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+        rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+        ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+        ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+        ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+        primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
         ethereumStartBlock: "26540841",
       }),
     });

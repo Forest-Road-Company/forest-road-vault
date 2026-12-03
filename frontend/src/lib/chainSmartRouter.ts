@@ -398,12 +398,23 @@ export function reconcileSmartRouteRanking(
   for (const r of wire.routes) {
     if (!wireByVenue.has(r.venue)) wireByVenue.set(r.venue, r);
   }
+  // CRV-FC2-06: Only consider venues explicitly present in `verified` (discard wire-only venues),
+  // omit unavailable/disabled venues not present in `wire.routes` (never synthesize phantom cards),
+  // and always derive `label` and `speedLabel` strictly from canonical local metadata.
   const orderedVenues: SmartRouteVenue[] = [];
-  const pushVenue = (v: SmartRouteVenue) => {
-    if (VALID_VENUES.has(v) && !orderedVenues.includes(v)) orderedVenues.push(v);
+  for (const k of Object.keys(verified) as SmartRouteVenue[]) {
+    if (!VALID_VENUES.has(k) || orderedVenues.includes(k)) continue;
+    const fact = verified[k];
+    if (fact || wireByVenue.has(k)) {
+      orderedVenues.push(k);
+    }
+  }
+
+  const sanitizeReason = (raw: string | undefined): string => {
+    if (!raw || typeof raw !== "string") return "Verified quote unavailable for this route.";
+    const cleaned = raw.replace(/https?:\/\/\S+/gi, "[link]").trim();
+    return cleaned ? cleaned.slice(0, 240) : "Verified quote unavailable for this route.";
   };
-  for (const k of Object.keys(verified) as SmartRouteVenue[]) pushVenue(k);
-  for (const r of wire.routes) pushVenue(r.venue);
 
   const reconciled: SmartRouteCandidate[] = orderedVenues.map((venue) => {
     const meta = CANONICAL_VENUE_META[venue];
@@ -412,11 +423,11 @@ export function reconcileSmartRouteRanking(
     if (!fact) {
       return {
         venue,
-        label: wireRow?.label ?? meta.label,
+        label: meta.label,
         speed: meta.speed,
-        speedLabel: wireRow?.speedLabel ?? meta.speedLabel,
+        speedLabel: meta.speedLabel,
         available: false,
-        unavailableReason: wireRow?.unavailableReason ?? "Verified quote unavailable for this route.",
+        unavailableReason: sanitizeReason(wireRow?.unavailableReason),
         expectedOut: 0n,
         minOut: 0n,
         outputDecimals: wireRow?.outputDecimals ?? 18,
@@ -452,9 +463,9 @@ export function reconcileSmartRouteRanking(
           : null;
     return {
       venue,
-      label: fact.label ?? wireRow?.label ?? meta.label,
+      label: fact.label ?? meta.label,
       speed: fact.speed ?? meta.speed,
-      speedLabel: fact.speedLabel ?? wireRow?.speedLabel ?? meta.speedLabel,
+      speedLabel: fact.speedLabel ?? meta.speedLabel,
       available: true,
       expectedOut: fact.expectedOut,
       minOut: fact.minOut,
