@@ -3,10 +3,13 @@ import {parseBindings, recipientWord, type BridgeBindings} from "@/lib/bscBridge
 import {bridgeNetworkFor} from "@/lib/bscNetworks";
 import type {BridgeHead, BridgeReader} from "@/lib/bscBuyQuote";
 import {REDEEM, REDEEM_COMPOSER_BINDINGS as B, REDEEM_FREEZE_READS} from "@/lib/bscRedeem";
+import {MAINNET_VAULT_PROXY_CODE} from "./bscBridge";
 
 export const OWNER = "0x9999999999999999999999999999999999999999" as Address;
 export const COMPOSER = getAddress("0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0");
 export const NOW = 1_795_000_000_000;
+export const ETH_HEAD = 26_500_000n;
+export const BSC_HEAD = 133_000_000n;
 export const CODE = "0x6001600055" as const;
 export const COMPOSER_CODE = "0x6002600055" as const;
 export const GUID = `0x${"ab".repeat(32)}` as Hex;
@@ -32,10 +35,10 @@ export function redeemBindings(): BridgeBindings {
   return parseBindings({adapter: B.shareAdapter, oft: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", buyComposer: "0x3333333333333333333333333333333333333333",
     depositComposer: "0x4444444444444444444444444444444444444444", directRoute: "0x5555555555555555555555555555555555555555", stakeRoute: "0x6666666666666666666666666666666666666666",
     usdtSwapper: "0x7777777777777777777777777777777777777777", v3Quoter: "0x8888888888888888888888888888888888888888", directRouteId: "1", stakeRouteId: "2",
-    ethereumStartBlock: "100", bscStartBlock: "200", codeHashes: Object.fromEntries(names.map(k => [k, keccak256(CODE)]))}, bridgeNetworkFor("ethereum-bsc-mainnet"));
+    ethereumStartBlock: "26378419", bscStartBlock: "132616430", codeHashes: Object.fromEntries(names.map(k => [k, keccak256(CODE)]))}, bridgeNetworkFor("ethereum-bsc-mainnet"));
 }
 export function redeemConfig() {
-  return {bindings: redeemBindings(), redeem: {composer: COMPOSER, composerCodeHash: keccak256(COMPOSER_CODE), ethereumStartBlock: 300n},
+  return {bindings: redeemBindings(), redeem: {composer: COMPOSER, composerCodeHash: keccak256(COMPOSER_CODE), ethereumStartBlock: 26_378_419n},
     ethereumRpc: "https://ethereum.invalid/credential-must-not-leak", bscRpc: "https://bsc.invalid/credential-must-not-leak"};
 }
 
@@ -85,8 +88,9 @@ export class FakeChain implements BridgeReader {
 /** Both chains in the reviewed, healthy state: a KYC-verified owner redeeming 10 sUSDfr. */
 export function healthyChains() {
   const config = redeemConfig(), b = config.bindings;
-  const eth = new FakeChain(1, 1_000n), bsc = new FakeChain(56, 2_000n);
+  const eth = new FakeChain(1, ETH_HEAD), bsc = new FakeChain(56, BSC_HEAD);
   eth.codes.set(COMPOSER.toLowerCase(), COMPOSER_CODE);
+  eth.codes.set(B.vault.toLowerCase(), MAINNET_VAULT_PROXY_CODE);
   eth.codes.set(OWNER.toLowerCase(), undefined);
   bsc.codes.set(OWNER.toLowerCase(), undefined);
   const composerViews: Record<string, unknown> = {endpoint: B.endpoint, shareAdapter: B.shareAdapter, shares: B.vault, usdfr: B.usdfr, usdc: B.usdc, usdt: B.usdt,

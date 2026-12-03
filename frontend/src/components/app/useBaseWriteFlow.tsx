@@ -46,12 +46,14 @@ export type BaseRunParams = {
   describeError?: (error: unknown) => string;
 };
 
-export function useBaseWriteFlow(owner?: Address) {
+export function useBaseWriteFlow(owner?: Address, chainId?: number) {
   const [status, setStatus] = useState<BaseWriteStatus>({phase: "idle"});
   const generation = useRef(0);
   const busyRef = useRef(false);
   const unmountedRef = useRef(false);
-  const lastOwner = useRef<Address | undefined>(owner);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const scopeKey = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const lastScope = useRef<string>(scopeKey);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -59,23 +61,30 @@ export function useBaseWriteFlow(owner?: Address) {
       unmountedRef.current = true;
       generation.current += 1;
       busyRef.current = false;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
   }, []);
 
-  // Invalidate any stale in-flight flow state when the connected wallet account changes.
+  // CRV-FC2-03 / CRV-FC2-12: invalidate any stale in-flight flow state & abort zombie receipt polling
+  // whenever the connected wallet account OR chain changes.
   useEffect(() => {
-    if (lastOwner.current?.toLowerCase() !== owner?.toLowerCase()) {
-      lastOwner.current = owner;
+    if (lastScope.current !== scopeKey) {
+      lastScope.current = scopeKey;
       generation.current += 1;
       busyRef.current = false;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
       setStatus({phase: "idle"});
     }
-  }, [owner]);
+  }, [scopeKey]);
 
   const run = useCallback(async (p: BaseRunParams): Promise<Hex | null> => {
     if (busyRef.current || unmountedRef.current) return null;
     busyRef.current = true;
     const mine = ++generation.current;
+    const abortController = new AbortController();
+    activeAbortRef.current = abortController;
     const isCurrent = () => generation.current === mine && !unmountedRef.current;
     const set = (next: BaseWriteStatus) => {
       if (isCurrent()) setStatus(next);
@@ -86,6 +95,7 @@ export function useBaseWriteFlow(owner?: Address) {
       await p.preflight?.();
       if (!isCurrent()) return null;
       await assertBaseWallet(p.provider, p.account, {requireEoa: p.requireEoa});
+      if (!isCurrent()) return null;
       if (!p.skipAlignmentCheck) {
         const alignment = await probeRpcAlignment(baseReadRpc, p.provider.request.bind(p.provider), {
           expectedChainId: BASE_CHAIN_ID,
@@ -102,7 +112,9 @@ export function useBaseWriteFlow(owner?: Address) {
           throw new Error(alignment.message);
         }
       }
+      if (!isCurrent()) return null;
       const data = await simulateBaseCall(p.account, p.call);
+      if (!isCurrent()) return null;
       p.checkResult?.(data);
       if (!isCurrent()) return null;
       set({phase: "signing", label: p.label});
@@ -116,12 +128,15 @@ export function useBaseWriteFlow(owner?: Address) {
         },
         {requireEoa: p.requireEoa},
       );
-      if (isCurrent()) p.onSubmitted?.(submitted);
+      // CRV-FC2-03: ALWAYS persist an already-broadcast txHash to the originating owner's
+      // recovery journal, even if the user switched wallet/chain or unmounted mid-broadcast.
+      p.onSubmitted?.(submitted);
+      if (!isCurrent()) return null;
       set({phase: "pending", hash: submitted, label: p.label});
-      const outcome = await waitBaseReceipt(p.provider, submitted);
+      const outcome = await waitBaseReceipt(p.provider, submitted, {signal: abortController.signal});
       if (outcome !== "success") {
         set({phase: "error", message: "The transaction reverted on Base.", hash: submitted});
-        if (isCurrent()) p.onReverted?.(submitted);
+        p.onReverted?.(submitted);
         return null;
       }
       set({phase: "success", hash: submitted, label: p.label});
@@ -131,6 +146,7 @@ export function useBaseWriteFlow(owner?: Address) {
       }
       return null;
     } catch (error) {
+      if (!isCurrent()) return null;
       if (submitted) {
         set({phase: "pending", hash: submitted, unresolved: true, label: p.label});
       } else {
@@ -138,6 +154,7 @@ export function useBaseWriteFlow(owner?: Address) {
       }
       return null;
     } finally {
+      if (activeAbortRef.current === abortController) activeAbortRef.current = null;
       if (generation.current === mine) busyRef.current = false;
     }
   }, []);

@@ -9,20 +9,17 @@ import {
 } from "@/lib/multichainFlags";
 import {ConnectControl} from "./ConnectControl";
 import {MorphoMarketSurface} from "./MorphoMarketSurface";
-import {RemotePanelBoundary} from "./RemotePanelBoundary";
+import {RemotePanelBoundary, createRetryableDynamic} from "./RemotePanelBoundary";
 import {NETWORK_TABS_BUSY_HINT} from "./useReportBusy";
 
-const BscMorphoMarketSurface = dynamic(
-  () => import("./BscMorphoMarketSurface").then((m) => m.BscMorphoMarketSurface),
-  {ssr: false},
+const {Panel: BscMorphoMarketSurface, reset: resetBscMorphoMarketSurface} = createRetryableDynamic(() =>
+  dynamic(() => import("./BscMorphoMarketSurface").then((m) => m.BscMorphoMarketSurface), {ssr: false}),
 );
-const BaseMorphoMarketSurface = dynamic(
-  () => import("./BaseMorphoMarketSurface").then((m) => m.BaseMorphoMarketSurface),
-  {ssr: false},
+const {Panel: BaseMorphoMarketSurface, reset: resetBaseMorphoMarketSurface} = createRetryableDynamic(() =>
+  dynamic(() => import("./BaseMorphoMarketSurface").then((m) => m.BaseMorphoMarketSurface), {ssr: false}),
 );
-const SolanaMarketsSurface = dynamic(
-  () => import("./SolanaMarketsSurface").then((m) => m.SolanaMarketsSurface),
-  {ssr: false},
+const {Panel: SolanaMarketsSurface, reset: resetSolanaMarketsSurface} = createRetryableDynamic(() =>
+  dynamic(() => import("./SolanaMarketsSurface").then((m) => m.SolanaMarketsSurface), {ssr: false}),
 );
 
 /**
@@ -77,21 +74,21 @@ export function MarketsSurface() {
       </div>
       {showBsc && (visited.bsc || network === "bsc" || bscBusy) ? (
         <div hidden={network !== "bsc"}>
-          <RemotePanelBoundary label="BNB Chain market panel" onError={() => setBscBusy(false)}>
+          <RemotePanelBoundary label="BNB Chain market panel" onError={() => setBscBusy(false)} onRetry={resetBscMorphoMarketSurface}>
             <BscMorphoMarketSurface onBusyChange={setBscBusy} active={network === "bsc"} />
           </RemotePanelBoundary>
         </div>
       ) : null}
       {showBase && (visited.base || network === "base" || baseBusy) ? (
         <div hidden={network !== "base"}>
-          <RemotePanelBoundary label="Base market panel" onError={() => setBaseBusy(false)}>
+          <RemotePanelBoundary label="Base market panel" onError={() => setBaseBusy(false)} onRetry={resetBaseMorphoMarketSurface}>
             <BaseMorphoMarketSurface onBusyChange={setBaseBusy} active={network === "base"} />
           </RemotePanelBoundary>
         </div>
       ) : null}
       {showSolana && (visited.solana || network === "solana" || solanaBusy) ? (
         <div hidden={network !== "solana"}>
-          <RemotePanelBoundary label="Solana market panel" onError={() => setSolanaBusy(false)}>
+          <RemotePanelBoundary label="Solana market panel" onError={() => setSolanaBusy(false)} onRetry={resetSolanaMarketsSurface}>
             <SolanaMarketsSurface onBusyChange={setSolanaBusy} active={network === "solana"} />
           </RemotePanelBoundary>
         </div>

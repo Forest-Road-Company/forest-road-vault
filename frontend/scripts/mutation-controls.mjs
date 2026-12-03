@@ -1686,8 +1686,8 @@ export const cases = [
     file: "src/components/app/useBscWriteFlow.tsx",
     testFile: "src/components/app/useBscWriteFlow.test.tsx",
     test: "runs preflight inside busy, then the wallet checks",
-    needle: "      await assertBscWallet(p.provider, p.account, p.read);\n      await assertBscAligned",
-    replacement: "      await assertBscAligned",
+    needle: "      await assertBscWallet(p.provider, p.account, p.read);\n      if (!isCurrent()) return;\n      await assertBscAligned",
+    replacement: "      if (!isCurrent()) return;\n      await assertBscAligned",
   },
   {
     name: "Morpho BSC lending ignores its switch (lens W2 M4)",

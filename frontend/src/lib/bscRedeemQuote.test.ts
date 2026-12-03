@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {decodeAbiParameters, type Hex} from "viem";
-import {COMPOSER, ENFORCED_300K, ENFORCED_400K, ENFORCED_LIVE, MIN_RETURN_CREDIT, NOW, OWNER, QUEUE_MINIMUM, healthyChains} from "@/test/fixtures/bscRedeem";
+import {BSC_HEAD, COMPOSER, ENFORCED_300K, ENFORCED_400K, ENFORCED_LIVE, ETH_HEAD, MIN_RETURN_CREDIT, NOW, OWNER, QUEUE_MINIMUM, healthyChains} from "@/test/fixtures/bscRedeem";
 import {REDEEM, REDEEM_COMPOSER_BINDINGS as B, REDEEM_FREEZE_READS, floorUsdt, returnFunding} from "./bscRedeem";
 import {bridgeJson} from "./bscBuyQuote";
 import {RedeemRefusal, assertQuoteLive, assertRedeemQuote, clearComposerVerificationCache, parseRedeemInput, parseRedeemQuote, prepareRedeemQuote, returnOptions,
@@ -32,7 +32,7 @@ describe("redemption quote preparation", () => {
     expect(returnFunding(4n * 10n ** 14n) < MIN_RETURN_CREDIT).toBe(true);
     expect(q.composeValueWei).toBe(MIN_RETURN_CREDIT);
     expect(q.send.extraOptions).toBe("0x");
-    expect(bsc.calls.find(c => c.name === "enforcedOptions")).toMatchObject({at: config.bindings.oft, args: [30101, 2], block: 2_000n});
+    expect(bsc.calls.find(c => c.name === "enforcedOptions")).toMatchObject({at: config.bindings.oft, args: [30101, 2], block: BSC_HEAD});
     // The BNB fee is quoted on the send exactly as it leaves: no options of the site's own.
     expect(bsc.calls.filter(c => c.name === "quoteSend").every(c => (c.args[0] as {extraOptions: Hex}).extraOptions === "0x")).toBe(true);
     expect(q.nativeFee).toBe(3n * 10n ** 15n);
@@ -43,7 +43,7 @@ describe("redemption quote preparation", () => {
     expect(returnOptions()).toBe(`0x000301001101${(450_000).toString(16).padStart(32, "0")}`);
     // BP-RC-01, BA-E1-01 and BA-E1-04: the queue's minimum, Stargate's USDT credit and the settlement freeze, at e.number.
     expect(q.queueMinimum).toBe(QUEUE_MINIMUM);
-    expect(eth.calls.find(c => c.name === "minRedemptionValue")).toMatchObject({at: B.queue, block: 1_000n});
+    expect(eth.calls.find(c => c.name === "minRedemptionValue")).toMatchObject({at: B.queue, block: ETH_HEAD});
     expect(q.returnCredit).toBe(10n ** 15n);
     expect(q.settlement).toEqual({state: "open", reserveLossLocked: false, pastDueWei: null});
     expect(eth.storageCalls).toEqual([{at: B.queue, slot: REDEEM_FREEZE_READS.implementationSlot}]);

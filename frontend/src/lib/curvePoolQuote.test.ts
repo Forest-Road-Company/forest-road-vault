@@ -81,7 +81,7 @@ function makeCurveReader(
     async block(num?: bigint): Promise<BridgeHead> {
       blockCalls++;
       const hash = overrides.reorg && blockCalls > 1 ? (`0x${"22".repeat(32)}` as Hex) : (`0x${"11".repeat(32)}` as Hex);
-      return {number: num ?? 30_000_000n, hash, timestamp: ts};
+      return {number: num ?? (desc.chainId === 8453 ? 64_000_000n : 133_000_000n), hash, timestamp: ts};
     },
     async code(address: Address): Promise<Hex | undefined> {
       if (address.toLowerCase() === desc.pool.toLowerCase()) return overrides.poolCode ?? POOL_CODE;

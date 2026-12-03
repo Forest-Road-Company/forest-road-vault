@@ -3,7 +3,7 @@ import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {act, cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {PublicKey, Transaction} from "@solana/web3.js";
-import type {Address, Hex} from "viem";
+import {concat, pad, toHex, zeroAddress, type Address, type Hex} from "viem";
 import {BscRedeemRequest} from "./BscRedeemRequest";
 import {BaseBuyTracker} from "./BaseCctpTrackers";
 import {BasePositionPanel} from "./BasePositionPanel";
@@ -11,7 +11,8 @@ import {resetSolanaWalletStore, SolanaWalletProvider, useSolanaWallet} from "./S
 import {SolanaMarketsSurface} from "./SolanaMarketsSurface";
 import {SolanaRedeemPanel} from "./SolanaRedeemPanel";
 import {useBaseWriteFlow} from "./useBaseWriteFlow";
-import {SOLANA_BRIDGE} from "@/lib/solanaBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN} from "@/lib/baseBridge";
+import {SOLANA_BRIDGE, SOLANA_MAINNET_PIN} from "@/lib/solanaBridge";
 import type {RedeemRecord} from "@/lib/bscRedeemJournal";
 
 const OWNER = "0x9999999999999999999999999999999999999999" as Address;
@@ -350,8 +351,6 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
   it("fails SolanaMarketsSurface CLOSED when RateState RPC is unavailable and picks solana:mainnet accounts from multi-chain Wallet Standard extensions (Sol-M1/M2/L1/L2)", async () => {
     vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
     vi.stubEnv("NEXT_PUBLIC_SOLANA_KAMINO_MARKET", "true");
-    const pkMint = makeSolKey(11).toBase58();
-    const pkRate = makeSolKey(12).toBase58();
     const pkMarket = makeSolKey(13).toBase58();
     const pkRes1 = makeSolKey(14).toBase58();
     const pkRes2 = makeSolKey(15).toBase58();
@@ -364,9 +363,9 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
           JSON.stringify({
             ok: true,
             markets: {
-              susdfrMint: pkMint,
-              rateReceiverProgram: makeSolKey(17).toBase58(),
-              rateStatePda: pkRate,
+              susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+              rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+              rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
               kamino: {
                 lendingMarket: pkMarket,
                 susdfrReserve: pkRes1,
@@ -545,10 +544,29 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
         return new Response(JSON.stringify({ok: false, message: "paused"}), {status: 503});
       }
       if (url.includes("/api/base/buy/status")) {
+        const validRefundMsg = concat([
+          toHex(1, {size: 4}),
+          toHex(0, {size: 4}),
+          toHex(6, {size: 4}),
+          toHex(99n, {size: 32}),
+          pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+          pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+          pad(zeroAddress, {size: 32}),
+          toHex(2000, {size: 4}),
+          toHex(2000, {size: 4}),
+          toHex(1, {size: 4}),
+          pad(BASE_BRIDGE.ethereumUsdc, {size: 32}),
+          pad(OWNER, {size: 32}),
+          toHex(100_000_000n, {size: 32}),
+          pad(BASE_MAINNET_PIN.buyComposer, {size: 32}),
+          toHex(0n, {size: 32}),
+          toHex(0n, {size: 32}),
+          toHex(0n, {size: 32}),
+        ]) as Hex;
         return new Response(
           JSON.stringify({
             ok: true,
-            iris: {status: "complete", message: "0x1234", attestation: "0x5678", baseMinted: false},
+            iris: {status: "complete", message: validRefundMsg, attestation: `0x${"56".repeat(130)}`, baseMinted: false},
           }),
           {status: 200},
         );

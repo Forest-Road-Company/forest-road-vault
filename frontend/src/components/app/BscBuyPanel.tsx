@@ -85,13 +85,14 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const submittingRef=useRef(false);
   const submitGenRef=useRef(0);
   const bindingsLoadedRef=useRef(false);
-  const curveFlow=useBscWriteFlow(owner);
+  const curveFlow=useBscWriteFlow(owner,chainId);
 
   const walletScope=`${owner?.toLowerCase()??""}:${chainId??""}`;
   const [prevWalletScope,setPrevWalletScope]=useState(walletScope);
   const [prevOwner,setPrevOwner]=useState(owner?.toLowerCase()??"");
   if(prevWalletScope!==walletScope){
     setPrevWalletScope(walletScope);
+    setBusy(false);
     setQuoting(false);
     setQuote(null);
     setSmart(null);
@@ -100,7 +101,6 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   }
   if(prevOwner!==(owner?.toLowerCase()??"")){
     setPrevOwner(owner?.toLowerCase()??"");
-    setBusy(false);
     setTrackingError(null);
     setHistoryError(null);
     setHistoryBusy(null);

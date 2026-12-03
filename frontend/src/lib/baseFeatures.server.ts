@@ -592,26 +592,38 @@ export async function readBaseBlockNumber(baseRpcUrl: string, signal?: AbortSign
   return createBaseRpcClient(baseRpcUrl, signal).getBlockNumber();
 }
 
-/** Reads Base `MessageTransmitterV2.usedNonces(bytes32)` (`0x81D40F21F12A8F0E3252Bccb954D722d4c464B64`) to report `baseMinted`. */
-export async function readBaseCctpNonceUsed(baseRpcUrl: string, nonce: Hex, signal?: AbortSignal): Promise<boolean> {
+/** Reads Base `MessageTransmitterV2.usedNonces(bytes32)` (`0x81D40F21F12A8F0E3252Bccb954D722d4c464B64`) to report `baseMinted` (pinned to `blockNumber` when supplied per CRV-FC2-07). */
+export async function readBaseCctpNonceUsed(
+  baseRpcUrl: string,
+  nonce: Hex,
+  signal?: AbortSignal,
+  blockNumber?: bigint,
+): Promise<boolean> {
   await ensureBaseRpcChainId(baseRpcUrl, BASE_BRIDGE.baseChain, signal);
   const used = await createBaseRpcClient(baseRpcUrl, signal).readContract({
     address: BASE_BRIDGE.messageTransmitterV2,
     abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
     functionName: "usedNonces",
     args: [nonce],
+    ...(blockNumber !== undefined ? {blockNumber} : {}),
   });
   return used !== 0n;
 }
 
-/** Reads Ethereum `MessageTransmitterV2.usedNonces(bytes32)` to report whether a Base -> Ethereum CCTP burn was executed/recovered. */
-export async function readEthCctpNonceUsed(ethRpcUrl: string, nonce: Hex, signal?: AbortSignal): Promise<boolean> {
+/** Reads Ethereum `MessageTransmitterV2.usedNonces(bytes32)` to report whether a Base -> Ethereum CCTP burn was executed/recovered (pinned to `blockNumber` when supplied per CRV-FC2-07). */
+export async function readEthCctpNonceUsed(
+  ethRpcUrl: string,
+  nonce: Hex,
+  signal?: AbortSignal,
+  blockNumber?: bigint,
+): Promise<boolean> {
   await ensureBaseRpcChainId(ethRpcUrl, BASE_BRIDGE.ethereumChain, signal);
   const used = await createBaseEthRpcClient(ethRpcUrl, signal).readContract({
     address: BASE_BRIDGE.messageTransmitterV2,
     abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
     functionName: "usedNonces",
     args: [nonce],
+    ...(blockNumber !== undefined ? {blockNumber} : {}),
   });
   return used !== 0n;
 }

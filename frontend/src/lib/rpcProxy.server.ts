@@ -41,7 +41,9 @@ import {
   multicall3Abi,
   parseAbi,
   parseAbiParameters,
+  recoverTypedDataAddress,
   toFunctionSelector,
+  type Address,
   type Hex,
 } from "viem";
 import {CHAIN_ID, CONTRACTS} from "@/config/contracts";
@@ -339,7 +341,8 @@ const BRIDGE_COMPOSER_SELECTORS = selectorSet([
   "quoteSend((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),bool)",
   "quoteOFT((uint32,bytes32,uint256,uint256,bytes,bytes,bytes))",
   "enforcedOptions(uint32,uint16)",
-  "send((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),(uint256,uint256),address)",
+  // CRV-FC2-01: SUSDfrOFTAdapter.send (0xc7c7f5b3) removed — browser never submits OFT.send on Ethereum,
+  // and LayerZero excess-ETH refund to arbitrary _refundAddress enables arbitrary contract execution.
   "paused()",
   "senderAllowed(address)",
   "routes(uint256)",
@@ -961,7 +964,92 @@ function v4QuoterCallAllowed(data: Hex, selector: string): boolean {
   }
 }
 
-function universalRouterCallAllowed(data: Hex, selector: string): boolean {
+const SECP256K1_HALF_N =
+  0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+const PERMIT2_EIP712_DOMAIN = {
+  name: "Permit2",
+  chainId: 1,
+  verifyingContract: PERMIT2_MAINNET as Address,
+} as const;
+const PERMIT2_SINGLE_EIP712_TYPES = {
+  PermitDetails: [
+    {name: "token", type: "address"},
+    {name: "amount", type: "uint160"},
+    {name: "expiration", type: "uint48"},
+    {name: "nonce", type: "uint48"},
+  ],
+  PermitSingle: [
+    {name: "details", type: "PermitDetails"},
+    {name: "spender", type: "address"},
+    {name: "sigDeadline", type: "uint256"},
+  ],
+} as const;
+
+function isCanonical65ByteEcdsaSignature(sig: Hex): boolean {
+  if (!/^0x[0-9a-fA-F]{130}$/.test(sig)) return false;
+  const r = BigInt(`0x${sig.slice(2, 66)}`);
+  const s = BigInt(`0x${sig.slice(66, 130)}`);
+  const v = Number.parseInt(sig.slice(130, 132), 16);
+  return r > 0n && s > 0n && s <= SECP256K1_HALF_N && (v === 27 || v === 28 || v === 0 || v === 1);
+}
+
+type DecodedUniversalRouterPermit2 = {
+  from: Address;
+  blockTag: string;
+  permitSingle: {
+    details: {token: Address; amount: bigint; expiration: number; nonce: number};
+    spender: Address;
+    sigDeadline: bigint;
+  };
+  signature: Hex;
+};
+
+function extractUniversalRouterPermit2(
+  entry: JsonRpcRequest,
+  chainId: number,
+): DecodedUniversalRouterPermit2 | null {
+  if (chainId !== 1) return null;
+  if (entry.method !== "eth_call" && entry.method !== "eth_estimateGas") return null;
+  const tx = entry.params?.[0];
+  if (!isPlainObject(tx) || typeof tx.to !== "string" || tx.to.toLowerCase() !== UNIVERSAL_ROUTER_MAINNET) {
+    return null;
+  }
+  const hexData = callDataHex(tx);
+  if (!hexData || hexData.length < 10) return null;
+  if (hexData.slice(0, 10).toLowerCase() !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return null;
+  try {
+    const decoded = decodeFunctionData({abi: UNIVERSAL_ROUTER_DECODE_ABI, data: hexData as Hex});
+    if (decoded.functionName !== "execute") return null;
+    const [commands, inputs] = decoded.args;
+    if (commands.toLowerCase() !== "0x8a10" || inputs.length !== 2) return null;
+    if (typeof tx.from !== "string" || !ADDRESS.test(tx.from) || tx.from.toLowerCase() === ZERO_ADDRESS) {
+      return null;
+    }
+    const [permitSingle, signature] = decodeAbiParameters(PERMIT2_PERMIT_SINGLE_PARAMS, inputs[0]!);
+    const rawBlock = entry.params?.[1];
+    const blockTag = typeof rawBlock === "string" && isBlockSpec(rawBlock, chainId) ? rawBlock : "latest";
+    return {
+      from: tx.from as Address,
+      blockTag,
+      permitSingle: {
+        details: {
+          token: permitSingle.details.token,
+          amount: permitSingle.details.amount,
+          expiration: Number(permitSingle.details.expiration),
+          nonce: Number(permitSingle.details.nonce),
+        },
+        spender: permitSingle.spender,
+        sigDeadline: permitSingle.sigDeadline,
+      },
+      signature,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function universalRouterCallAllowed(data: Hex, selector: string, from: string | undefined, depth: number): boolean {
+  if (depth > 0) return false;
   if (selector !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return false;
   try {
     const decoded = decodeFunctionData({abi: UNIVERSAL_ROUTER_DECODE_ABI, data});
@@ -974,11 +1062,19 @@ function universalRouterCallAllowed(data: Hex, selector: string): boolean {
       if (inputs.length !== 1) return false;
       swapInput = inputs[0]!;
     } else {
+      // CRV-FC2-01: Permit2 PERMIT2_PERMIT (`0x8a10`) requires a non-zero EOA `from` and a canonical
+      // 65-byte ECDSA signature (plus async EIP-712 signer recovery and `eth_getCode(from) == "0x"` check
+      // in `handleRpcProxyRequest` before upstream forwarding so Permit2 can never invoke IERC1271).
       if (inputs.length !== 2) return false;
-      const [permitSingle] = decodeAbiParameters(PERMIT2_PERMIT_SINGLE_PARAMS, inputs[0]!);
+      if (typeof from !== "string" || !ADDRESS.test(from) || from.toLowerCase() === ZERO_ADDRESS) {
+        return false;
+      }
+      const [permitSingle, signature] = decodeAbiParameters(PERMIT2_PERMIT_SINGLE_PARAMS, inputs[0]!);
       if (
         permitSingle.details.token.toLowerCase() !== ETH_USDC_MAINNET ||
-        permitSingle.spender.toLowerCase() !== UNIVERSAL_ROUTER_MAINNET
+        permitSingle.spender.toLowerCase() !== UNIVERSAL_ROUTER_MAINNET ||
+        permitSingle.details.amount <= 0n ||
+        !isCanonical65ByteEcdsaSignature(signature)
       ) {
         return false;
       }
@@ -1098,6 +1194,7 @@ function targetCallDataAllowed(
   allowedCallAddresses: ReadonlySet<string>,
   selectorMap: ReadonlyMap<string, ReadonlySet<string>>,
   depth = 0,
+  from?: string,
 ): boolean {
   if (!allowedCallAddresses.has(target)) return false;
   if (data.length < 10) return false;
@@ -1121,7 +1218,7 @@ function targetCallDataAllowed(
         ) {
           return false;
         }
-        return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1);
+        return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1, undefined);
       });
     } catch {
       return false;
@@ -1132,9 +1229,9 @@ function targetCallDataAllowed(
     if (target === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(hexData, selector);
     if (target === MORPHO_IRM_MAINNET) return morphoIrmCallAllowed(hexData, selector);
     if (target === V4_QUOTER_MAINNET) return v4QuoterCallAllowed(hexData, selector);
-    if (target === UNIVERSAL_ROUTER_MAINNET) return universalRouterCallAllowed(hexData, selector);
+    if (target === UNIVERSAL_ROUTER_MAINNET) return universalRouterCallAllowed(hexData, selector, from, depth);
     if (target === V4_POSITION_MANAGER_MAINNET) return v4PositionManagerCallAllowed(hexData, selector, depth);
-    if (target === V2_ROUTER_MAINNET) return v2RouterCallAllowed(hexData, selector);
+    if (target === V2_ROUTER_MAINNET) return depth === 0 && v2RouterCallAllowed(hexData, selector);
   }
   const allowedSelectors = selectorMap.get(target);
   if (!allowedSelectors) return false;
@@ -1172,8 +1269,9 @@ function callShapeRefusal(
     const selectorMap = buildProtocolSelectorMap(chainId ?? CHAIN_ID);
     // For custom caller-provided test allowlists with unknown synthetic addresses, enforce selector rules
     // whenever the target is a known protocol/third-party contract; for default public chains, fail closed.
+    const from = typeof transaction.from === "string" ? transaction.from : undefined;
     if (!customCallAllowlist || selectorMap.has(target) || target === MULTICALL3_MAINNET || target === TREASURY_SAFE_MAINNET || target === MORPHO_BLUE_MAINNET) {
-      if (!targetCallDataAllowed(target, hexData, chainId, allowedCallAddresses, selectorMap, 0)) {
+      if (!targetCallDataAllowed(target, hexData, chainId, allowedCallAddresses, selectorMap, 0, from)) {
         return {...ENTRY_REFUSALS.callDisallowedTarget};
       }
     }
@@ -1385,6 +1483,18 @@ function addSecretVariants(out: Set<string>, raw: string): void {
     const encoded = encodeURIComponent(raw).toLowerCase();
     if (encoded && encoded !== lower) out.add(encoded);
   } catch { /* Ignore invalid surrogate sequences. */ }
+  // CRV-FC2-11: also register percent-decoded credential variants so pre-encoded path credentials
+  // echoed back in decoded form cannot slip past secret redaction.
+  if (raw.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(raw).toLowerCase();
+      if (decoded.length >= 6 && decoded !== lower && !/^\/+$/.test(decoded)) {
+        out.add(decoded);
+        const decodedJsonEscaped = decoded.replace(/\//g, "\\/");
+        if (decodedJsonEscaped !== decoded) out.add(decodedJsonEscaped);
+      }
+    } catch { /* Ignore malformed percent sequences. */ }
+  }
 }
 
 function urlSecrets(url: URL): string[] {
@@ -1590,10 +1700,13 @@ export function checkRpcProxyRateLimit(
   rpcProxyRateBuckets.delete(clientKey);
   if (history.length + cost > maxPerMinute) {
     rpcProxyRateBuckets.set(clientKey, history);
-    const oldest = history[0] ?? now;
+    // CRV-FC2-11: wait until enough oldest slots expire to admit the full weighted `cost`.
+    const slotsToFree = Math.max(1, history.length + cost - maxPerMinute);
+    const releaseIndex = Math.min(history.length - 1, slotsToFree - 1);
+    const releaseAt = history[releaseIndex] ?? now;
     return {
       allowed: false,
-      retryAfterSec: Math.max(1, Math.ceil((oldest + RPC_PROXY_RATE_LIMIT_WINDOW_MS - now) / 1000)),
+      retryAfterSec: Math.max(1, Math.ceil((releaseAt + RPC_PROXY_RATE_LIMIT_WINDOW_MS - now) / 1000)),
     };
   }
   for (let i = 0; i < cost; i++) history.push(now);
@@ -1678,21 +1791,36 @@ function upstreamEntry(value: unknown): {id: number; outcome: {result: unknown} 
   return {id: value.id, outcome: {result: value.result}};
 }
 
-/** CRV-FC-12: recursively inspect decoded JSON string values/keys so `\u00xx`-escaped secret echoes cannot slip past raw text checks. */
-function decodedJsonContainsSecret(value: unknown, secrets: readonly string[], depth = 0): boolean {
-  if (depth > 32 || value === null || value === undefined) return false;
+const MAX_SECRET_SCAN_DEPTH = 32;
+const MAX_SECRET_SCAN_NODES = 50_000;
+
+/**
+ * CRV-FC-12 / CRV-FC2-11: recursively inspect decoded JSON string values/keys so `\u00xx`-escaped
+ * secret echoes cannot slip past raw text checks. Fails CLOSED (treats as secret echo) if nesting
+ * depth or visited node budget is exceeded so deeply nested responses cannot bypass scanning.
+ */
+function decodedJsonContainsSecret(
+  value: unknown,
+  secrets: readonly string[],
+  depth = 0,
+  budget: {nodes: number} = {nodes: 0},
+): boolean {
+  if (depth > MAX_SECRET_SCAN_DEPTH) return true;
+  if (value === null || value === undefined) return false;
+  budget.nodes += 1;
+  if (budget.nodes > MAX_SECRET_SCAN_NODES) return true;
   if (typeof value === "string") {
     const lower = value.toLowerCase();
     return secrets.some((secret) => lower.includes(secret));
   }
   if (Array.isArray(value)) {
-    return value.some((item) => decodedJsonContainsSecret(item, secrets, depth + 1));
+    return value.some((item) => decodedJsonContainsSecret(item, secrets, depth + 1, budget));
   }
   if (typeof value === "object") {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const keyLower = k.toLowerCase();
       if (secrets.some((secret) => keyLower.includes(secret))) return true;
-      if (decodedJsonContainsSecret(v, secrets, depth + 1)) return true;
+      if (decodedJsonContainsSecret(v, secrets, depth + 1, budget)) return true;
     }
   }
   return false;
@@ -1835,7 +1963,33 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     return failure("tooManyFullBlocks", {entries, refusals, asBatch});
   }
   const DEFAULT_PUBLIC_CALL_GAS = `0x${RPC_PROXY_MAX_CALL_GAS.toString(16)}`;
-  const admitted = entries
+  // CRV-FC2-01: Cryptographically verify EIP-712 signer === call.from for UniversalRouter `0x8a10`
+  // BEFORE contacting upstream, then confirm `eth_getCode(from, blockTag) === "0x"` (pure EOA,
+  // excluding both smart contracts and EIP-7702 delegated EOAs) so Permit2 never executes IERC1271.
+  const permit2Checks = new Map<number, DecodedUniversalRouterPermit2>();
+  for (let index = 0; index < entries.length; index += 1) {
+    if (refusals[index] !== null) continue;
+    const p2 = extractUniversalRouterPermit2(entries[index]!, chainId);
+    if (!p2) continue;
+    try {
+      const signer = await recoverTypedDataAddress({
+        domain: PERMIT2_EIP712_DOMAIN,
+        types: PERMIT2_SINGLE_EIP712_TYPES,
+        primaryType: "PermitSingle",
+        message: p2.permitSingle,
+        signature: p2.signature,
+      });
+      if (signer.toLowerCase() !== p2.from.toLowerCase()) {
+        refusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
+      } else {
+        permit2Checks.set(index, p2);
+      }
+    } catch {
+      refusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
+    }
+  }
+
+  let admitted = entries
     .filter((_, index) => refusals[index] === null)
     .map((entry) => {
       if (
@@ -1866,15 +2020,69 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     if (verdict.status === "mismatch") return failure("wrongChain", known);
     if (verdict.status === "rateLimited") return failure("upstreamRateLimited", known, verdict.retryAfter);
     if (verdict.status === "unavailable") return failure("upstreamUnavailable", known);
-    const forwarded = await forward(
-      upstream,
-      admitted,
-      asBatch,
-      options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS,
-      request.signal,
-    );
-    if (!forwarded.ok) return failure(forwarded.failure, known, forwarded.retryAfter);
-    outcomes = forwarded.outcomes;
+    if (permit2Checks.size > 0) {
+      const codeCache = new Map<string, boolean>();
+      const timeoutMs = options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS;
+      for (const [index, p2] of permit2Checks) {
+        const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
+        let isEoa = codeCache.get(cacheKey);
+        if (isEoa === undefined) {
+          const codeRes = await postUpstream(
+            upstream.url,
+            {jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [p2.from, p2.blockTag]},
+            timeoutMs,
+            request.signal,
+          );
+          if (!codeRes.ok) {
+            if (codeRes.failure === "tooBig") {
+              // An oversized eth_getCode response guarantees non-empty contract bytecode (not an EOA).
+              isEoa = false;
+              codeCache.set(cacheKey, false);
+            } else if (codeRes.failure === "upstreamRateLimited") {
+              return failure("upstreamRateLimited", known, codeRes.retryAfter);
+            } else {
+              return failure(codeRes.failure, known);
+            }
+          } else {
+            isEoa =
+              isPlainObject(codeRes.body) &&
+              codeRes.body.id === 1 &&
+              typeof codeRes.body.result === "string" &&
+              codeRes.body.result.toLowerCase() === "0x";
+            codeCache.set(cacheKey, isEoa);
+          }
+        }
+        if (!isEoa) {
+          refusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
+        }
+      }
+      admitted = entries
+        .filter((_, index) => refusals[index] === null)
+        .map((entry) => {
+          if (
+            PUBLIC_CHAINS.has(chainId) &&
+            (entry.method === "eth_call" || entry.method === "eth_estimateGas") &&
+            entry.params &&
+            isPlainObject(entry.params[0]) &&
+            entry.params[0].gas === undefined
+          ) {
+            const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
+            return {...entry, params: nextParams};
+          }
+          return entry;
+        });
+    }
+    if (admitted.length > 0) {
+      const forwarded = await forward(
+        upstream,
+        admitted,
+        asBatch,
+        options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS,
+        request.signal,
+      );
+      if (!forwarded.ok) return failure(forwarded.failure, {entries, refusals, asBatch}, forwarded.retryAfter);
+      outcomes = forwarded.outcomes;
+    }
   }
 
   let forwardedIndex = 0;

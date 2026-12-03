@@ -22,6 +22,13 @@ const manifestPath = path.join(repoRoot, "contracts", "deployments", "1-producti
 const baseManifestPath = path.join(repoRoot, "contracts", "deployments", "8453-base-mainnet.json");
 const stubPath = path.join(here, "offline-mainnet-rpc-stub.mjs");
 
+if (!fs.existsSync(manifestPath) || !fs.existsSync(baseManifestPath)) {
+  console.log(
+    "verify-base-mainnet-build-offline: SKIP (private deployment manifests 1-production-v2.json / 8453-base-mainnet.json are not present in this checkout).",
+  );
+  process.exit(0);
+}
+
 const manifestBytes = fs.readFileSync(manifestPath);
 const manifest = JSON.parse(manifestBytes.toString("utf8"));
 const approvedDeploymentHash = String(manifest.mainnetApprovedDeploymentHash ?? "");

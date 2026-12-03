@@ -5,6 +5,7 @@ import {PublicKey} from "@solana/web3.js";
 import {SolanaBuyPanel} from "./SolanaBuyPanel";
 import {SolanaRedeemPanel} from "./SolanaRedeemPanel";
 import {SolanaMarketsSurface} from "./SolanaMarketsSurface";
+import {SOLANA_MAINNET_PIN} from "@/lib/solanaBridge";
 
 function testSolanaKey(seed: number): string {
   const bytes = new Uint8Array(32);
@@ -65,9 +66,9 @@ describe("Solana UI surfaces default-OFF gating and dual-venue Fluid disclosure"
         JSON.stringify({
           ok: true,
           markets: {
-            susdfrMint: testSolanaKey(1),
-            rateReceiverProgram: testSolanaKey(10),
-            rateStatePda: testSolanaKey(2),
+            susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+            rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+            rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
             kamino: {
               lendingMarket: testSolanaKey(3),
               susdfrReserve: testSolanaKey(4),

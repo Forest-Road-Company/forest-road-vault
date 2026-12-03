@@ -82,7 +82,7 @@ export async function POST(request: Request) {
           }
         }
         try {
-          baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal);
+          baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal, currentBaseBlock);
         } catch {
           baseMinted = undefined;
         }

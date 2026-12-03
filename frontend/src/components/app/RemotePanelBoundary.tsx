@@ -1,6 +1,28 @@
 "use client";
 
-import {Component, Fragment, type ReactNode} from "react";
+import {Component, Fragment, type ComponentType, type ReactNode} from "react";
+
+/**
+ * Wraps a `next/dynamic` (or `React.lazy`) factory so `RemotePanelBoundary`'s Retry button
+ * creates a fresh lazy wrapper and genuinely re-invokes `import()` instead of re-throwing
+ * a cached rejected chunk Promise (`CRV-FC2-10`).
+ */
+export function createRetryableDynamic<P>(
+  factory: () => ComponentType<P>,
+): {
+  Panel: ComponentType<P>;
+  reset: () => void;
+} {
+  let Current: ComponentType<P> = factory();
+  const reset = () => {
+    Current = factory();
+  };
+  function RetryablePanel(props: P) {
+    const Comp = Current as ComponentType<Record<string, unknown>>;
+    return <Comp {...(props as Record<string, unknown>)} />;
+  }
+  return {Panel: RetryablePanel as ComponentType<P>, reset};
+}
 
 type Props = {
   label: string;

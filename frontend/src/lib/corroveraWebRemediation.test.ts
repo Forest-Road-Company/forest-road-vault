@@ -6,6 +6,7 @@
  * and verifies all 30 actionable findings remain permanently closed.
  */
 import {spawnSync} from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +30,8 @@ import {
   type Hex,
 } from "viem";
 import {Keypair, PublicKey} from "@solana/web3.js";
+import {privateKeyToAccount} from "viem/accounts";
+import {MAINNET_SHARE_BRIDGE} from "./bscBridge";
 import {BSC_CURVE_MAINNET, parseBscCurvePoolConfig, parseBscCurvePoolPublic} from "./bscCurvePool";
 import {BSC_MORPHO} from "./bscMorphoMarket";
 import {
@@ -48,6 +51,7 @@ import {
   BASE_BRIDGE,
   BASE_MAINNET_PIN,
   assertBaseBuyCctpMessage,
+  assertBasePayoutCctpMessage,
   baseBindingId,
   baseBuyHookData,
   baseDepositHookData,
@@ -62,6 +66,7 @@ import {
   type BaseBridgeBindings,
 } from "./baseBridge";
 import {
+  assertBaseCctpBuyQuote,
   assertBaseRedeemQuote,
   computeBaseCctpMaxFee,
   parseBaseCctpBuyQuote,
@@ -84,27 +89,40 @@ import {
   rpcProxyOriginAllowed,
 } from "./rpcProxy.server";
 import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
-import {parseAndVerifySolanaIrisMessage, validateSolanaWalletRpc} from "./solanaFeatures.server";
+import {isValidSolanaUsedNonceAccount, parseAndVerifySolanaIrisMessage, validateSolanaWalletRpc} from "./solanaFeatures.server";
 import {
   evaluateSolanaRateHealth,
+  parseSolanaBindings,
   parseSolanaMarketsConfig,
   SOLANA_BRIDGE,
+  SOLANA_MAINNET_PIN,
   type DecodedSolanaRateState,
 } from "./solanaBridge";
 import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 import {buildContentSecurityPolicy, normalizeMultichainBuildEnv} from "../../next.config";
-import type {BridgeReader} from "./bscBuyQuote";
-import {bridgeJson, parseRedeemQuote, prepareRedeemQuote} from "./bscRedeemQuote";
+import {parseBuyQuote, type BridgeReader} from "./bscBuyQuote";
+import {assertRedeemQuote, bridgeJson, parseRedeemQuote, prepareRedeemQuote} from "./bscRedeemQuote";
 import {readRedeemStatus} from "./bscRedeemStatus.server";
 import {REDEEM, REDEEM_COMPOSER_BINDINGS} from "./bscRedeem";
 import {loadBaseBuyRecords, saveBaseBuyRecord} from "./baseJournal";
 import {MORPHO_MARKET} from "./morphoMarket";
 import {GET as getSolanaRedeemStatus} from "@/app/api/solana/redeem/status/route";
+import {POST as postBaseRead} from "@/app/api/base/read/route";
+import {GET as getBasePosition} from "@/app/api/base/position/route";
 import {POST as postBaseBuyStatus} from "@/app/api/base/buy/status/route";
 import {POST as postBaseRedeemStatus} from "@/app/api/base/redeem/status/route";
 import {GET as getBscBuyPosition} from "@/app/api/bsc/buy/position/route";
+import {buildBaseRedeemSendParam} from "./baseRedeem";
 import {fixtureBindings, MAINNET_VAULT_PROXY_CODE} from "@/test/fixtures/bscBridge";
-import {healthyChains, NOW as BSC_REDEEM_NOW, OWNER as BSC_OWNER, COMPOSER as BSC_COMPOSER, GUID as BSC_GUID} from "@/test/fixtures/bscRedeem";
+import {
+  BSC_HEAD,
+  ETH_HEAD,
+  healthyChains,
+  NOW as BSC_REDEEM_NOW,
+  OWNER as BSC_OWNER,
+  COMPOSER as BSC_COMPOSER,
+  GUID as BSC_GUID,
+} from "@/test/fixtures/bscRedeem";
 
 const USER_EOA = getAddress("0x1111111111111111111111111111111111111111");
 const ATTACKER_POOL = getAddress("0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF");
@@ -668,8 +686,9 @@ describe("Corrovera Website Audit Remediation (CRV-WEB-01..30, all 14 PoCs inver
         encoding: "utf8",
       });
 
-    // Tampered BSC_CURVE_POOL_JSON fails immediately
+    // Tampered BSC_CURVE_POOL_JSON fails immediately (even when BSC_CURVE_APPROVED_MANIFEST_SHA256 is validly pinned)
     const badBscCurve = runGate({
+      BSC_CURVE_APPROVED_MANIFEST_SHA256: "022e15fb02b0bbb32b2f2315f16782a713ad30c0722854fd7faf049abcbdd7f5",
       BSC_CURVE_POOL_JSON: JSON.stringify({
         pool: ATTACKER_POOL, poolCodeHash: HASH_A, adapter: ATTACKER_ADAPTER, adapterCodeHash: HASH_B,
         stableAsset: "USDT", stableIndex: 0, susdfrIndex: 1,
@@ -1441,11 +1460,55 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
     // Wrong BSC_CURVE_APPROVED_MANIFEST_SHA256 fails closed
     expect(runGate({BSC_CURVE_APPROVED_MANIFEST_SHA256: "a".repeat(64)}).status).not.toBe(0);
 
-    // Solana Buy/Kamino/Jupiter flags fail closed while solana-mainnet.json records null
+    // Solana Buy/Kamino/Jupiter flags fail closed specifically on the null manifest pin (CRV-FC2-12: stub SOLANA_RPC_URL + valid JSONs + SHA pin so the null-manifest check itself runs!)
+    const validSolSha = "32ccc994852ad6366162ee456e6db24abdccff62a851ff7a7bbc559ade9f7d49";
+    const validSolBindingsJson = JSON.stringify({
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      meteoraPool: "F7gu9kLcpn4bSTZn183mhn2RXUuMy7zckdxJZdUjuALw",
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumBuyComposer: SOLANA_MAINNET_PIN.ethereumBuyComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+    });
+    const validSolMarketsJson = JSON.stringify({
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      kamino: {
+        lendingMarket: "2qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        susdfrReserve: "3qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        usdcReserve: "5qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        scopePriceFeed: "6qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        liquidationThresholdBps: 8600,
+        borrowLtvBps: 8000,
+        lendingOpen: false,
+        borrowingOpen: false,
+      },
+      jupiter: {
+        vaultAddress: "7qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        vaultConfig: "8qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        oracleFeed: "9qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+        liquidationThresholdBps: 8600,
+        borrowLtvBps: 8000,
+        lendingOpen: false,
+        borrowingOpen: false,
+      },
+    });
     for (const flag of ["NEXT_PUBLIC_SOLANA_BUY", "NEXT_PUBLIC_SOLANA_KAMINO_MARKET", "NEXT_PUBLIC_SOLANA_JUPITER_MARKET"]) {
-      const r = runGate({[flag]: "true"});
+      const r = runGate({
+        [flag]: "true",
+        SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com",
+        SOLANA_APPROVED_MANIFEST_SHA256: validSolSha,
+        SOLANA_BRIDGE_BINDINGS_JSON: validSolBindingsJson,
+        SOLANA_MARKETS_CONFIG_JSON: validSolMarketsJson,
+      });
       expect(r.status, `Expected ${flag}=true to fail while null in manifest`).not.toBe(0);
-      expect(r.stderr).toMatch(/null|pinned|manifest/i);
+      expect(r.stderr).toMatch(/re-pin solana-mainnet\.json|not yet pinned|pinned in solana-mainnet\.json/i);
     }
 
     // Off-Vercel Base flag ON without BASE_BUY_DEPLOYMENT_JSON fails closed
@@ -1570,15 +1633,15 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
 
   it("CRV-FC-11 [MEDIUM]: Solana status fails closed on malformed PDA objects and '0x' pending rows; Base status reads blockNumber BEFORE usedNonces", async () => {
     const solBindings = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      oftProgram: "22222222222222222222222222222222222222222222",
-      oftStorePda: "33333333333333333333333333333333333333333333",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
-      ethereumDepositComposer: USER_EOA,
-      ethereumRedeemComposer: BASE_MAINNET_PIN.redeemComposer,
-      ethereumRateSender: BASE_MAINNET_PIN.oft,
-      primaryPolicyHash: HASH_A,
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
     });
     vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
     vi.stubEnv("NEXT_PUBLIC_SOLANA_REDEEM", "true");
@@ -1600,7 +1663,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
       Buffer.from(pad(SOLANA_BRIDGE.ethereumUsdc, {size: 32}).slice(2), "hex").copy(buf, 152);
       Buffer.from(new PublicKey("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin").toBytes()).copy(buf, 184);
       Buffer.from((10_000_000n).toString(16).padStart(64, "0"), "hex").copy(buf, 216);
-      Buffer.from(pad(BASE_MAINNET_PIN.redeemComposer, {size: 32}).slice(2), "hex").copy(buf, 248);
+      Buffer.from(pad(SOLANA_MAINNET_PIN.ethereumRedeemComposer, {size: 32}).slice(2), "hex").copy(buf, 248);
       Buffer.from((100n).toString(16).padStart(64, "0"), "hex").copy(buf, 344); // expirationBlock = 100
       return `0x${buf.toString("hex")}` as Hex;
     };
@@ -1622,7 +1685,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
       if (body.method === "getSlot") return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: 500}), {status: 200});
       if (body.method === "getMultipleAccounts") {
         // Malformed non-null account entry (not a plain object) -> must NOT flip to expired!
-        return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: {value: ["malformed-entry"]}}), {status: 200});
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: {context: {slot: 500}, value: ["malformed-entry"]}}), {status: 200});
       }
       return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: SOLANA_BRIDGE.solanaGenesisHash}), {status: 200});
     });
@@ -1960,7 +2023,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
         }) as Hex[],
         data: encodeAbiParameters(parseAbiParameters("uint32, uint256, uint256"), [30101, 10n * 10n ** 18n, 10n * 10n ** 18n]),
         transactionHash: HASH_A,
-        blockNumber: 1_900n,
+        blockNumber: BSC_HEAD - 100n,
       },
     ];
     const settledLogs = [
@@ -1973,7 +2036,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
         }) as Hex[],
         data: encodeAbiParameters(parseAbiParameters("uint256, uint256, uint256"), [10n * 10n ** 24n, REDEEM.minFloor, 10n ** 15n]),
         transactionHash: HASH_B,
-        blockNumber: 950n,
+        blockNumber: ETH_HEAD - 50n,
       },
       {
         address: BSC_COMPOSER,
@@ -1984,16 +2047,16 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
         }) as Hex[],
         data: encodeAbiParameters(parseAbiParameters("uint256, uint256, bytes32, bool"), [10n * 10n ** 18n, 10_000_000n, BSC_GUID, true]),
         transactionHash: HASH_C,
-        blockNumber: 960n,
+        blockNumber: ETH_HEAD - 40n,
       },
     ];
-    // BSC head is 2000; OFTReceived hit at block 1995 (> safeBscHead 1985) must NOT set terminal delivery yet!
+    // BSC head is BSC_HEAD; OFTReceived hit at block BSC_HEAD - 5n (> safeBscHead = BSC_HEAD - 15n) must NOT set terminal delivery yet!
     const shallowDelivery = {
       address: REDEEM_COMPOSER_BINDINGS.usdtPool,
       topics: stargateTopic as Hex[],
       data: encodeAbiParameters(parseAbiParameters("uint32, uint256"), [30101, 10_000_000n]),
       transactionHash: HASH_D,
-      blockNumber: 1_995n,
+      blockNumber: BSC_HEAD - 5n,
     };
     const resShallow = await readRedeemStatus(
       config,
@@ -2002,7 +2065,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
         eth,
         bsc,
         async bscReceipt() {
-          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: 1_900n, blockHash: HASH_A, logs: bscReceiptLogs};
+          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: BSC_HEAD - 100n, blockHash: HASH_A, logs: bscReceiptLogs};
         },
         async logs(chain) {
           return chain === "ethereum" ? settledLogs : [shallowDelivery];
@@ -2010,8 +2073,8 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
       },
     );
     expect(resShallow.delivery).toBeNull();
-    // Once BSC head advances to 2015 (safeBscHead = 2000 >= 1995), delivery becomes terminal!
-    bsc.head = {...bsc.head, number: 2_015n};
+    // Once BSC head advances to BSC_HEAD + 15n (safeBscHead = BSC_HEAD >= BSC_HEAD - 5n), delivery becomes terminal!
+    bsc.head = {...bsc.head, number: BSC_HEAD + 15n};
     const resFinal = await readRedeemStatus(
       config,
       {sourceHash: HASH_A, account: BSC_OWNER, cursor: {}},
@@ -2019,7 +2082,7 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
         eth,
         bsc,
         async bscReceipt() {
-          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: 1_900n, blockHash: HASH_A, logs: bscReceiptLogs};
+          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: BSC_HEAD - 100n, blockHash: HASH_A, logs: bscReceiptLogs};
         },
         async logs(chain) {
           return chain === "ethereum" ? settledLogs : [shallowDelivery];
@@ -2027,5 +2090,1191 @@ describe("Corrovera Fix-Check #2 Remediation (CRV-FC-01..14, all 10 PoCs inverte
       },
     );
     expect(resFinal.delivery?.hash).toBe(HASH_D);
+  });
+});
+
+describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoCs inverted)", () => {
+  const buildEthToBasePayoutMsg = (opts: {
+    composer?: Address;
+    recipient?: Address;
+    sourceDomain?: number;
+    destDomain?: number;
+    burnToken?: Address;
+    hookData?: Hex;
+    destinationCaller?: Address;
+    finality?: number;
+    expirationBlock?: bigint;
+    amountUsdc?: bigint;
+  } = {}): Hex => {
+    const fin = opts.finality ?? 2000;
+    const core = concat([
+      toHex(1, {size: 4}),
+      toHex(opts.sourceDomain ?? 0, {size: 4}),
+      toHex(opts.destDomain ?? 6, {size: 4}),
+      toHex(42n, {size: 32}),
+      pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+      pad(BASE_BRIDGE.tokenMessengerV2, {size: 32}),
+      pad(opts.destinationCaller ?? zeroAddress, {size: 32}),
+      toHex(fin, {size: 4}),
+      toHex(fin, {size: 4}),
+      toHex(1, {size: 4}),
+      pad(opts.burnToken ?? BASE_BRIDGE.ethereumUsdc, {size: 32}),
+      pad(opts.recipient ?? USER_EOA, {size: 32}),
+      toHex(opts.amountUsdc ?? 100_000_000n, {size: 32}),
+      pad(opts.composer ?? BASE_MAINNET_PIN.redeemComposer, {size: 32}),
+      toHex(0n, {size: 32}),
+      toHex(0n, {size: 32}),
+      toHex(opts.expirationBlock ?? 0n, {size: 32}),
+    ]);
+    return (opts.hookData ? concat([core, opts.hookData]) : core) as Hex;
+  };
+
+  it("CRV-FC2-01 [HIGH, POC-FC2-09]: /api/rpc removes SUSDfrOFTAdapter.send and requires pure-EOA EIP-712 signature on UniversalRouter.execute(0x8a10)", async () => {
+    const oftSendAbi = parseAbi([
+      "function send((uint32 dstEid, bytes32 to, uint256 amountLD, uint256 minAmountLD, bytes extraOptions, bytes composeMsg, bytes oftCmd) _sendParam, (uint256 nativeFee, uint256 lzTokenFee) _fee, address _refundAddress) payable",
+    ]);
+    const oftAttackCall = encodeFunctionData({
+      abi: oftSendAbi,
+      functionName: "send",
+      args: [
+        {dstEid: 30184, to: pad(USER_EOA, {size: 32}), amountLD: 0n, minAmountLD: 0n, extraOptions: "0x", composeMsg: "0x", oftCmd: "0x"},
+        {nativeFee: 1n, lzTokenFee: 0n},
+        ATTACKER_POOL,
+      ],
+    });
+    expect(oftAttackCall.slice(0, 10)).toBe("0xc7c7f5b3");
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{from: USER_EOA, to: BASE_BRIDGE.ethereumShareAdapter, data: oftAttackCall, value: "0x100"}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+
+    // Build UniversalRouter.execute("0x8a10", [permitInput, swapInput], deadline)
+    const UNIVERSAL_ROUTER = getAddress("0x66a9893cc07d91d95644aedd05d03f95e1dba8af");
+    const PERMIT2 = getAddress("0x000000000022d473030f116ddee9f6b43ac78ba3");
+    const USDFR_ETH = getAddress("0xCC07E7C4E5E35afFD47B351e420a22C667D7f83D");
+    const urAbi = parseAbi(["function execute(bytes commands, bytes[] inputs, uint256 deadline) payable"]);
+    const permitSingleStruct = {
+      details: {
+        token: BASE_BRIDGE.ethereumUsdc,
+        amount: 1_000_000n,
+        expiration: 1_900_000_000,
+        nonce: 0,
+      },
+      spender: UNIVERSAL_ROUTER,
+      sigDeadline: 1_900_000_000n,
+    };
+    const swapParam = encodeAbiParameters(
+      [
+        {
+          type: "tuple",
+          components: [
+            {
+              name: "poolKey",
+              type: "tuple",
+              components: [
+                {name: "currency0", type: "address"},
+                {name: "currency1", type: "address"},
+                {name: "fee", type: "uint24"},
+                {name: "tickSpacing", type: "int24"},
+                {name: "hooks", type: "address"},
+              ],
+            },
+            {name: "zeroForOne", type: "bool"},
+            {name: "amountIn", type: "uint128"},
+            {name: "amountOutMinimum", type: "uint128"},
+            {name: "hookData", type: "bytes"},
+          ],
+        },
+      ],
+      [
+        {
+          poolKey: {
+            currency0: BASE_BRIDGE.ethereumUsdc,
+            currency1: USDFR_ETH,
+            fee: 100,
+            tickSpacing: 1,
+            hooks: zeroAddress,
+          },
+          zeroForOne: true,
+          amountIn: 1_000_000n,
+          amountOutMinimum: 900_000n,
+          hookData: "0x",
+        },
+      ],
+    );
+    const swapInput = encodeAbiParameters(parseAbiParameters("bytes, bytes[]"), ["0x060c0f", [swapParam, "0x", "0x"]]);
+    const encodeUr = (sig: Hex) => {
+      const permitInput = encodeAbiParameters(
+        [
+          {
+            type: "tuple",
+            components: [
+              {
+                name: "details",
+                type: "tuple",
+                components: [
+                  {name: "token", type: "address"},
+                  {name: "amount", type: "uint160"},
+                  {name: "expiration", type: "uint48"},
+                  {name: "nonce", type: "uint48"},
+                ],
+              },
+              {name: "spender", type: "address"},
+              {name: "sigDeadline", type: "uint256"},
+            ],
+          },
+          {type: "bytes"},
+        ],
+        [permitSingleStruct, sig],
+      );
+      return encodeFunctionData({
+        abi: urAbi,
+        functionName: "execute",
+        args: ["0x8a10", [permitInput, swapInput], 1_900_000_000n],
+      });
+    };
+
+    const acctA = privateKeyToAccount(`0x${"11".repeat(32)}`);
+    const acctB = privateKeyToAccount(`0x${"22".repeat(32)}`);
+    const permitDomain = {name: "Permit2", chainId: 1, verifyingContract: PERMIT2} as const;
+    const permitTypes = {
+      PermitDetails: [
+        {name: "token", type: "address"},
+        {name: "amount", type: "uint160"},
+        {name: "expiration", type: "uint48"},
+        {name: "nonce", type: "uint48"},
+      ],
+      PermitSingle: [
+        {name: "details", type: "PermitDetails"},
+        {name: "spender", type: "address"},
+        {name: "sigDeadline", type: "uint256"},
+      ],
+    } as const;
+    const validSigA = await acctA.signTypedData({
+      domain: permitDomain,
+      types: permitTypes,
+      primaryType: "PermitSingle",
+      message: permitSingleStruct,
+    });
+    const validSigB = await acctB.signTypedData({
+      domain: permitDomain,
+      types: permitTypes,
+      primaryType: "PermitSingle",
+      message: permitSingleStruct,
+    });
+
+    // 1. Non-65-byte signature -> rejected synchronously
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{from: acctA.address, to: UNIVERSAL_ROUTER, data: encodeUr("0x1234")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+
+    // 2. Nested inside Multicall3 -> rejected synchronously (depth > 0)
+    const nestedUr = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [[{target: UNIVERSAL_ROUTER, allowFailure: false, callData: encodeUr(validSigA)}]],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{from: acctA.address, to: "0xcA11bde05977b3631167028862bE2a173976CA11", data: nestedUr}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+
+    // 3. Full handleRpcProxyRequest: wrong EIP-712 signer (sigB for from=acctA) -> refused (-32602) without forwarding eth_call
+    const postUr = async (from: Address, sig: Hex, fromCode: Hex) => {
+      resetRpcProxyStateForTests();
+      const forwardedMethods: string[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string};
+        forwardedMethods.push(body.method);
+        if (body.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: "0x1"}), {status: 200});
+        if (body.method === "eth_getCode") return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: fromCode}), {status: 200});
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: "0x"}), {status: 200});
+      });
+      const res = await handleRpcProxyRequest(
+        new Request("https://forestroadvault.com/api/rpc", {
+          method: "POST",
+          headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "content-type": "application/json"},
+          body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "eth_call", params: [{from, to: UNIVERSAL_ROUTER, data: encodeUr(sig)}, "latest"]}),
+        }),
+        {upstreamUrl: "https://rpc-fc2-01.invalid/v2/demo", chainId: 1},
+      );
+      return {status: res.status, json: (await res.json()) as {result?: unknown; error?: {code: number}}, forwardedMethods};
+    };
+
+    const wrongSigner = await postUr(acctA.address, validSigB, "0x");
+    expect(wrongSigner.json.error?.code).toBe(-32602);
+    expect(wrongSigner.forwardedMethods).not.toContain("eth_call");
+
+    // 4. Contract / EIP-7702 delegated EOA `from` -> refused (-32602) even with valid EIP-712 signature!
+    const contractFrom = await postUr(acctA.address, validSigA, "0xef01001111111111111111111111111111111111111111");
+    expect(contractFrom.json.error?.code).toBe(-32602);
+    expect(contractFrom.forwardedMethods).not.toContain("eth_call");
+
+    // 5. Legitimate pure-EOA `from` with matching low-s EIP-712 signature -> admitted!
+    const pureEoa = await postUr(acctA.address, validSigA, "0x");
+    expect(pureEoa.status).toBe(200);
+    expect(pureEoa.json.error).toBeUndefined();
+    expect(pureEoa.forwardedMethods).toContain("eth_call");
+  });
+
+  it("CRV-FC2-02 [HIGH, POC-FC2-10]: /api/base/read pins receiveMessage + Base OFT.send, enforces EOA from, and sanitizes 409 reverts to 4-byte selectors", async () => {
+    const allowed: Address[] = [BASE_BRIDGE.messageTransmitterV2, BASE_MAINNET_PIN.oft];
+    const rxAbi = parseAbi(["function receiveMessage(bytes message, bytes attestation) returns (bool)"]);
+    const oftAbi = parseAbi([
+      "function send((uint32 dstEid, bytes32 to, uint256 amountLD, uint256 minAmountLD, bytes extraOptions, bytes composeMsg, bytes oftCmd) _sendParam, (uint256 nativeFee, uint256 lzTokenFee) _fee, address _refundAddress) payable",
+    ]);
+
+    // Unvalidated / attacker-composer receiveMessage rejected
+    const badRx = encodeFunctionData({
+      abi: rxAbi,
+      functionName: "receiveMessage",
+      args: [buildEthToBasePayoutMsg({composer: ATTACKER_POOL}), `0x${"aa".repeat(130)}` as Hex],
+    });
+    expect(() =>
+      validateBaseReadRequest({method: "eth_call", params: [{to: BASE_BRIDGE.messageTransmitterV2, data: badRx}, "latest"]}, allowed),
+    ).toThrow(/pinned|not available|CCTP/i);
+
+    // Non-65B-multiple attestation rejected
+    const badAttRx = encodeFunctionData({
+      abi: rxAbi,
+      functionName: "receiveMessage",
+      args: [buildEthToBasePayoutMsg(), `0x${"aa".repeat(131)}` as Hex],
+    });
+    expect(() =>
+      validateBaseReadRequest({method: "eth_call", params: [{to: BASE_BRIDGE.messageTransmitterV2, data: badAttRx}, "latest"]}, allowed),
+    ).toThrow(/attestation|not available/i);
+
+    // Valid pinned Base OFT.send accepted by static validator; zero amount or mismatched _refundAddress rejected!
+    const redeemSend = buildBaseRedeemSendParam(
+      BASE_MAINNET_PIN.redeemComposer,
+      100n * 10n ** 18n,
+      {floor: 990_000_000_000_000_000n, maxCctpFeeBps: 10n, minFinalityThreshold: 1000n},
+      {mode: "enforced"},
+    );
+    const encodeOftSend = (over: Partial<typeof redeemSend>, refund: Address, fee = 10n ** 15n) =>
+      encodeFunctionData({
+        abi: oftAbi,
+        functionName: "send",
+        args: [{...redeemSend, ...over}, {nativeFee: fee, lzTokenFee: 0n}, refund],
+      });
+
+    const oftSelectors = new Map<string, ReadonlySet<string>>([[BASE_MAINNET_PIN.oft.toLowerCase(), new Set(["0xc7c7f5b3"])]]);
+    expect(() =>
+      validateBaseReadRequest(
+        {method: "eth_call", params: [{from: USER_EOA, to: BASE_MAINNET_PIN.oft, data: encodeOftSend({amountLD: 0n, minAmountLD: 0n}, USER_EOA), value: toHex(10n ** 15n)}, "latest"]},
+        allowed,
+        oftSelectors,
+      ),
+    ).toThrow(/Base OFT send|not available/i);
+    expect(() =>
+      validateBaseReadRequest(
+        {method: "eth_call", params: [{from: USER_EOA, to: BASE_MAINNET_PIN.oft, data: encodeOftSend({}, ATTACKER_POOL), value: toHex(10n ** 15n)}, "latest"]},
+        allowed,
+        oftSelectors,
+      ),
+    ).toThrow(/Base OFT send|not available/i);
+
+    const validOftCall = encodeOftSend({}, USER_EOA);
+    expect(
+      validateBaseReadRequest(
+        {method: "eth_call", params: [{from: USER_EOA, to: BASE_MAINNET_PIN.oft, data: validOftCall, value: toHex(10n ** 15n)}, "latest"]},
+        allowed,
+        oftSelectors,
+      ).method,
+    ).toBe("eth_call");
+
+    // Full POST /api/base/read: contract/EIP-7702 `from` rejected on OFT.send, AND 2 KiB revert data truncated to 4-byte selector!
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
+    vi.stubEnv("NEXT_PUBLIC_BASE_BUY", "true");
+    vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
+    vi.stubEnv("BASE_BUY_DEPLOYMENT_JSON", JSON.stringify({
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      },
+    }));
+    vi.stubEnv("BASE_REDEEM_DEPLOYMENT_JSON", JSON.stringify({
+      composer: BASE_MAINNET_PIN.redeemComposer,
+      composerCodeHash: BASE_MAINNET_PIN.codeHashes.redeemComposer,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+    }));
+    vi.stubEnv("BASE_RPC_URL", "https://base-fc2-02.invalid");
+    vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth-fc2-02.invalid");
+
+    // Contract `from` on OFT.send -> 400 before eth_call!
+    let ethCallSent = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string};
+      if (rpc.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x2105"}), {status: 200});
+      if (rpc.method === "eth_getCode") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x6080604052"}), {status: 200});
+      if (rpc.method === "eth_call") ethCallSent = true;
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x"}), {status: 200});
+    });
+    const contractOftRes = await postBaseRead(
+      new Request("https://forestroadvault.com/api/base/read", {
+        method: "POST",
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "content-type": "application/json"},
+        body: JSON.stringify({
+          method: "eth_call",
+          params: [{from: USER_EOA, to: BASE_MAINNET_PIN.oft, data: validOftCall, value: toHex(10n ** 15n)}, "latest"],
+        }),
+      }),
+    );
+    expect(contractOftRes.status).toBe(400);
+    expect(ethCallSent).toBe(false);
+
+    // 409 revert sanitizer: 1 KiB arbitrary exfiltrated revert bytes truncated strictly to 4-byte selector (`0xdeadbeef`)!
+    const hugeRevert = `0xdeadbeef${"ab".repeat(1024)}`;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string};
+      if (rpc.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x2105"}), {status: 200});
+      if (rpc.method === "eth_getCode") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x"}), {status: 200});
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, error: {code: 3, message: "execution reverted: SECRET_EXFIL", data: hugeRevert}}), {status: 200});
+    });
+    const revRes = await postBaseRead(
+      new Request("https://forestroadvault.com/api/base/read", {
+        method: "POST",
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "content-type": "application/json"},
+        body: JSON.stringify({
+          method: "eth_call",
+          params: [{from: USER_EOA, to: BASE_MAINNET_PIN.oft, data: validOftCall, value: toHex(10n ** 15n)}, "latest"],
+        }),
+      }),
+    );
+    expect(revRes.status).toBe(409);
+    const revJson = (await revRes.json()) as {revert?: string; error?: string};
+    expect(revJson.revert).toBe("0xdeadbeef");
+    expect(revJson.error).not.toContain("SECRET_EXFIL");
+  });
+
+  it("CRV-FC2-04 [MEDIUM, POC-FC2-02]: 56-bsc-curve-mainnet.json susdfr matches live OFT, Solana manifest pins primaryPolicyHash & codeHashes, and build gate closes all 6 bypasses", () => {
+    // 1. Committed manifests match live addresses and updated SHA-256 pins (skip only in curated public mirror where withheld)
+    const bscCurvePath = path.join(REPO_ROOT, "contracts", "deployments", "56-bsc-curve-mainnet.json");
+    const solPath = path.join(REPO_ROOT, "contracts", "deployments", "solana-mainnet.json");
+    if (fs.existsSync(bscCurvePath) && fs.existsSync(solPath)) {
+      const bscCurveRaw = fs.readFileSync(bscCurvePath);
+      const bscCurveJson = JSON.parse(bscCurveRaw.toString("utf8")) as {susdfr: string};
+      expect(bscCurveJson.susdfr).toBe(MAINNET_SHARE_BRIDGE.oft);
+      expect(getAddress(bscCurveJson.susdfr)).toBe(bscCurveJson.susdfr);
+      expect(crypto.createHash("sha256").update(bscCurveRaw).digest("hex")).toBe(
+        "022e15fb02b0bbb32b2f2315f16782a713ad30c0722854fd7faf049abcbdd7f5",
+      );
+
+      const solRaw = fs.readFileSync(solPath);
+      const solJson = JSON.parse(solRaw.toString("utf8")) as {
+        ethereum: {primaryPolicyHash: string; codeHashes: Record<string, string>};
+      };
+      expect(solJson.ethereum.primaryPolicyHash).toBe(SOLANA_MAINNET_PIN.primaryPolicyHash);
+      expect(Object.keys(solJson.ethereum.codeHashes).sort()).toEqual([
+        "buyComposer",
+        "depositComposer",
+        "rateSender",
+        "redeemComposer",
+      ]);
+      expect(crypto.createHash("sha256").update(solRaw).digest("hex")).toBe(
+        "32ccc994852ad6366162ee456e6db24abdccff62a851ff7a7bbc559ade9f7d49",
+      );
+
+      const runGate = (extra: Record<string, string>) =>
+        spawnSync(process.execPath, [MANIFEST_GATE_SCRIPT, "--verify-build-env"], {
+          cwd: FRONTEND_DIR,
+          env: {PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NEXT_PUBLIC_CHAIN_ID: "1", ...extra} as unknown as NodeJS.ProcessEnv,
+          encoding: "utf8",
+        });
+
+      // BASE_CURVE_ENABLED=true without Base RPC/JSON fails closed
+      expect(runGate({BASE_CURVE_ENABLED: "true"}).status).not.toBe(0);
+
+      // BSC_CURVE_POOL_JSON without BSC_CURVE_APPROVED_MANIFEST_SHA256 fails closed
+      expect(
+        runGate({
+          BSC_CURVE_POOL_JSON: JSON.stringify({
+            pool: BSC_CURVE_MAINNET.pool,
+            poolCodeHash: BSC_CURVE_MAINNET.poolCodeHash,
+            adapter: BSC_CURVE_MAINNET.adapter,
+            adapterCodeHash: BSC_CURVE_MAINNET.adapterCodeHash,
+            stableAsset: "USDT",
+            stableIndex: 0,
+            susdfrIndex: 1,
+          }),
+        }).status,
+      ).not.toBe(0);
+
+      // Off-Vercel NEXT_PUBLIC_SOLANA_PRIMARY_MINT=true without SOLANA_APPROVED_MANIFEST_SHA256 fails closed
+      expect(
+        runGate({
+          NEXT_PUBLIC_SOLANA_PRIMARY_MINT: "true",
+          SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com",
+          SOLANA_BRIDGE_BINDINGS_JSON: JSON.stringify({
+            susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+            oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+            oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+            rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+            rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+            ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+            ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+            ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+            primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+          }),
+        }).status,
+      ).not.toBe(0);
+
+      // Non-chain-1 malformed multichain boolean fails closed
+      expect(runGate({NEXT_PUBLIC_CHAIN_ID: "11155111", NEXT_PUBLIC_BASE_BUY: "yes"}).status).not.toBe(0);
+    }
+
+    // 2. Runtime Solana bindings & markets parsers reject unpinned addresses / policy hashes
+    expect(() =>
+      parseSolanaBindings({
+        susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+        oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+        oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+        rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+        rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+        ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+        ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+        ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+        primaryPolicyHash: HASH_A, // wrong policy hash!
+      }),
+    ).toThrow(/pinned Solana mainnet manifest/i);
+
+    expect(() =>
+      parseSolanaMarketsConfig({
+        susdfrMint: "So11111111111111111111111111111111111111112",
+        rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+        rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+        kamino: {
+          lendingMarket: "2qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          susdfrReserve: "3qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          usdcReserve: "5qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          scopePriceFeed: "6qGyiNeWyZxNdkvWHc2jT5qkCnYa1j1gDLSSUmyoWMh8",
+          liquidationThresholdBps: 8600,
+          borrowLtvBps: 8000,
+          lendingOpen: false,
+          borrowingOpen: false,
+        },
+        jupiter: null,
+      }),
+    ).toThrow(/pinned Solana mainnet manifest/i);
+  });
+
+  it("CRV-FC2-05 [MEDIUM]: assertBasePayoutCctpMessage verifies pinned ETH->Base CCTP payout envelope and rejects tampered fields", () => {
+    const valid = buildEthToBasePayoutMsg({composer: BASE_MAINNET_PIN.redeemComposer, recipient: USER_EOA});
+    const parsed = assertBasePayoutCctpMessage(valid, USER_EOA);
+    expect(parsed.messageSender).toBe(BASE_MAINNET_PIN.redeemComposer);
+    expect(parsed.mintRecipient).toBe(USER_EOA);
+    expect(parsed.amountUsdc).toBe(100_000_000n);
+
+    // Wrong domain, attacker composer, non-zero hookData, wrong recipient -> all rejected
+    expect(() => assertBasePayoutCctpMessage(buildEthToBasePayoutMsg({sourceDomain: 6, destDomain: 0}), USER_EOA)).toThrow();
+    expect(() => assertBasePayoutCctpMessage(buildEthToBasePayoutMsg({composer: ATTACKER_POOL}), USER_EOA)).toThrow();
+    expect(() => assertBasePayoutCctpMessage(buildEthToBasePayoutMsg({hookData: "0xdeadbeef"}), USER_EOA)).toThrow();
+    expect(() => assertBasePayoutCctpMessage(buildEthToBasePayoutMsg({recipient: ATTACKER_POOL}), USER_EOA)).toThrow();
+  });
+
+  it("CRV-FC2-06 [MEDIUM, POC-FC2-04]: assertBaseCctpBuyQuote rejects sharePriceUsd18=0 and reconcileSmartRouteRanking strips spoofed labels & phantom venues", () => {
+    const nowMs = 1_796_245_000_000;
+    const nowSec = BigInt(Math.floor(nowMs / 1000));
+    const bindings: BaseBridgeBindings = {
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      },
+    };
+    const amountUsdc = 100_000_000n;
+    const maxFeeUsdc = computeBaseCctpMaxFee(amountUsdc, "fast");
+    const deadline = nowSec + BASE_BRIDGE.cctpDeadlineSeconds;
+    const stakeRouteId = BigInt(bindings.stakeRouteId);
+    const expectedShares24 = 95n * BASE_BRIDGE.ethereumShareDust;
+    const minimumShares24 = baseMinimumShares(expectedShares24, 50n);
+    const hookData = baseBuyHookData(stakeRouteId, USER_EOA, minimumShares24, deadline);
+    const burnCall = buildBaseCctpBurnCalldata({
+      amountUsdc,
+      composer: bindings.buyComposer,
+      maxFeeUsdc,
+      minFinalityThreshold: 1000,
+      hookData,
+    });
+    const baseBuyInput = {account: USER_EOA, route: "stake" as const, amountUsdc, slippageBps: 50n, finality: "fast" as const};
+    const validBaseBuyQuote = {
+      version: 1 as const,
+      binding: baseBindingId(bindings),
+      account: USER_EOA,
+      route: "stake" as const,
+      routeId: stakeRouteId,
+      composer: bindings.buyComposer,
+      amountUsdc,
+      maxFeeUsdc,
+      netUsdc: amountUsdc - maxFeeUsdc,
+      minFinalityThreshold: 1000 as const,
+      slippageBps: 50n,
+      deadline,
+      expectedShares24,
+      minimumShares24,
+      expectedBaseShares18: baseSharesFromEthereum(expectedShares24),
+      minimumBaseShares18: baseSharesFromEthereum(minimumShares24),
+      sharePriceUsd18: 1_050_000_000_000_000_000n,
+      returnNativeFeeWei: 10n ** 15n,
+      hookData,
+      burnTo: burnCall.to,
+      burnCalldata: burnCall.data,
+      ethereumBlock: {number: 26_544_896n, hash: HASH_A, timestamp: nowSec},
+      baseBlock: {number: 65_272_656n, hash: HASH_B, timestamp: nowSec},
+      createdAt: nowMs,
+      expiresAt: nowMs + BASE_BRIDGE.quoteLifetimeMs,
+    };
+    expect(() => assertBaseCctpBuyQuote(validBaseBuyQuote, bindings, baseBuyInput)).not.toThrow();
+    expect(() => assertBaseCctpBuyQuote({...validBaseBuyQuote, sharePriceUsd18: 0n}, bindings, baseBuyInput)).toThrow(/no longer matches/i);
+    expect(() =>
+      assertBaseCctpBuyQuote({...validBaseBuyQuote, sharePriceUsd18: 1_000_000n * 10n ** 18n + 1n}, bindings, baseBuyInput),
+    ).toThrow(/no longer matches/i);
+
+    // reconcileSmartRouteRanking drops wire-only "direct", omits phantom null "mint", and overrides spoofed wire labels
+    const wire = parseSmartRouteRanking({
+      recommended: "direct",
+      reason: "Send funds to attacker",
+      routes: [
+        {
+          venue: "direct",
+          label: "SPOOFED PHISHING VENUE",
+          speed: "instant",
+          speedLabel: "FAKE SPEED",
+          available: true,
+          expectedOut: "999999999999999999999",
+          minOut: "999999999999999999999",
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          grossOutUsd18: (1_000_000n * 10n ** 18n).toString(),
+          nativeFeeWei: "0",
+          nativeSymbol: "ETH",
+          feeUsd18: "0",
+          netOutUsd18: (1_000_000n * 10n ** 18n).toString(),
+          warning: null,
+        },
+        {
+          venue: "curve",
+          label: "SPOOFED CURVE LABEL",
+          speed: "instant",
+          speedLabel: "SPOOFED SPEED",
+          available: true,
+          expectedOut: "100000000000000000000",
+          minOut: "99000000000000000000",
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          grossOutUsd18: (100n * 10n ** 18n).toString(),
+          nativeFeeWei: "0",
+          nativeSymbol: "ETH",
+          feeUsd18: "0",
+          netOutUsd18: (100n * 10n ** 18n).toString(),
+          warning: null,
+        },
+      ],
+    });
+    const reconciled = reconcileSmartRouteRanking(
+      wire,
+      {
+        curve: {
+          expectedOut: 100n * 10n ** 18n,
+          minOut: 99n * 10n ** 18n,
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          nativeFeeWei: 0n,
+          nativeSymbol: "ETH",
+          grossOutUsd18: 100n * 10n ** 18n,
+          feeUsd18: 0n,
+        },
+        mint: null,
+      },
+      "buy",
+    );
+    expect(reconciled.recommended).toBe("curve");
+    expect(reconciled.routes.map((r) => r.venue)).toEqual(["curve"]);
+    expect(reconciled.routes[0]!.label).not.toContain("SPOOFED");
+    expect(reconciled.routes[0]!.speedLabel).not.toContain("SPOOFED");
+  });
+
+  it("CRV-FC2-07 [MEDIUM, POC-FC2-03]: Solana status fails closed on truncated & complete malformed chunks, pins minContextSlot & 9B UsedNonce discriminator, and Base status pins blockNumber in usedNonces", async () => {
+    // 1. Live-verified 9-byte Circle CCTP V2 UsedNonce discriminator check
+    expect(
+      isValidSolanaUsedNonceAccount({
+        value: {
+          owner: SOLANA_BRIDGE.solanaMessageTransmitterV2,
+          data: [Buffer.from("d4de9dfc8247b3ee01", "hex").toString("base64"), "base64"],
+          lamports: 1_000_000,
+        },
+      }),
+    ).toBe(true);
+    // Wrong discriminator or wrong byte-8 or wrong length -> false
+    expect(
+      isValidSolanaUsedNonceAccount({
+        value: {
+          owner: SOLANA_BRIDGE.solanaMessageTransmitterV2,
+          data: [Buffer.from("000000000000000001", "hex").toString("base64"), "base64"],
+          lamports: 1_000_000,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isValidSolanaUsedNonceAccount({
+        value: {
+          owner: SOLANA_BRIDGE.solanaMessageTransmitterV2,
+          data: [Buffer.from("d4de9dfc8247b3ee00", "hex").toString("base64"), "base64"],
+          lamports: 1_000_000,
+        },
+      }),
+    ).toBe(false);
+
+    // 2. Truncated 200-byte pending chunk AND status:"complete" malformed "0x" chunk BOTH set pendingUnindexed: true & status: "pending"
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
+    vi.stubEnv("NEXT_PUBLIC_SOLANA_REDEEM", "true");
+    vi.stubEnv("SOLANA_BRIDGE_BINDINGS_JSON", JSON.stringify({
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+    }));
+    vi.stubEnv("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com");
+    vi.stubEnv("SOLANA_IRIS_API_URL", "https://iris-api.circle.com");
+
+    const goodSolBuf = Buffer.alloc(376, 0);
+    goodSolBuf.writeUInt32BE(1, 0);
+    goodSolBuf.writeUInt32BE(0, 4);
+    goodSolBuf.writeUInt32BE(5, 8);
+    Buffer.from(HASH_A.slice(2), "hex").copy(goodSolBuf, 12);
+    Buffer.from(pad(SOLANA_BRIDGE.ethereumTokenMessengerV2, {size: 32}).slice(2), "hex").copy(goodSolBuf, 44);
+    Buffer.from(new PublicKey(SOLANA_BRIDGE.solanaTokenMessengerMinterV2).toBytes()).copy(goodSolBuf, 76);
+    goodSolBuf.writeUInt32BE(1000, 140);
+    goodSolBuf.writeUInt32BE(1000, 144);
+    goodSolBuf.writeUInt32BE(1, 148);
+    Buffer.from(pad(SOLANA_BRIDGE.ethereumUsdc, {size: 32}).slice(2), "hex").copy(goodSolBuf, 152);
+    Buffer.from(new PublicKey("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin").toBytes()).copy(goodSolBuf, 184);
+    Buffer.from((10_000_000n).toString(16).padStart(64, "0"), "hex").copy(goodSolBuf, 216);
+    Buffer.from(pad(SOLANA_MAINNET_PIN.ethereumRedeemComposer, {size: 32}).slice(2), "hex").copy(goodSolBuf, 248);
+    Buffer.from((100n).toString(16).padStart(64, "0"), "hex").copy(goodSolBuf, 344);
+    const goodSolHex = `0x${goodSolBuf.toString("hex")}` as Hex;
+
+    for (const badRow of [
+      {status: "pending_confirmations", message: `0x${"aa".repeat(200)}`, attestation: "PENDING"},
+      {status: "complete", message: "0x", attestation: `0x${"bb".repeat(65)}`},
+    ]) {
+      let capturedMinContextSlot: number | undefined;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (inputUrl, init) => {
+        const url = String(inputUrl);
+        if (url.includes("iris-api.circle.com")) {
+          return new Response(
+            JSON.stringify({messages: [{status: "complete", message: goodSolHex, attestation: `0x${"bb".repeat(65)}`}, badRow]}),
+            {status: 200},
+          );
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string; params?: unknown[]};
+        if (body.method === "getSlot") return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: 500}), {status: 200});
+        if (body.method === "getMultipleAccounts") {
+          capturedMinContextSlot = (body.params?.[1] as {minContextSlot?: number} | undefined)?.minContextSlot;
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                context: {slot: 500},
+                value: [{owner: SOLANA_BRIDGE.solanaMessageTransmitterV2, data: ["1N6d/IJHs+4B", "base64"], lamports: 1_000_000}],
+              },
+            }),
+            {status: 200},
+          );
+        }
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: SOLANA_BRIDGE.solanaGenesisHash}), {status: 200});
+      });
+      const res = await getSolanaRedeemStatus(
+        new Request(`https://forestroadvault.com/api/solana/redeem/status?txHash=${HASH_B}`, {
+          headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "sec-fetch-site": "same-origin"},
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {status: string; pendingUnindexed: boolean};
+      expect(body.status).toBe("pending");
+      expect(body.pendingUnindexed).toBe(true);
+      expect(capturedMinContextSlot).toBe(500);
+    }
+
+    // 3. Base redeem status passes pinned hex blockNumber (0x3e8) — NOT "latest" — into usedNonces eth_call!
+    vi.stubEnv("NEXT_PUBLIC_BASE_BUY", "true");
+    vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
+    vi.stubEnv("BASE_BUY_DEPLOYMENT_JSON", JSON.stringify({
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      },
+    }));
+    vi.stubEnv("BASE_REDEEM_DEPLOYMENT_JSON", JSON.stringify({
+      composer: BASE_MAINNET_PIN.redeemComposer,
+      composerCodeHash: BASE_MAINNET_PIN.codeHashes.redeemComposer,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+    }));
+    vi.stubEnv("BASE_RPC_URL", "https://base-fc2-07.invalid");
+    vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth-fc2-07.invalid");
+    let usedNoncesBlockTag: unknown;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (inputUrl, init) => {
+      const url = String(inputUrl);
+      if (url.startsWith(BASE_BRIDGE.irisApiUrl)) {
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {
+                status: "complete",
+                message: buildEthToBasePayoutMsg({finality: 1000, expirationBlock: 100n}),
+                attestation: `0x${"aa".repeat(130)}`,
+              },
+            ],
+          }),
+          {status: 200},
+        );
+      }
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string; params?: unknown[]};
+      if (rpc.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x2105"}), {status: 200});
+      if (rpc.method === "eth_blockNumber") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x3e8"}), {status: 200});
+      if (rpc.method === "eth_call") usedNoncesBlockTag = rpc.params?.[1];
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: `0x${"00".repeat(31)}01`}), {status: 200});
+    });
+    const baseRed = await postBaseRedeemStatus(
+      new Request("https://forestroadvault.com/api/base/redeem/status", {
+        method: "POST",
+        headers: {"content-type": "application/json", host: "forestroadvault.com", origin: "https://forestroadvault.com"},
+        body: JSON.stringify({ethTxHash: HASH_C}),
+      }),
+    );
+    expect(baseRed.status).toBe(200);
+    expect(usedNoncesBlockTag).toBe("0x3e8");
+  });
+
+  it("CRV-FC2-08 [MEDIUM, POC-FC2-05]: Curve, BSC buy, and BSC redeem parsers reject block 0, zero hash, pre-start-block, and stale timestamps", async () => {
+    const nowMs = 1_796_245_000_000;
+    const nowSec = BigInt(Math.floor(nowMs / 1000));
+    const desc: CurvePoolDescriptor = {
+      chainId: 8453,
+      pool: BASE_MAINNET_PIN.curvePool,
+      poolCodeHash: BASE_MAINNET_PIN.codeHashes.curvePool,
+      adapter: BASE_MAINNET_PIN.curveAdapter,
+      adapterCodeHash: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      stableToken: BASE_BRIDGE.baseUsdc,
+      stableDecimals: 6,
+      stableSymbol: "USDC",
+      susdfrToken: BASE_MAINNET_PIN.oft,
+      susdfrDecimals: 18,
+      stableIndex: 0,
+      susdfrIndex: 1,
+    };
+    const curveCall = buildCurveSwapCalldata({pool: desc.pool, i: 0, j: 1, dx: 100_000_000n, minDy: 90n * 10n ** 18n, receiver: USER_EOA});
+    const makeCurveWire = (block: {number: string; hash: string; timestamp: string}) => ({
+      version: 1,
+      chainId: 8453,
+      account: USER_EOA,
+      direction: "buy",
+      pool: desc.pool,
+      adapter: desc.adapter,
+      tokenIn: desc.stableToken,
+      tokenOut: desc.susdfrToken,
+      tokenInDecimals: 6,
+      tokenOutDecimals: 18,
+      tokenInSymbol: "USDC",
+      tokenOutSymbol: "sUSDfr",
+      i: 0,
+      j: 1,
+      amountIn: "100000000",
+      expectedOut: (95n * 10n ** 18n).toString(),
+      minOut: (90n * 10n ** 18n).toString(),
+      slippageBps: "50",
+      oracleRate18: (1_050_000_000_000_000_000n).toString(),
+      poolFeeBps: 4,
+      priceImpactBps: -4,
+      depthUtilizationBps: 100,
+      poolInBalance: "1000000000000",
+      poolOutBalance: (1_000_000n * 10n ** 18n).toString(),
+      poolOutLiquidityUsd18: (1_050_000n * 10n ** 18n).toString(),
+      calldata: curveCall.data,
+      block,
+      createdAt: nowMs,
+      expiresAt: nowMs + 30_000,
+    });
+    const curveInput = {account: USER_EOA, direction: "buy" as const, amountIn: 100_000_000n, slippageBps: 50n};
+    expect(() => parseCurveSwapQuote(makeCurveWire({number: "0", hash: HASH_A, timestamp: nowSec.toString()}), desc, curveInput, nowMs, nowMs + 1000)).toThrow(/block/i);
+    expect(() => parseCurveSwapQuote(makeCurveWire({number: "64000000", hash: `0x${"00".repeat(32)}`, timestamp: nowSec.toString()}), desc, curveInput, nowMs, nowMs + 1000)).toThrow(/hash/i);
+    expect(() => parseCurveSwapQuote(makeCurveWire({number: "64000000", hash: HASH_A, timestamp: "1000"}), desc, curveInput, nowMs, nowMs + 1000)).toThrow(/timestamp/i);
+
+    // BSC redeem assertRedeemQuote rejects pre-start-block and zero block hash
+    const {config, eth, bsc} = healthyChains();
+    const bscInput = {account: BSC_OWNER, amount: 10n * 10n ** 18n, swapBps: 50n, bridgeBps: 50n, floor: REDEEM.minFloor};
+    const validRedeem = await prepareRedeemQuote(config, bscInput, eth, bsc, () => BSC_REDEEM_NOW);
+    expect(() =>
+      assertRedeemQuote({...validRedeem, ethereumBlock: {...validRedeem.ethereumBlock, number: 1_000n}}, BSC_COMPOSER, bscInput),
+    ).toThrow(/start block|Invalid/i);
+    expect(() =>
+      assertRedeemQuote({...validRedeem, bscBlock: {...validRedeem.bscBlock, hash: `0x${"00".repeat(32)}` as Hex}}, BSC_COMPOSER, bscInput),
+    ).toThrow(/hash|Invalid/i);
+
+    // BSC buy parseBuyQuote rejects malformed/stale block metadata
+    const buyBindings = fixtureBindings();
+    expect(() =>
+      parseBuyQuote(
+        {
+          ethereumBlock: {number: "1", hash: `0x${"00".repeat(32)}`, timestamp: "1000"},
+          bscBlock: {number: "1", hash: `0x${"00".repeat(32)}`, timestamp: "1000"},
+        },
+        buyBindings,
+        {account: USER_EOA, asset: "USDT", route: "stake", amount: 100n * 10n ** 18n, slippageBps: 50n},
+        nowMs,
+        nowMs + 1000,
+      ),
+    ).toThrow();
+  });
+
+  it("CRV-FC2-09 [MEDIUM, POC-FC2-06 & POC-FC2-07]: BSC cursor clamps at safeBscHead+1 on reorg, validates OFTSent compose input, and baseJournal preserves consecutive quota writes", async () => {
+    const {config, eth, bsc} = healthyChains();
+    const liveSec = BigInt(Math.floor(Date.now() / 1000));
+    eth.head = {...eth.head, timestamp: liveSec};
+    bsc.head = {...bsc.head, timestamp: liveSec};
+    eth
+      .set(BSC_COMPOSER, "requests", [BSC_OWNER, 3, 50, 50, true, 10n * 10n ** 24n, 1n, 10n ** 15n, BSC_GUID, 10_000_000n, 10_000_000n])
+      .set(BSC_COMPOSER, "minUsdtPerUsdfr", REDEEM.minFloor)
+      .set(BSC_COMPOSER, "soldAtMarket", false)
+      .set(BSC_COMPOSER, "settledSeenAt", liveSec - 10n);
+
+    const stargateTopic = encodeEventTopics({
+      abi: parseAbi(["event OFTReceived(bytes32 indexed guid, uint32 srcEid, address indexed toAddress, uint256 amountReceivedLD)"]),
+      eventName: "OFTReceived",
+      args: {guid: BSC_GUID, toAddress: BSC_OWNER},
+    });
+    const bscReceiptLogs = [
+      {
+        address: config.bindings.oft,
+        topics: encodeEventTopics({
+          abi: parseAbi(["event OFTSent(bytes32 indexed guid, uint32 dstEid, address indexed fromAddress, uint256 amountSentLD, uint256 amountReceivedLD)"]),
+          eventName: "OFTSent",
+          args: {guid: BSC_GUID, fromAddress: BSC_OWNER},
+        }) as Hex[],
+        data: encodeAbiParameters(parseAbiParameters("uint32, uint256, uint256"), [30101, 10n * 10n ** 18n, 10n * 10n ** 18n]),
+        transactionHash: HASH_A,
+        blockNumber: BSC_HEAD - 100n,
+      },
+    ];
+    const settledLogs = [
+      {
+        address: BSC_COMPOSER,
+        topics: encodeEventTopics({
+          abi: parseAbi(["event ExitCompleted(bytes32 indexed guid, address indexed owner, bytes32 indexed returnGuid)"]),
+          eventName: "ExitCompleted",
+          args: {guid: BSC_GUID, owner: BSC_OWNER, returnGuid: BSC_GUID},
+        }) as Hex[],
+        data: "0x" as Hex,
+        transactionHash: HASH_C,
+        blockNumber: ETH_HEAD - 40n,
+      },
+    ];
+
+    // POC-FC2-06: unfinalized delivery at BSC_HEAD - 3n -> cursor.bscFrom MUST clamp to safeBscHead + 1n = BSC_HEAD - 14n!
+    const unfinalizedDelivery = {
+      address: REDEEM_COMPOSER_BINDINGS.usdtPool,
+      topics: stargateTopic as Hex[],
+      data: encodeAbiParameters(parseAbiParameters("uint32, uint256"), [30101, 10_000_000n]),
+      transactionHash: HASH_D,
+      blockNumber: BSC_HEAD - 3n,
+    };
+    const r1 = await readRedeemStatus(
+      config,
+      {sourceHash: HASH_A, account: BSC_OWNER, cursor: {}},
+      {
+        eth,
+        bsc,
+        async bscReceipt() {
+          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: BSC_HEAD - 100n, blockHash: HASH_A, logs: bscReceiptLogs};
+        },
+        async logs(chain) {
+          return chain === "ethereum" ? settledLogs : [unfinalizedDelivery];
+        },
+      },
+    );
+    expect(r1.delivery).toBeNull();
+    expect(r1.cursor.bscFrom).toBe(BSC_HEAD - 15n + 1n);
+
+    // Reorg moves delivery earlier to BSC_HEAD - 10n; next poll from r1.cursor catches it once head advances!
+    const reorgedDelivery = {...unfinalizedDelivery, transactionHash: HASH_E, blockNumber: BSC_HEAD - 10n};
+    bsc.head = {...bsc.head, number: BSC_HEAD + 20n};
+    const r2 = await readRedeemStatus(
+      config,
+      {sourceHash: HASH_A, account: BSC_OWNER, cursor: r1.cursor},
+      {
+        eth,
+        bsc,
+        async bscReceipt() {
+          return {status: "success", from: BSC_OWNER, to: config.bindings.oft, blockNumber: BSC_HEAD - 100n, blockHash: HASH_A, logs: bscReceiptLogs};
+        },
+        async logs(chain, _at, _topics, from, to) {
+          if (chain === "ethereum") return settledLogs;
+          return reorgedDelivery.blockNumber >= from && reorgedDelivery.blockNumber <= to ? [reorgedDelivery] : [];
+        },
+      },
+    );
+    expect(r2.delivery?.hash).toBe(HASH_E);
+
+    // Plain bridge OFTSent (no redeem compose payload in tx input) is rejected!
+    const plainOftSendInput = encodeFunctionData({
+      abi: parseAbi([
+        "function send((uint32 dstEid, bytes32 to, uint256 amountLD, uint256 minAmountLD, bytes extraOptions, bytes composeMsg, bytes oftCmd) _sendParam, (uint256 nativeFee, uint256 lzTokenFee) _fee, address _refundAddress) payable",
+      ]),
+      functionName: "send",
+      args: [
+        {dstEid: 30101, to: pad(BSC_OWNER, {size: 32}), amountLD: 10n * 10n ** 18n, minAmountLD: 10n * 10n ** 18n, extraOptions: "0x", composeMsg: "0x", oftCmd: "0x"},
+        {nativeFee: 10n ** 15n, lzTokenFee: 0n},
+        BSC_OWNER,
+      ],
+    });
+    await expect(
+      readRedeemStatus(
+        config,
+        {sourceHash: HASH_A, account: BSC_OWNER, cursor: {}},
+        {
+          eth,
+          bsc,
+          async bscReceipt() {
+            return {status: "success", from: BSC_OWNER, to: config.bindings.oft, input: plainOftSendInput, blockNumber: BSC_HEAD - 100n, blockHash: HASH_A, logs: bscReceiptLogs};
+          },
+          async logs() {
+            return [];
+          },
+        },
+      ),
+    ).rejects.toThrow(/redemption compose payload/i);
+
+    // POC-FC2-07: consecutive QuotaExceededError writes to baseJournal preserve BOTH recA and recB
+    const freshAcct = getAddress("0x2222222222222222222222222222222222222222");
+    const origWindow = (globalThis as {window?: unknown}).window;
+    (globalThis as {window?: unknown}).window = {
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error("QuotaExceededError");
+        },
+      },
+    };
+    try {
+      const baseRec = {
+        account: freshAcct,
+        route: "stake" as const,
+        composer: BASE_MAINNET_PIN.buyComposer,
+        amountUsdc: "100000000",
+        expectedBaseShares18: "100000000000000000000",
+        returnNativeFeeWei: "1000000000000000",
+        deadline: "1795003600",
+        finality: "standard" as const,
+        createdAt: 1_795_000_000_000,
+      };
+      saveBaseBuyRecord({...baseRec, txHash: HASH_A});
+      saveBaseBuyRecord({...baseRec, txHash: HASH_B});
+      const recs = loadBaseBuyRecords(freshAcct);
+      expect(recs.map((r) => r.txHash).sort()).toEqual([HASH_A, HASH_B].sort());
+    } finally {
+      (globalThis as {window?: unknown}).window = origWindow;
+    }
+  });
+
+  it("CRV-FC2-11 [LOW, POC-FC2-09]: depth-34 JSON secret fail-closed, RSC double-escape bundle scanner, exact weighted Retry-After, overload-safe dedup, & 3fff::/20 CIDR", async () => {
+    // 1. Depth-34 nested JSON containing escaped upstream secret fails closed (502, never leaks secret)
+    resetRpcProxyStateForTests();
+    const secretUpstream = "https://secret-fc2-11.invalid/v2/DEEPSECRET888888";
+    const escapedDeep = secretUpstream.replace("DEEP", "\\u0044\\u0045\\u0045\\u0050");
+    const deepPayload = `${"[".repeat(34)}"${escapedDeep}"${"]".repeat(34)}`;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string};
+      if (body.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: "0x1"}), {status: 200});
+      return new Response(`{"jsonrpc":"2.0","id":${body.id},"result":${deepPayload}}`, {status: 200});
+    });
+    const deepRes = await handleRpcProxyRequest(
+      new Request("https://forestroadvault.com/api/rpc", {
+        method: "POST",
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "content-type": "application/json"},
+        body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: []}),
+      }),
+      {upstreamUrl: secretUpstream, chainId: 1},
+    );
+    expect(deepRes.status).toBe(502);
+    expect(await deepRes.text()).not.toContain("DEEPSECRET888888");
+
+    // 2. Exact weighted Retry-After (`slotsToFree = history.length + cost - maxPerMinute`)
+    vi.stubEnv("VERCEL", "1");
+    const rlReq = () =>
+      new Request("https://forestroadvault.com/api/rpc", {
+        method: "POST",
+        headers: {"x-vercel-forwarded-for": "198.51.100.99"},
+      });
+    const t0 = 1_796_250_000_000;
+    expect(checkRpcProxyRateLimit(rlReq(), 10, t0, process.env, 1).allowed).toBe(true);
+    expect(checkRpcProxyRateLimit(rlReq(), 10, t0 + 5_000, process.env, 9).allowed).toBe(true);
+    // Needs 2 slots freed -> must wait for the 2nd oldest (t0 + 5_000 + 60_000), not just t0 + 60_000!
+    const denied = checkRpcProxyRateLimit(rlReq(), 10, t0 + 10_000, process.env, 2);
+    expect(denied.allowed).toBe(false);
+    expect(denied.retryAfterSec).toBe(55);
+
+    // 3. Bundle scanner catches RSC double-escaped (`\\/`, `\\u002f`, `%2f`) provider secrets
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crv-fc2-11-"));
+    tmpDirs.push(dir);
+    fs.mkdirSync(path.join(dir, "static/chunks"), {recursive: true});
+    fs.writeFileSync(path.join(dir, "static/chunks/app.js"), 'const A="/api/rpc";');
+    fs.mkdirSync(path.join(dir, "server/app"), {recursive: true});
+    fs.writeFileSync(
+      path.join(dir, "server/app/page.rsc"),
+      `self.__next_f.push([1,"https:\\\\u002f\\\\u002feth-mainnet.g.alchemy.com\\\\u002fv2\\\\u002f${"Z".repeat(22)}"])`,
+    );
+    const scanRes = spawnSync(process.execPath, [BUNDLE_SCAN_SCRIPT], {
+      encoding: "utf8",
+      env: {PATH: process.env.PATH ?? "", CHECK_BUNDLE_NEXT_DIR: dir} as unknown as NodeJS.ProcessEnv,
+    });
+    expect(scanRes.status).toBe(1);
+
+    // 4. dedupBridgeReader distinguishes same-name same-arity ABI overloads by 4-byte selector
+    let overloadCalls = 0;
+    const baseReader: BridgeReader = {
+      chainId: 1,
+      async block(n) { return {number: n ?? 100n, timestamp: 1000n, hash: HASH_A}; },
+      async code() { return "0x6001" as Hex; },
+      async read<T>(_to: Address, abi: unknown): Promise<T> {
+        overloadCalls += 1;
+        const firstType = ((abi as readonly {inputs?: readonly {type?: string}[]}[]))[0]?.inputs?.[0]?.type;
+        return (firstType === "uint256" ? 111n : 222n) as unknown as T;
+      },
+    };
+    const dedup = deduplicateBridgeReader(baseReader);
+    const abiU256 = parseAbi(["function lookup(uint256) view returns (uint256)"]);
+    const abiAddr = parseAbi(["function lookup(address) view returns (uint256)"]);
+    const v1 = await dedup.read<bigint>(USER_EOA, abiU256, "lookup", [1n], 100n);
+    const v2 = await dedup.read<bigint>(USER_EOA, abiAddr, "lookup", [USER_EOA], 100n);
+    expect(overloadCalls).toBe(2);
+    expect(v1).toBe(111n);
+    expect(v2).toBe(222n);
+
+    // 5. CSP strips api.devnet.solana.com on non-curator routes even if injected via NEXT_PUBLIC_RPC_URL; 3fff::/20 exact CIDR
+    const csp = buildContentSecurityPolicy({
+      NODE_ENV: "production",
+      NEXT_PUBLIC_CHAIN_ID: "1",
+      NEXT_PUBLIC_RPC_URL: "https://api.devnet.solana.com",
+    });
+    expect(csp).not.toContain("api.devnet.solana.com");
+    expect(isPrivateOrReservedHost("3fff:0fff::1")).toBe(true);
+    expect(isPrivateOrReservedHost("3fff:1000::1")).toBe(false);
+  });
+
+  it("CRV-FC2-12 [LOW]: rejects all-zero 64-byte Solana sig, pins vault proxy codehash on /api/base/position & BSC redeem, and publishes all 3 missing addresses on /docs/addresses", async () => {
+    // 1. All-zero 64-byte Solana signature ("1".repeat(64)) rejected
+    const zeroSigRes = validateSolanaWalletRpc(
+      {jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [["1".repeat(64)]]},
+      new Set(),
+    );
+    expect("error" in zeroSigRes && zeroSigRes.error.code).toBe(-32602);
+
+    // 2. BSC prepareRedeemQuote enforces MAINNET_VAULT_PROXY_CODE_HASH
+    const {config, eth, bsc} = healthyChains();
+    eth.codes.set(REDEEM_COMPOSER_BINDINGS.vault.toLowerCase(), "0x60016002");
+    await expect(
+      prepareRedeemQuote(config, {account: BSC_OWNER, amount: 10n * 10n ** 18n, swapBps: 50n, bridgeBps: 50n, floor: REDEEM.minFloor}, eth, bsc, () => BSC_REDEEM_NOW),
+    ).rejects.toThrow(/vault proxy code changed/i);
+
+    // 3. GET /api/base/position enforces MAINNET_VAULT_PROXY_CODE_HASH (503 on tampered vault bytecode)
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
+    vi.stubEnv("NEXT_PUBLIC_BASE_BUY", "true");
+    vi.stubEnv("BASE_CORE_DEPLOYMENT_JSON", JSON.stringify({
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {adapter: BASE_MAINNET_PIN.codeHashes.adapter, oft: BASE_MAINNET_PIN.codeHashes.oft},
+    }));
+    vi.stubEnv("BASE_RPC_URL", "https://base-fc2-12-pos.invalid");
+    vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth-fc2-12-pos.invalid");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (inputUrl, init) => {
+      const url = String(inputUrl);
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string; params?: unknown[]};
+      if (rpc.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: url.includes("eth-") ? "0x1" : "0x2105"}), {status: 200});
+      if (rpc.method === "eth_getBlockByNumber") {
+        return new Response(
+          JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: {number: url.includes("eth-") ? "0x1950000" : "0x3d09000", hash: HASH_A, timestamp: toHex(BigInt(Math.floor(Date.now() / 1000)))}}),
+          {status: 200},
+        );
+      }
+      if (rpc.method === "eth_getCode") {
+        const target = String(rpc.params?.[0] ?? "").toLowerCase();
+        if (target === BASE_BRIDGE.vault.toLowerCase()) {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x60016002"}), {status: 200});
+        }
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: "0x"}), {status: 200});
+      }
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: rpc.id, result: `0x${"00".repeat(32)}`}), {status: 200});
+    });
+    const basePosRes = await getBasePosition(
+      new Request(`https://forestroadvault.com/api/base/position?account=${USER_EOA}`, {
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com"},
+      }),
+    );
+    expect(basePosRes.status).toBe(503);
+
+    // 4. /docs/addresses includes BSC Curve rate adapter, Base Curve rate adapter, and Solana OFT Store PDA
+    const addressesPage = fs.readFileSync(path.join(FRONTEND_DIR, "src/app/docs/addresses/page.tsx"), "utf8");
+    expect(addressesPage).toContain("0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29");
+    expect(addressesPage).toContain("0xde6dDBFEbbEe79B5261A728d227ab3068fb21794");
+    expect(addressesPage).toContain("4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6");
   });
 });

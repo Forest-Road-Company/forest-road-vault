@@ -115,7 +115,7 @@ export async function POST(request: Request) {
             }
           }
           try {
-            baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal);
+            baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal, currentBaseBlock);
           } catch {
             baseMinted = undefined;
           }
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
           }
         }
         try {
-          ethereumExecuted = await readEthCctpNonceUsed(config.ethereumRpc, iris.nonce, signal);
+          ethereumExecuted = await readEthCctpNonceUsed(config.ethereumRpc, iris.nonce, signal, currentEthBlock);
         } catch {
           ethereumExecuted = undefined;
         }

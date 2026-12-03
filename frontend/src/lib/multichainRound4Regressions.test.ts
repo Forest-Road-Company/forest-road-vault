@@ -40,13 +40,12 @@ import {
   loadSolanaRedeemConfig,
   parseAndVerifySolanaIrisMessage,
 } from "./solanaFeatures.server";
-import {SOLANA_BRIDGE} from "./solanaBridge";
+import {SOLANA_BRIDGE, SOLANA_MAINNET_PIN} from "./solanaBridge";
 import {GET as getBasePosition} from "@/app/api/base/position/route";
 import {GET as getSolanaRedeemStatus} from "@/app/api/solana/redeem/status/route";
 
 const OWNER = getAddress("0x1111111111111111111111111111111111111111");
 const COMPOSER = getAddress("0x2222222222222222222222222222222222222222");
-const OFT = getAddress("0x3333333333333333333333333333333333333333");
 const H1 = (`0x${"11".repeat(32)}`) as Hex;
 const H2 = (`0x${"22".repeat(32)}`) as Hex;
 const TX_HASH = (`0x${"aa".repeat(32)}`) as Hex;
@@ -258,15 +257,15 @@ describe("Round 4 multichain audit regressions", () => {
 
     // Setup env for GET /api/solana/redeem/status
     const solBindings = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      oftProgram: "22222222222222222222222222222222222222222222",
-      oftStorePda: "33333333333333333333333333333333333333333333",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
-      ethereumDepositComposer: OWNER,
-      ethereumRedeemComposer: COMPOSER,
-      ethereumRateSender: OFT,
-      primaryPolicyHash: H1,
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
     });
     vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
     vi.stubEnv("NEXT_PUBLIC_SOLANA_REDEEM", "true");
@@ -290,7 +289,11 @@ describe("Round 4 multichain audit regressions", () => {
     expect(badRes.status).toBe(502);
 
     // 2. Multi-chunk: 1 complete chunk + 1 unindexed pending_confirmations chunk (message: null) -> overall "pending", pendingUnindexed: true
-    const completeMsgHex = buildSolanaBurnMessageV2({nonceHex: H1, executedFinality: 1000});
+    const completeMsgHex = buildSolanaBurnMessageV2({
+      nonceHex: H1,
+      composer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      executedFinality: 1000,
+    });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes("iris-api.circle.com")) {
@@ -307,7 +310,17 @@ describe("Round 4 multichain audit regressions", () => {
       const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string};
       if (body.method === "getSlot") return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: 100}), {status: 200});
       if (body.method === "getMultipleAccounts") {
-        return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: {value: [{data: ["", "base64"]}]}}), {status: 200});
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: {slot: 100},
+              value: [{owner: SOLANA_BRIDGE.solanaMessageTransmitterV2, data: ["1N6d/IJHs+4B", "base64"], lamports: 1_000_000}],
+            },
+          }),
+          {status: 200},
+        );
       }
       return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"}), {status: 200});
     });
@@ -352,20 +365,20 @@ describe("Round 4 multichain audit regressions", () => {
 
     // Sec L-2: Solana config loaders require SOLANA_RPC_URL, and loadSolanaReadAccess requires active configured venue
     const solBindings = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      oftProgram: "22222222222222222222222222222222222222222222",
-      oftStorePda: "33333333333333333333333333333333333333333333",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
-      ethereumDepositComposer: OWNER,
-      ethereumRedeemComposer: COMPOSER,
-      ethereumRateSender: OFT,
-      primaryPolicyHash: H1,
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
     });
     const jupiterOnlyMarkets = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
       jupiter: {
         vaultAddress: "66666666666666666666666666666666666666666666",
         vaultConfig: "77777777777777777777777777777777777777777777",
@@ -540,22 +553,22 @@ describe("Round 4 multichain audit regressions", () => {
 
     // Sol L-2 & Sec-R6-L3: Solana markets venue overlap with bridge bindings fails closed on BOTH markets & read-access
     const solBindings = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      oftProgram: "22222222222222222222222222222222222222222222",
-      oftStorePda: "33333333333333333333333333333333333333333333",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
-      ethereumDepositComposer: OWNER,
-      ethereumRedeemComposer: COMPOSER,
-      ethereumRateSender: OFT,
-      primaryPolicyHash: H1,
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+      oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+      ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+      ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+      ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
     });
     const overlappingMarkets = JSON.stringify({
-      susdfrMint: "So11111111111111111111111111111111111111112",
-      rateReceiverProgram: "44444444444444444444444444444444444444444444",
-      rateStatePda: "55555555555555555555555555555555555555555555",
+      susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+      rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+      rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
       kamino: {
-        lendingMarket: "33333333333333333333333333333333333333333333", // collides with oftStorePda!
+        lendingMarket: SOLANA_MAINNET_PIN.oftStorePda, // collides with oftStorePda!
         susdfrReserve: "77777777777777777777777777777777777777777777",
         usdcReserve: "88888888888888888888888888888888888888888888",
         scopePriceFeed: "99999999999999999999999999999999999999999999",

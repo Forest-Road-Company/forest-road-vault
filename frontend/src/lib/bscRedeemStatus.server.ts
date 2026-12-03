@@ -1,11 +1,11 @@
 /** Server-only lifecycle reads for one BNB Chain redemption, bounded per request and resumable by cursor. */
-import {TransactionReceiptNotFoundError, decodeEventLog, getAddress, parseAbi, toEventSelector, toHex, type Address, type Hex} from "viem";
-import {BRIDGE, STARGATE_ABI, address, hash, uint, type BridgeBindings} from "./bscBridge";
+import {TransactionReceiptNotFoundError, decodeEventLog, decodeFunctionData, getAddress, parseAbi, toEventSelector, toHex, type Address, type Hex} from "viem";
+import {BRIDGE, STARGATE_ABI, address, hash, recipientWord, uint, type BridgeBindings} from "./bscBridge";
 import {bridgeClients, bridgeReader} from "./bscBuy.server";
 import type {BridgeReader} from "./bscBuyQuote";
 import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
 import type {BscRedeemConfig} from "./bscFeatures.server";
-import {BSC_USDT_POOL, OFT_SEND_ABI, REDEEM_COMPOSER_BINDINGS, REDEEM_EVENTS_ABI, REDEEM_QUEUE_ABI, REDEEM_QUOTE_ABI, REDEEM_VIEW_ABI, decodeRequest} from "./bscRedeem";
+import {BSC_USDT_POOL, OFT_SEND_ABI, REDEEM_COMPOSER_BINDINGS, REDEEM_EVENTS_ABI, REDEEM_QUEUE_ABI, REDEEM_QUOTE_ABI, REDEEM_VIEW_ABI, decodeRequest, isRedeemPayload} from "./bscRedeem";
 import {readSettlementFreeze, type SettlementState} from "./bscRedeemFreeze";
 import {parReturnState, redeemRevertName, verifyComposer} from "./bscRedeemQuote";
 import {parseRedeemCursor, type RedeemCursor, type RedeemStatus} from "./bscRedeemStatus";
@@ -27,7 +27,7 @@ export type RawLog = {address: Address; data: Hex; topics: readonly Hex[]; trans
 export interface RedeemStatusReader {
   eth: BridgeReader;
   bsc: BridgeReader;
-  bscReceipt(tx: Hex): Promise<null | {status: "success" | "reverted"; from: Address; to: Address | null; blockNumber: bigint; blockHash: Hex; logs: readonly RawLog[]}>;
+  bscReceipt(tx: Hex): Promise<null | {status: "success" | "reverted"; from: Address; to: Address | null; blockNumber: bigint; blockHash: Hex; input?: Hex; logs: readonly RawLog[]}>;
   logs(chain: "ethereum" | "bsc", at: Address, topics: readonly (Hex | readonly Hex[] | null)[], from: bigint, to: bigint): Promise<readonly RawLog[]>;
 }
 
@@ -67,8 +67,29 @@ export async function readRedeemStatus(config: Pick<BscRedeemConfig, "bindings" 
       if (l.address.toLowerCase() !== b.oft.toLowerCase()) return null;
       try {return decodeEventLog({abi: OFT_SEND_ABI, eventName: "OFTSent", data: l.data, topics: l.topics as [Hex, ...Hex[]], strict: true}).args;} catch {return null;}
     }).filter(x => x !== null);
-    if (sent.length !== 1 || sent[0]!.dstEid !== BRIDGE.ethereumEid || sent[0]!.fromAddress.toLowerCase() !== input.account!.toLowerCase()) {
+    if (sent.length !== 1 || sent[0]!.dstEid !== BRIDGE.ethereumEid || sent[0]!.fromAddress.toLowerCase() !== input.account!.toLowerCase() || sent[0]!.amountSentLD <= 0n) {
       throw new Error("This transaction did not send sUSDfr to Ethereum.");
+    }
+    // CRV-FC2-09: when raw tx input is available (always true on live redeemStatusReader), verify the OFT send
+    // actually targeted this redemption composer with a valid redeem composeMsg payload (not a plain transfer).
+    if (receipt.input !== undefined) {
+      let decodedSend: ReturnType<typeof decodeFunctionData<typeof OFT_SEND_ABI>>;
+      try {
+        decodedSend = decodeFunctionData({abi: OFT_SEND_ABI, data: receipt.input});
+      } catch {
+        throw new Error("This transaction is not a valid sUSDfr redemption send.");
+      }
+      if (decodedSend.functionName !== "send") {
+        throw new Error("This transaction is not a valid sUSDfr redemption send.");
+      }
+      const sendParam = decodedSend.args[0];
+      if (
+        sendParam.dstEid !== BRIDGE.ethereumEid ||
+        sendParam.to.toLowerCase() !== recipientWord(composer).toLowerCase() ||
+        !isRedeemPayload(sendParam.composeMsg)
+      ) {
+        throw new Error("This transaction did not carry a valid redemption compose payload for this composer.");
+      }
     }
     const guid = hash(sent[0]!.guid);
     if (input.guid && input.guid !== guid) throw new Error("The transaction and the redemption id do not match.");
@@ -184,10 +205,13 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
     const hit = logs.find(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
     if (hit) {
-      // CRV-FC-14: Wait for BSC finality lag (`safeBscHead`) before reporting terminal delivery so a shallow
-      // BSC reorg cannot strand a user with a false terminal delivery record.
+      // CRV-FC-14 / CRV-FC2-09: Wait for BSC finality lag (`safeBscHead`) before reporting terminal delivery
+      // AND never advance `c.bscFrom` past `safeBscHead + 1n` on an unfinalized hit, so a shallow BSC reorg
+      // moving the canonical delivery earlier in the unfinalized window is never skipped on subsequent polls.
       if (hit.blockNumber > safeBscHead) {
-        c.bscFrom = hit.blockNumber;
+        const safeResume = safeBscHead + 1n;
+        const clamped = hit.blockNumber < safeResume ? hit.blockNumber : safeResume;
+        c.bscFrom = c.bscFrom !== undefined && c.bscFrom > clamped ? c.bscFrom : clamped;
         return;
       }
       const decoded = decodeEventLog({abi: STARGATE_ABI, eventName: "OFTReceived", data: hit.data, topics: hit.topics as [Hex, ...Hex[]], strict: true}).args;
@@ -232,11 +256,14 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
         if (await verifyChain("bsc") !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
         const receipt = await clients.bsc.getTransactionReceipt({hash: tx});
         if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("Inconsistent receipt.");
-        const block = await clients.bsc.getBlock({blockNumber: receipt.blockNumber});
+        const [block, rawTx] = await Promise.all([
+          clients.bsc.getBlock({blockNumber: receipt.blockNumber}),
+          clients.bsc.getTransaction({hash: tx}),
+        ]);
         if (!block.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
           throw new Error("Receipt block hash is not canonical.");
         }
-        return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
+        return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash, input: rawTx.input,
           logs: receipt.logs.map(l => {
             if (l.removed) throw new Error("Reorged receipt log.");
             return {address: getAddress(l.address), data: l.data, topics: l.topics as Hex[], transactionHash: l.transactionHash, blockNumber: l.blockNumber};
