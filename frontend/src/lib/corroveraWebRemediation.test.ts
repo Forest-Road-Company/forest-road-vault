@@ -31,6 +31,7 @@ import {
 } from "viem";
 import {Keypair, PublicKey} from "@solana/web3.js";
 import {privateKeyToAccount} from "viem/accounts";
+import {CONTRACTS} from "@/config/contracts";
 import {MAINNET_SHARE_BRIDGE} from "./bscBridge";
 import {BSC_CURVE_MAINNET, parseBscCurvePoolConfig, parseBscCurvePoolPublic} from "./bscCurvePool";
 import {BSC_MORPHO} from "./bscMorphoMarket";
@@ -3290,5 +3291,71 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
     expect(addressesPage).toContain("0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29");
     expect(addressesPage).toContain("0xde6dDBFEbbEe79B5261A728d227ab3068fb21794");
     expect(addressesPage).toContain("4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6");
+  });
+
+  it("useBookFacilities Multicall3 regression: permits 16-facility batch + getCurrentBlockTimestamp() while blocking recursive Multicall3 & >160 calls", () => {
+    const M3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
+    const BRIDGE = CONTRACTS.ClaimBridge!;
+    const RESERVES = CONTRACTS.ReserveManager!;
+    const ORACLE = CONTRACTS.AttestationOracle!;
+    const tsData = encodeFunctionData({
+      abi: parseAbi(["function getCurrentBlockTimestamp() view returns (uint256)"]),
+      functionName: "getCurrentBlockTimestamp",
+    });
+    const facAbi = parseAbi(["function facility(uint256) view returns (uint256)"]);
+    const depAbi = parseAbi(["function deployedTo(uint256) view returns (uint256)"]);
+    const accAbi = parseAbi(["function accruedDebt(uint256) view returns (uint256)"]);
+    const valAbi = parseAbi(["function latestValuation(uint256) view returns (uint256)"]);
+
+    const buildBookCalls = (count: number) => [
+      {target: M3, allowFailure: true, callData: tsData},
+      ...Array.from({length: count}, (_, i) => {
+        const id = BigInt(i + 1);
+        return [
+          {target: BRIDGE, allowFailure: true, callData: encodeFunctionData({abi: facAbi, functionName: "facility", args: [id]})},
+          {target: RESERVES, allowFailure: true, callData: encodeFunctionData({abi: depAbi, functionName: "deployedTo", args: [id]})},
+          {target: RESERVES, allowFailure: true, callData: encodeFunctionData({abi: accAbi, functionName: "accruedDebt", args: [id]})},
+          {target: ORACLE, allowFailure: true, callData: encodeFunctionData({abi: valAbi, functionName: "latestValuation", args: [id]})},
+        ];
+      }).flat(),
+    ];
+
+    // 1. Live 16-facility batch (65 subcalls, including getCurrentBlockTimestamp) passes
+    const batch16 = encodeFunctionData({abi: multicall3Abi, functionName: "aggregate3", args: [buildBookCalls(16)]});
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: batch16}, "latest"]}, {chainId: 1})).toBeNull();
+
+    // 2. 36-facility batch (145 subcalls, within 32 KiB calldata limit) passes
+    const batch36 = encodeFunctionData({abi: multicall3Abi, functionName: "aggregate3", args: [buildBookCalls(36)]});
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: batch36}, "latest"]}, {chainId: 1})).toBeNull();
+
+    // 3. Recursive Multicall3.aggregate3 inside aggregate3 remains strictly rejected
+    const innerAgg = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [[{target: BASE_BRIDGE.ethereumUsdc, allowFailure: true, callData: "0x18160ddd"}]],
+    });
+    const nestedAgg = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [[{target: M3, allowFailure: true, callData: innerAgg}]],
+    });
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: nestedAgg}, "latest"]}, {chainId: 1})).not.toBeNull();
+
+    // 4. getCurrentBlockTimestamp() with trailing bytes or called directly at depth 0 remains rejected
+    const paddedTs = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [[{target: M3, allowFailure: true, callData: `${tsData}00` as Hex}]],
+    });
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: paddedTs}, "latest"]}, {chainId: 1})).not.toBeNull();
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: tsData}, "latest"]}, {chainId: 1})).not.toBeNull();
+
+    // 5. >160 inner calls remains rejected (even with minimal 4-byte calldata)
+    const tooManyCalls = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [Array.from({length: 161}, () => ({target: M3, allowFailure: true, callData: tsData}))],
+    });
+    expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: tooManyCalls}, "latest"]}, {chainId: 1})).not.toBeNull();
   });
 });
