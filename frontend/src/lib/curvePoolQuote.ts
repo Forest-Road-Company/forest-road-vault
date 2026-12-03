@@ -19,6 +19,7 @@ import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 import {
   computeDepthUtilizationBps,
   computePriceImpactBps,
+  isValidSharePriceUsd18,
   normalizeTo18,
   sharesToUsd18,
 } from "./chainSmartRouter";
@@ -233,8 +234,7 @@ export function assertCurveSwapQuote(
       q.amountIn === input.amountIn &&
       q.slippageBps === input.slippageBps &&
       q.expectedOut > 0n &&
-      q.oracleRate18 > 0n &&
-      q.oracleRate18 <= 1_000_000n * 10n ** 18n,
+      isValidSharePriceUsd18(q.oracleRate18),
     "The Curve swap quote no longer matches the selected pool or amount. Refresh the quote.",
   );
   const recomputedMin = curveMinOut(q.expectedOut, input.slippageBps);
@@ -262,6 +262,12 @@ export function assertCurveSwapQuote(
       : normalizeTo18(q.poolOutBalance, meta.stableDecimals);
   const expectedPriceImpactBps = computePriceImpactBps(actualUsd18, fairUsd18);
   const expectedDepthUtilizationBps = computeDepthUtilizationBps(q.expectedOut, q.poolOutBalance);
+  // CRV-FC3-05: A live StableSwap pool cannot offer >+20% positive arbitrage over oracle NAV;
+  // reject spoofed upward `oracleRate18` even inside the static NAV corridor.
+  requireThat(
+    expectedPriceImpactBps !== null && expectedPriceImpactBps <= 2_000,
+    "The Curve swap quote oracle rate disagrees with the pool execution price.",
+  );
   requireThat(
     q.poolOutLiquidityUsd18 === expectedPoolOutLiquidityUsd18 &&
       q.priceImpactBps === expectedPriceImpactBps &&

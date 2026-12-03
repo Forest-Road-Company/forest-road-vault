@@ -11,7 +11,7 @@ import {parseBuyProgress} from "@/lib/bscBuyStatus";
 import {BscSubmissionError,browserBscJournal,isIntentBlocking,canMoveIntentToHistory,recoverIntentQuote,releasableIntent,releaseAvailableAt,releaseUnsentIntent,submitBscBuy,type BscIntent} from "@/lib/bscBuyWallet";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic,type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {DEFAULT_NATIVE_USD_18,nativeFeeToUsd18,parseSmartRouteRanking,reconcileSmartRouteRanking,sharesToUsd18,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {DEFAULT_NATIVE_USD_18,isValidSharePriceUsd18,nativeFeeToUsd18,parseSmartRouteRanking,reconcileSmartRouteRanking,sharePricesConsistent,sharesToUsd18,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult,assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {assertErc20ApproveResult} from "@/lib/baseWallet";
 import {BscTransferRecord} from "./BscTransferRecord";
@@ -258,9 +258,18 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
           : null;
         const directQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
         const stakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
-        const impliedSharePrice18=(q:BscBuyQuote|null):bigint|null=>
-          q && q.quotedUsdc>0n && q.expectedBscShares>0n ? (q.quotedUsdc*10n**30n)/q.expectedBscShares : null;
-        const refSharePrice18=curveQuote?.oracleRate18 ?? impliedSharePrice18(stakeQuote) ?? impliedSharePrice18(directQuote) ?? 10n**18n;
+        // CRV-FC3-05: reject truncated `0n` or out-of-corridor implied share prices instead of collapsing
+        // `0n ?? 10n**18n` to `0n`, and cross-check Curve's oracleRate18 against the Stargate implied price.
+        const impliedSharePrice18=(q:BscBuyQuote|null):bigint|null=>{
+          if(!q || q.quotedUsdc<=0n || q.expectedBscShares<=0n)return null;
+          const implied=(q.quotedUsdc*10n**30n)/q.expectedBscShares;
+          return implied>0n && isValidSharePriceUsd18(implied)?implied:null;
+        };
+        const stargateRefPrice18=impliedSharePrice18(stakeQuote) ?? impliedSharePrice18(directQuote);
+        if(curveQuote && stargateRefPrice18!==null && !sharePricesConsistent(curveQuote.oracleRate18,stargateRefPrice18,2_500n)){
+          throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
+        }
+        const refSharePrice18=curveQuote?.oracleRate18 ?? stargateRefPrice18 ?? 10n**18n;
         const stargateFact=(q:BscBuyQuote|null)=>q?{
           expectedOut:q.expectedBscShares,
           minOut:q.minimumBscShares,

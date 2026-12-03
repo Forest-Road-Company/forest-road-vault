@@ -203,7 +203,13 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const from: bigint = cursor;
     const to: bigint = from + BSC_LOG_WINDOW - 1n < head ? from + BSC_LOG_WINDOW - 1n : head;
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
-    const hit = logs.find(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
+    // CRV-FC3-07: Prefer finalized matching OFTReceived logs (`blockNumber <= safeBscHead`) over
+    // unfinalized hits in the same window so RPC log ordering can never skip a finalized delivery.
+    const matching = logs.filter(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
+    const finalizedHit = matching
+      .filter(l => l.blockNumber <= safeBscHead)
+      .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];
+    const hit = finalizedHit ?? matching[0];
     if (hit) {
       // CRV-FC-14 / CRV-FC2-09: Wait for BSC finality lag (`safeBscHead`) before reporting terminal delivery
       // AND never advance `c.bscFrom` past `safeBscHead + 1n` on an unfinalized hit, so a shallow BSC reorg

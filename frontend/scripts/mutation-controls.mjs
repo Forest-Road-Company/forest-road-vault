@@ -711,7 +711,7 @@ export const cases = [
     name: "BSC redemption omits the floor prompt",
     file: "src/components/app/BscRedeemPanel.tsx", testFile: "src/components/app/BscRedeemPanel.test.tsx",
     test: "prompts the owner when their floor sits between what 1:1 delivers and 0.995",
-    needle: "  const floorWarning = live ? floorAboveParToday(live.floor, live.parPrice) : false;", replacement: "  const floorWarning = false;",
+    needle: "  const floorWarning = live ? !live.parMeetsFloor : false;", replacement: "  const floorWarning = false;",
   },
   {
     name: "BSC redemption records the send only after the wallet opens",

@@ -872,7 +872,13 @@ function BaseBuyRecordCard({
   const pendingHash = record.pendingEthTxHash;
   const pendingAction = record.pendingEthAction;
   const alreadyFinal = Boolean(record.executedEthTxHash || record.recoveredEthTxHash);
-  const ethConsumed = poll.phase === "complete" && poll.ethereumExecuted === true;
+  // CRV-FC3-02: gate `ethConsumed` identically to `terminal` so a forged `ethereumExecuted: true`
+  // paired with an unverified/malformed CCTP message cannot wipe pending recovery hashes.
+  const ethConsumed =
+    poll.phase === "complete" &&
+    poll.ethereumExecuted === true &&
+    !step2VerificationError &&
+    verifiedMessage !== null;
 
   useEffect(() => {
     if (!active || ethFlow.busy || !pendingHash || alreadyFinal) {

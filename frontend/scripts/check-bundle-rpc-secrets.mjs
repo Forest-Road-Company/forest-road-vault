@@ -211,20 +211,38 @@ function scan(files, {keyedUrls}) {
   const hits = [];
   let bytes = 0;
   let proxyMentions = 0;
+  // Precompute raw + decoded forms of every configured literal needle so verbatim `%XX`
+  // secrets AND escaped/percent-encoded leaks both match in either direction (CRV-FC3-01).
+  const preparedLiterals = literals.map((entry) => {
+    const decodedNeedle = decodeEscapedText(entry.needle);
+    const variants = decodedNeedle !== entry.needle ? [entry.needle, decodedNeedle] : [entry.needle];
+    return {
+      label: entry.label,
+      caseInsensitive: Boolean(entry.caseInsensitive),
+      variants,
+      variantsLower: variants.map((v) => v.toLowerCase()),
+    };
+  });
   for (const file of files) {
     const content = fs.readFileSync(file);
     bytes += content.length;
     const rawText = content.toString("latin1");
-    // Normalize JSON/JS Unicode/hex and HTML entity escapes so encoded URLs cannot evade scans (`CRV-WEB-10`, `CRV-FC-12`).
+    const rawLower = rawText.toLowerCase();
+    // Normalize JSON/JS Unicode/hex, HTML entity, and URL percent escapes while ALSO scanning
+    // rawText directly so verbatim `%XX` secrets are never transformed away before matching.
     const text = decodeEscapedText(rawText);
     const textLower = text.toLowerCase();
-    for (const {label, needle, caseInsensitive} of literals) {
-      const matched = caseInsensitive ? textLower.includes(needle.toLowerCase()) : text.includes(needle);
-      if (matched) hits.push({file: path.relative(nextDir, file), label});
+    for (const entry of preparedLiterals) {
+      const matched = entry.caseInsensitive
+        ? entry.variantsLower.some((n) => rawLower.includes(n) || textLower.includes(n))
+        : entry.variants.some((n) => rawText.includes(n) || text.includes(n));
+      if (matched) hits.push({file: path.relative(nextDir, file), label: entry.label});
     }
     if (keyedUrls) {
       for (const {label, pattern} of KEYED_PROVIDER_URLS) {
-        if (pattern.test(text)) hits.push({file: path.relative(nextDir, file), label});
+        if (pattern.test(rawText) || pattern.test(text)) {
+          hits.push({file: path.relative(nextDir, file), label});
+        }
       }
     }
     if (/\.m?js$/.test(file)) proxyMentions += rawText.split('"/api/rpc"').length - 1;

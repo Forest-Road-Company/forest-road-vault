@@ -13,7 +13,7 @@ import {STARGATE_ABI, address} from "@/lib/bscBridge";
 import {bridgeJson} from "@/lib/bscBuyQuote";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic, type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscUsdt, floorAboveParToday, formatFloor, parseFloor, redeemErrorCopy} from "@/lib/bscRedeem";
+import {OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscUsdt, formatFloor, parseFloor, redeemErrorCopy} from "@/lib/bscRedeem";
 import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, type RedeemQuote} from "@/lib/bscRedeemQuote";
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
@@ -228,7 +228,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   // BP-W1-10: liveness on the browser's own clock, from the moment it asked for the quote.
   const live = activeRedeemQuote && input && deployment && activeRedeemQuote.validUntil !== undefined && clockMs < activeRedeemQuote.validUntil && activeRedeemQuote.amountRequested === input.amount && activeRedeemQuote.floor === input.floor
     && activeRedeemQuote.swapBps === input.swapBps && activeRedeemQuote.bridgeBps === input.bridgeBps && activeRedeemQuote.account.toLowerCase() === input.account.toLowerCase() ? activeRedeemQuote : null;
-  const floorWarning = live ? floorAboveParToday(live.floor, live.parPrice) : false;
+  const floorWarning = live ? !live.parMeetsFloor : false;
   const frozen = live ? live.settlement.state !== "open" : false;
   const onBsc = chainId === 56;
   const busy = flow.busy || submitting || rowsBusy.size > 0;

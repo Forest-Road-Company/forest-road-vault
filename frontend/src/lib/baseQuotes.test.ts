@@ -21,6 +21,7 @@ import {
 } from "./baseQuotes";
 import {bridgeJson, type BridgeHead, type BridgeReader} from "./bscBuyQuote";
 import {REDEEM_FREEZE_READS, REDEEM_REVIEWED_QUEUE_IMPLEMENTATIONS} from "./bscRedeem";
+import {MAINNET_VAULT_PROXY_CODE} from "../test/fixtures/bscBridge";
 
 const ALICE = getAddress("0x9999999999999999999999999999999999999999");
 const OFT = getAddress("0x2000000000000000000000000000000000000002");
@@ -39,6 +40,7 @@ const CODES: Record<string, Hex> = {
   [CURVE_POOL.toLowerCase()]: "0x6005",
   [CURVE_ADAPTER.toLowerCase()]: "0x6006",
   [REDEEM_COMPOSER.toLowerCase()]: "0x6007",
+  [BASE_BRIDGE.vault.toLowerCase()]: MAINNET_VAULT_PROXY_CODE,
 };
 
 const BINDINGS: BaseBridgeBindings = {

@@ -82,8 +82,9 @@ export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "ge
       const receipt = await read.getTransactionReceipt({hash: tx});
       if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new ReceiptIntegrityError("The receipt does not match the requested transaction.");
       const [head, block] = await Promise.all([read.getBlockNumber({cacheTime: 0}), read.getBlock({blockNumber: receipt.blockNumber})]);
+      if (signal?.aborted) throw new Error("Receipt polling aborted.");
       consecutiveErrors = 0;
-      if (block.hash === receipt.blockHash && head + 1n >= receipt.blockNumber + confirmations) return receipt.status;
+      if (block.hash === receipt.blockHash && head + 1n >= receipt.blockNumber + confirmations && (receipt.status === "success" || receipt.status === "reverted")) return receipt.status;
     } catch (error) {
       if (signal?.aborted) throw new Error("Receipt polling aborted.");
       if (error instanceof ReceiptIntegrityError) throw error;

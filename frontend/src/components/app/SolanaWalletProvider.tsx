@@ -16,9 +16,9 @@ export type SolanaProviderLike = {
   disconnect(): Promise<void>;
   signTransaction?(tx: Transaction): Promise<Transaction>;
   signAndSendTransaction?(tx: Transaction): Promise<{signature: string} | string>;
-  on?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
-  off?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
-  removeListener?(event: "accountChanged" | "disconnect", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
+  on?(event: "accountChanged" | "disconnect" | "offMainnet", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
+  off?(event: "accountChanged" | "disconnect" | "offMainnet", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
+  removeListener?(event: "accountChanged" | "disconnect" | "offMainnet", listener: (arg?: SolanaPublicKeyLike | null) => void): void;
 };
 
 type WalletStandardAccount = {
@@ -181,7 +181,39 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
   } | undefined;
 
   let activeAccount: WalletStandardAccount | null = pickSolanaAccount(wallet.accounts);
-  const eventUnsubs = new Map<string, Map<(...args: unknown[]) => void, () => void>>();
+  const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  let changeUnsub: (() => void) | null = null;
+  const ensureChangeSubscription = () => {
+    if (changeUnsub || !eventsFeat || typeof eventsFeat.on !== "function") return;
+    const unsub = eventsFeat.on("change", (props) => {
+      if (!props || typeof props !== "object") return;
+      const chainsChangedOffMainnet =
+        Array.isArray(props.chains) && props.chains.length > 0 && !props.chains.some(isSolanaMainnetChain);
+      if (chainsChangedOffMainnet) {
+        activeAccount = null;
+        for (const fn of [...(eventListeners.get("offMainnet") ?? [])]) fn(null);
+        for (const fn of [...(eventListeners.get("accountChanged") ?? [])]) fn(null);
+        for (const fn of [...(eventListeners.get("disconnect") ?? [])]) fn(null);
+        return;
+      }
+      if (!Array.isArray(props.accounts)) return;
+      const picked = pickSolanaAccount(props.accounts);
+      activeAccount = picked;
+      const next = picked?.address ?? null;
+      for (const fn of [...(eventListeners.get("accountChanged") ?? [])]) fn(next);
+      if (!next) {
+        for (const fn of [...(eventListeners.get("disconnect") ?? [])]) fn(null);
+      }
+    });
+    if (typeof unsub === "function") changeUnsub = unsub;
+  };
+  const cleanupChangeSubscriptionIfEmpty = () => {
+    for (const set of eventListeners.values()) {
+      if (set.size > 0) return;
+    }
+    changeUnsub?.();
+    changeUnsub = null;
+  };
   const provider: SolanaProviderLike = {
     get publicKey() {
       const currentChains = liveChains();
@@ -256,37 +288,19 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
       : {}),
     on(event, listener) {
       if (!eventsFeat || typeof eventsFeat.on !== "function") return;
-      let byListener = eventUnsubs.get(event);
-      if (!byListener) {
-        byListener = new Map();
-        eventUnsubs.set(event, byListener);
+      let set = eventListeners.get(event);
+      if (!set) {
+        set = new Set();
+        eventListeners.set(event, set);
       }
-      const prev = byListener.get(listener as (...args: unknown[]) => void);
-      if (prev) prev();
-      const unsub = eventsFeat.on("change", (props) => {
-        if (!props || typeof props !== "object") return;
-        const chainsChangedOffMainnet =
-          Array.isArray(props.chains) && props.chains.length > 0 && !props.chains.some(isSolanaMainnetChain);
-        if (chainsChangedOffMainnet) {
-          activeAccount = null;
-          if (event === "accountChanged" || event === "disconnect") listener(null);
-          return;
-        }
-        if (!Array.isArray(props.accounts)) return;
-        const picked = pickSolanaAccount(props.accounts);
-        activeAccount = picked;
-        const next = picked?.address ?? null;
-        if (event === "accountChanged") listener(next);
-        else if (event === "disconnect" && !next) listener(null);
-      });
-      if (typeof unsub === "function") byListener.set(listener as (...args: unknown[]) => void, unsub);
+      set.add(listener as (...args: unknown[]) => void);
+      ensureChangeSubscription();
     },
     off(event, listener) {
-      const byListener = eventUnsubs.get(event);
-      const unsub = byListener?.get(listener as (...args: unknown[]) => void);
-      if (unsub) {
-        unsub();
-        byListener!.delete(listener as (...args: unknown[]) => void);
+      const set = eventListeners.get(event);
+      if (set) {
+        set.delete(listener as (...args: unknown[]) => void);
+        cleanupChangeSubscriptionIfEmpty();
       }
     },
   };
@@ -493,13 +507,21 @@ function attachSharedListeners(provider: SolanaProviderLike, connectionGen: numb
     if (pending > 0) return;
     clearActiveSession(null, false);
   };
+  const onOffMainnet = () => {
+    // CRV-FC3-08: A Wallet Standard switch off Solana Mainnet (e.g. `solana:devnet`) MUST NEVER
+    // be absorbed by `pendingDisconnectCount`, even if a prior extension disconnect() hung.
+    if (sharedProvider !== provider || sharedConnectionGen !== connectionGen) return;
+    clearActiveSession("Solana wallet switched off Mainnet. Reconnect on Solana Mainnet.", false);
+  };
   provider.on("accountChanged", onAccountChanged);
   provider.on("disconnect", onDisconnect);
+  provider.on("offMainnet", onOffMainnet);
   sharedCleanup = () => {
     const detach = provider.off ?? provider.removeListener;
     if (typeof detach === "function") {
       detach.call(provider, "accountChanged", onAccountChanged);
       detach.call(provider, "disconnect", onDisconnect);
+      detach.call(provider, "offMainnet", onOffMainnet);
     }
   };
 }
@@ -593,11 +615,20 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
     resetSharedConnection(null);
     if (!target) return;
     pendingDisconnectCount.set(target, (pendingDisconnectCount.get(target) ?? 0) + 1);
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await target.disconnect();
+      // CRV-FC3-08: Bound extension disconnect() so a hanging provider cannot leave
+      // pendingDisconnectCount > 0 indefinitely and mask future disconnect events.
+      await Promise.race([
+        Promise.resolve().then(() => target.disconnect()),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 1_500);
+        }),
+      ]);
     } catch {
       // Local state is already cleared even if provider disconnect throws.
     } finally {
+      if (timer !== null) clearTimeout(timer);
       const remaining = (pendingDisconnectCount.get(target) ?? 1) - 1;
       if (remaining <= 0) pendingDisconnectCount.delete(target);
       else pendingDisconnectCount.set(target, remaining);

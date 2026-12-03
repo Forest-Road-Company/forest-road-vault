@@ -208,6 +208,7 @@ export function assertRedeemQuote(
   const expected = redeemSendParam(composer, input.amount, input, options);
   requireThat(q.amount === redeemableShares(input.amount) && q.dustRemainder === input.amount - q.amount && q.ethereumShares === ethereumShares(q.amount)
     && q.nativeFee > 0n && q.optionsMode === options.mode && q.composeValueWei === options.composeValueWei && q.minimumReceipt === floorUsdt(q.estimatedClaim, q.floor)
+    && q.parPrice === pricePerUsdfr(q.parReceipt, q.estimatedClaim)
     && q.parMeetsFloor === parAdvice(q.parReceipt, q.minimumReceipt).meetsFloor
     && (["dstEid", "to", "amountLD", "minAmountLD", "extraOptions", "composeMsg", "oftCmd"] as const).every(k => q.send[k] === expected[k]),
   "The prepared redemption transaction does not match the reviewed quote.");

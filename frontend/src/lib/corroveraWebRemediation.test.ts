@@ -23,6 +23,8 @@ import {
   pad,
   parseAbi,
   parseAbiParameters,
+  toEventHash,
+  toFunctionSelector,
   toHex,
   zeroAddress,
   type Abi,
@@ -38,14 +40,19 @@ import {BSC_MORPHO} from "./bscMorphoMarket";
 import {
   assertCurveExchangeResult,
   assertCurveSwapQuote,
+  CURVE_QUOTE_LIFETIME_MS,
   parseCurveSwapQuote,
   prepareCurveSwapQuote,
   type CurvePoolDescriptor,
+  type CurveSwapQuote,
 } from "./curvePoolQuote";
 import {
+  DEFAULT_NATIVE_USD_18,
+  nativeFeeToUsd18,
   parseSmartRouteRanking,
   rankSmartRoutes,
   reconcileSmartRouteRanking,
+  sharesToUsd18,
   type SmartRouteCandidate,
 } from "./chainSmartRouter";
 import {
@@ -92,6 +99,7 @@ import {
 import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
 import {isValidSolanaUsedNonceAccount, parseAndVerifySolanaIrisMessage, validateSolanaWalletRpc} from "./solanaFeatures.server";
 import {
+  assertSafePlainOftRecipient,
   evaluateSolanaRateHealth,
   parseSolanaBindings,
   parseSolanaMarketsConfig,
@@ -100,12 +108,19 @@ import {
   type DecodedSolanaRateState,
 } from "./solanaBridge";
 import {isPrivateOrReservedHost} from "./serverHostGuard.server";
-import {buildContentSecurityPolicy, normalizeMultichainBuildEnv} from "../../next.config";
+import {buildContentSecurityPolicy, evaluateRpcProxyBuild, normalizeMultichainBuildEnv} from "../../next.config";
 import {parseBuyQuote, type BridgeReader} from "./bscBuyQuote";
 import {assertRedeemQuote, bridgeJson, parseRedeemQuote, prepareRedeemQuote} from "./bscRedeemQuote";
 import {readRedeemStatus} from "./bscRedeemStatus.server";
-import {REDEEM, REDEEM_COMPOSER_BINDINGS} from "./bscRedeem";
-import {loadBaseBuyRecords, saveBaseBuyRecord} from "./baseJournal";
+import {BSC_USDT_POOL, REDEEM, REDEEM_COMPOSER_BINDINGS} from "./bscRedeem";
+import {
+  baseBuyStorageKey,
+  loadBaseBuyRecords,
+  removeBaseBuyRecord,
+  saveBaseBuyRecord,
+  type BaseBuyJournalRecord,
+} from "./baseJournal";
+import {simulateBaseCall, waitBaseReceipt} from "./baseWallet";
 import {MORPHO_MARKET} from "./morphoMarket";
 import {GET as getSolanaRedeemStatus} from "@/app/api/solana/redeem/status/route";
 import {POST as postBaseRead} from "@/app/api/base/read/route";
@@ -607,6 +622,7 @@ describe("Corrovera Website Audit Remediation (CRV-WEB-01..30, all 14 PoCs inver
       [composer.toLowerCase(), "0x6001" as Hex],
       [adapter.toLowerCase(), "0x6002" as Hex],
       [oft.toLowerCase(), "0x6003" as Hex],
+      [BASE_BRIDGE.vault.toLowerCase(), MAINNET_VAULT_PROXY_CODE],
     ]);
     const makeEthReader = (accountEthCode: Hex = "0x", queueMin = 98_000n * 10n ** 18n): BridgeReader => ({
       chainId: 1,
@@ -2637,7 +2653,7 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
     const maxFeeUsdc = computeBaseCctpMaxFee(amountUsdc, "fast");
     const deadline = nowSec + BASE_BRIDGE.cctpDeadlineSeconds;
     const stakeRouteId = BigInt(bindings.stakeRouteId);
-    const expectedShares24 = 95n * BASE_BRIDGE.ethereumShareDust;
+    const expectedShares24 = 95n * 10n ** 24n;
     const minimumShares24 = baseMinimumShares(expectedShares24, 50n);
     const hookData = baseBuyHookData(stakeRouteId, USER_EOA, minimumShares24, deadline);
     const burnCall = buildBaseCctpBurnCalldata({
@@ -3357,5 +3373,670 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
       args: [Array.from({length: 161}, () => ({target: M3, allowFailure: true, callData: tsData}))],
     });
     expect(rpcProxyEntryRefusal({method: "eth_call", params: [{to: M3, data: tooManyCalls}, "latest"]}, {chainId: 1})).not.toBeNull();
+  });
+});
+
+describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoCs inverted)", () => {
+  it("CRV-FC3-01 [MEDIUM, POC-FC3-01]: check-bundle-rpc-secrets.mjs detects BOTH verbatim %XX leaks AND decoded/escaped variants", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "crv-fc4-secret-"));
+    try {
+      const chunksDir = path.join(tmpDir, ".next", "static", "chunks");
+      fs.mkdirSync(chunksDir, {recursive: true});
+      const upstreamUrl = "https://custom-rpc.example/v2/my%2Dsecretkey123456";
+      const cronSecret = "prod_token_%4f_secret_987654";
+      fs.writeFileSync(
+        path.join(chunksDir, "app-leak.js"),
+        `export const leakedRpc = "${upstreamUrl}"; export const leakedCron = "${cronSecret}";\n`,
+        "utf8",
+      );
+      const scannerPath = path.join(FRONTEND_DIR, "scripts", "check-bundle-rpc-secrets.mjs");
+      const resRaw = spawnSync(process.execPath, [scannerPath], {
+        cwd: tmpDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CHECK_BUNDLE_NEXT_DIR: path.join(tmpDir, ".next"),
+          RPC_PROXY_UPSTREAM_URL: upstreamUrl,
+          CRON_SECRET: cronSecret,
+        },
+      });
+      expect(resRaw.status).toBe(1);
+      expect(resRaw.stderr).toContain("RPC_PROXY_UPSTREAM_URL");
+      expect(resRaw.stderr).toContain("CRON_SECRET");
+
+      // Also verify decoded leak when env holds `%2D` / `%4f` is STILL detected
+      fs.writeFileSync(
+        path.join(chunksDir, "app-leak.js"),
+        `export const leakedDecoded = "my-secretkey123456"; export const leakedDecodedCron = "prod_token_O_secret_987654";\n`,
+        "utf8",
+      );
+      const resDecoded = spawnSync(process.execPath, [scannerPath], {
+        cwd: tmpDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CHECK_BUNDLE_NEXT_DIR: path.join(tmpDir, ".next"),
+          RPC_PROXY_UPSTREAM_URL: upstreamUrl,
+          CRON_SECRET: cronSecret,
+        },
+      });
+      expect(resDecoded.status).toBe(1);
+      expect(resDecoded.stderr).toContain("RPC_PROXY_UPSTREAM_URL");
+      expect(resDecoded.stderr).toContain("CRON_SECRET");
+    } finally {
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+
+  it("CRV-FC3-03 [MEDIUM, POC-FC3-03]: baseJournal preserves newer fallback pendingEthTxHash/terms on consecutive QuotaExceededError writes, honors removal tombstones, and merges on storage events", () => {
+    const owner = getAddress("0x1111111111111111111111111111111111111111");
+    const tx1 = (`0x${"11".repeat(32)}`) as Hex;
+    const tx2 = (`0x${"22".repeat(32)}`) as Hex;
+    const ethRefundTx = (`0x${"aa".repeat(32)}`) as Hex;
+    const store = new Map<string, string>();
+    let throwQuota = false;
+
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (throwQuota) {
+          const e = new Error("QuotaExceededError");
+          e.name = "QuotaExceededError";
+          throw e;
+        }
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    vi.stubGlobal("window", {
+      localStorage: fakeStorage,
+      dispatchEvent: () => true,
+    });
+
+    const staleR1: BaseBuyJournalRecord = {
+      txHash: tx1,
+      account: owner,
+      route: "stake",
+      amountUsdc: "0",
+      expectedBaseShares18: "0",
+      returnNativeFeeWei: "0",
+      deadline: "0",
+      finality: "standard",
+      createdAt: 1_700_000_000_000,
+    };
+    saveBaseBuyRecord(staleR1);
+    expect(store.has(baseBuyStorageKey(owner))).toBe(true);
+
+    throwQuota = true;
+
+    const updatedR1: BaseBuyJournalRecord = {
+      ...staleR1,
+      route: "mint",
+      amountUsdc: "50000000",
+      expectedBaseShares18: "49000000000000000000",
+      deadline: "1790000000",
+      pendingEthTxHash: ethRefundTx,
+      pendingEthAction: "refundToBase",
+    };
+    saveBaseBuyRecord(updatedR1);
+
+    const r2: BaseBuyJournalRecord = {
+      txHash: tx2,
+      account: owner,
+      route: "stake",
+      amountUsdc: "10000000",
+      expectedBaseShares18: "9000000000000000000",
+      returnNativeFeeWei: "1000000000000000",
+      deadline: "1790000100",
+      finality: "standard",
+      createdAt: 1_700_000_010_000,
+    };
+    // 1. Consecutive QuotaExceededError write preserves R1's pendingEthTxHash, pendingEthAction, and updated terms
+    const afterWrite2 = saveBaseBuyRecord(r2);
+    const preservedR1 = afterWrite2.find((r) => r.txHash === tx1);
+    expect(preservedR1?.pendingEthTxHash).toBe(ethRefundTx);
+    expect(preservedR1?.pendingEthAction).toBe("refundToBase");
+    expect(preservedR1?.route).toBe("mint");
+    expect(preservedR1?.amountUsdc).toBe("50000000");
+
+    // 2. Removing R1 under quota failure records a tombstone so subsequent writes NEVER resurrect R1
+    const afterRemove = removeBaseBuyRecord(owner, tx1);
+    expect(afterRemove.some((r) => r.txHash === tx1)).toBe(false);
+    const afterWrite3 = saveBaseBuyRecord(r2);
+    expect(afterWrite3.some((r) => r.txHash === tx1)).toBe(false);
+
+    // 3. Cross-tab storage event merges rather than wiping unpersisted fallback R2 (and still honors R1 tombstone)
+    const afterStorageEvent = loadBaseBuyRecords(owner, {fromStorageEvent: true});
+    expect(afterStorageEvent.some((r) => r.txHash === tx2)).toBe(true);
+    expect(afterStorageEvent.some((r) => r.txHash === tx1)).toBe(false);
+  });
+
+  it("CRV-FC3-05 [MEDIUM, POC-FC3-05]: rejects out-of-corridor oracleRate18/sharePriceUsd18, fixes BscBuyPanel 0n implied price, gates disabled BaseBuyPanel venues, and pins parPrice + !parMeetsFloor", () => {
+    const acct = getAddress("0x5555555555555555555555555555555555555555");
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const makeCurveQuote = (oracleRate18: bigint, outShares: bigint): CurveSwapQuote => {
+      const poolOut = 100_000n * 10n ** 18n;
+      const poolOutUsd = sharesToUsd18(poolOut, oracleRate18);
+      const minOut = curveMinOut(outShares, 50n);
+      const actualUsd = sharesToUsd18(outShares, oracleRate18);
+      const fairUsd = 1_000n * 10n ** 18n;
+      const rawImpact = ((actualUsd - fairUsd) * 10_000n) / fairUsd;
+      const clampedImpact = Number(rawImpact > 100_000n ? 100_000n : rawImpact < -100_000n ? -100_000n : rawImpact);
+      const depthBps = Number((outShares * 10_000n) / poolOut);
+      const built = buildCurveSwapCalldata({
+        pool: BASE_MAINNET_PIN.curvePool,
+        i: 0,
+        j: 1,
+        dx: 1_000_000_000n,
+        minDy: minOut,
+        receiver: acct,
+      });
+      return {
+        version: 1,
+        chainId: 8453,
+        direction: "buy",
+        account: acct,
+        pool: BASE_MAINNET_PIN.curvePool,
+        adapter: BASE_MAINNET_PIN.curveAdapter,
+        tokenIn: BASE_BRIDGE.baseUsdc,
+        tokenOut: BASE_MAINNET_PIN.oft,
+        tokenInDecimals: 6,
+        tokenOutDecimals: 18,
+        tokenInSymbol: "USDC",
+        tokenOutSymbol: "sUSDfr",
+        i: 0,
+        j: 1,
+        amountIn: 1_000_000_000n,
+        expectedOut: outShares,
+        minOut,
+        slippageBps: 50n,
+        oracleRate18,
+        poolFeeBps: 4,
+        priceImpactBps: clampedImpact,
+        poolInBalance: 100_000_000_000n,
+        poolOutBalance: poolOut,
+        poolOutLiquidityUsd18: poolOutUsd,
+        depthUtilizationBps: depthBps,
+        block: {number: 65_000_000n, hash: (`0x${"ab".repeat(32)}`) as Hex, timestamp: BigInt(nowSec - 10)},
+        calldata: built.data,
+        createdAt: nowMs,
+        expiresAt: nowMs + CURVE_QUOTE_LIFETIME_MS,
+        validUntil: nowMs + CURVE_QUOTE_LIFETIME_MS,
+      };
+    };
+    const expectedBaseCurve = {
+      chainId: 8453 as const,
+      pool: BASE_MAINNET_PIN.curvePool,
+      adapter: BASE_MAINNET_PIN.curveAdapter,
+      stableToken: BASE_BRIDGE.baseUsdc,
+      stableDecimals: 6,
+      stableSymbol: "USDC",
+      susdfrToken: BASE_MAINNET_PIN.oft,
+      susdfrDecimals: 18 as const,
+      stableIndex: 0 as const,
+      susdfrIndex: 1 as const,
+    };
+
+    // Extreme low (1n), extreme high (1_000_000e18), and in-corridor upward-spoofed ($2.40 on $1.05 trade -> >+20% impact) all throw!
+    expect(() =>
+      assertCurveSwapQuote(
+        makeCurveQuote(1n, 950n * 10n ** 18n),
+        expectedBaseCurve,
+        {account: acct, direction: "buy", amountIn: 1_000_000_000n, slippageBps: 50n},
+        {requestedAt: nowMs, now: nowMs},
+      ),
+    ).toThrow(/no longer matches/i);
+    expect(() =>
+      assertCurveSwapQuote(
+        makeCurveQuote(1_000_000n * 10n ** 18n, 99n * 10n ** 18n),
+        expectedBaseCurve,
+        {account: acct, direction: "buy", amountIn: 1_000_000_000n, slippageBps: 50n},
+        {requestedAt: nowMs, now: nowMs},
+      ),
+    ).toThrow(/no longer matches/i);
+    expect(() =>
+      assertCurveSwapQuote(
+        makeCurveQuote(2_400_000_000_000_000_000n, 950n * 10n ** 18n),
+        expectedBaseCurve,
+        {account: acct, direction: "buy", amountIn: 1_000_000_000n, slippageBps: 50n},
+        {requestedAt: nowMs, now: nowMs},
+      ),
+    ).toThrow(/oracle rate disagrees/i);
+
+    // Legitimate $1.05 quote passes and smart router picks the genuinely better route
+    const honestCurve = makeCurveQuote(1_050_000_000_000_000_000n, 950n * 10n ** 18n);
+    expect(() =>
+      assertCurveSwapQuote(
+        honestCurve,
+        expectedBaseCurve,
+        {account: acct, direction: "buy", amountIn: 1_000_000_000n, slippageBps: 50n},
+        {requestedAt: nowMs, now: nowMs},
+      ),
+    ).not.toThrow();
+    const ethFeeUsd = nativeFeeToUsd18(1_000_000_000_000_000n, DEFAULT_NATIVE_USD_18.ETH);
+    const honestRank = reconcileSmartRouteRanking(
+      {recommended: null, reason: "", routes: []},
+      {
+        curve: {
+          expectedOut: honestCurve.expectedOut,
+          minOut: honestCurve.minOut,
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          nativeFeeWei: 0n,
+          nativeSymbol: "ETH",
+          grossOutUsd18: sharesToUsd18(honestCurve.expectedOut, honestCurve.oracleRate18),
+          feeUsd18: 0n,
+          priceImpactBps: honestCurve.priceImpactBps,
+          poolLiquidityUsd18: honestCurve.poolOutLiquidityUsd18,
+          depthUtilizationBps: honestCurve.depthUtilizationBps,
+        },
+        stake: {
+          expectedOut: 1_000n * 10n ** 18n,
+          minOut: 995n * 10n ** 18n,
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          nativeFeeWei: 1_000_000_000_000_000n,
+          nativeSymbol: "ETH",
+          grossOutUsd18: sharesToUsd18(1_000n * 10n ** 18n, honestCurve.oracleRate18),
+          feeUsd18: ethFeeUsd,
+        },
+      },
+      "buy",
+    );
+    expect(honestRank.recommended).toBe("stake");
+
+    // Verify BscRedeemPanel uses `!live.parMeetsFloor`, BaseBuyPanel gates curve & mint on enabled flags, and bscRedeemQuote asserts `q.parPrice`
+    const redeemPanelSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BscRedeemPanel.tsx"), "utf8");
+    expect(redeemPanelSrc).toContain("const floorWarning = live ? !live.parMeetsFloor : false;");
+    expect(redeemPanelSrc).not.toContain("floorAboveParToday(live.floor, live.parPrice)");
+    const redeemQuoteSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/lib/bscRedeemQuote.ts"), "utf8");
+    expect(redeemQuoteSrc).toContain("q.parPrice === pricePerUsdfr(q.parReceipt, q.estimatedClaim)");
+    const baseBuySrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseBuyPanel.tsx"), "utf8");
+    expect(baseBuySrc).toContain("curveEnabled && quotesRaw.curve");
+    expect(baseBuySrc).toContain('mode === "mint" && primaryMintEnabled && quotesRaw.mint');
+    const bscBuySrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BscBuyPanel.tsx"), "utf8");
+    expect(bscBuySrc).toContain("implied>0n && isValidSharePriceUsd18(implied)?implied:null");
+  });
+
+  it("CRV-FC3-06 [MEDIUM, POC-FC3-06]: /api/solana/redeem/status fails CLOSED when context.slot is omitted, deduplicates duplicate eventNonce rows, and assertSafePlainOftRecipient always blocks deployed ethereumBuyComposer", async () => {
+    const recipPub = Keypair.generate().publicKey;
+    const ethRedeemComposer = SOLANA_MAINNET_PIN.ethereumRedeemComposer;
+    const ethUsdc = getAddress("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
+    const tokenMessenger = getAddress("0x28b5a0e9c621a5badaa536219b3a228c8168cf5d");
+    const solTokenMessenger = new PublicKey(SOLANA_BRIDGE.solanaTokenMessengerMinterV2).toBytes();
+    const solDestHex = (`0x${Buffer.from(recipPub.toBytes()).toString("hex")}`) as Hex;
+    const solMessengerHex = (`0x${Buffer.from(solTokenMessenger).toString("hex")}`) as Hex;
+
+    const buildCctpMsg = (nonceHex: Hex, finalityThreshold: number, execFinality: number, expBlock: bigint): Hex => {
+      const buf = Buffer.alloc(376, 0);
+      buf.writeUInt32BE(1, 0);
+      buf.writeUInt32BE(0, 4);
+      buf.writeUInt32BE(5, 8);
+      Buffer.from(nonceHex.slice(2), "hex").copy(buf, 12);
+      Buffer.from(pad(tokenMessenger, {size: 32}).slice(2), "hex").copy(buf, 44);
+      Buffer.from(solMessengerHex.slice(2), "hex").copy(buf, 76);
+      buf.writeUInt32BE(finalityThreshold, 140);
+      buf.writeUInt32BE(execFinality, 144);
+      buf.writeUInt32BE(1, 148);
+      Buffer.from(pad(ethUsdc, {size: 32}).slice(2), "hex").copy(buf, 152);
+      Buffer.from(solDestHex.slice(2), "hex").copy(buf, 184);
+      Buffer.from((50_000_000n).toString(16).padStart(64, "0"), "hex").copy(buf, 216);
+      Buffer.from(pad(ethRedeemComposer, {size: 32}).slice(2), "hex").copy(buf, 248);
+      Buffer.from((50_000n).toString(16).padStart(64, "0"), "hex").copy(buf, 280);
+      Buffer.from((10_000n).toString(16).padStart(64, "0"), "hex").copy(buf, 312);
+      Buffer.from(expBlock.toString(16).padStart(64, "0"), "hex").copy(buf, 344);
+      return (`0x${buf.toString("hex")}`) as Hex;
+    };
+
+    const nonce1 = (`0x${"00".repeat(31)}01`) as Hex;
+    const expiredFastMsg = buildCctpMsg(nonce1, 1000, 1000, 100n);
+    const completeStdMsg = buildCctpMsg(nonce1, 2000, 2000, 0n);
+    const fakeAtt = (`0x${"ab".repeat(130)}`) as Hex;
+    const ethTx = (`0x${"cd".repeat(32)}`) as Hex;
+
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
+    vi.stubEnv("NEXT_PUBLIC_SOLANA_REDEEM", "true");
+    vi.stubEnv("SOLANA_RPC_URL", "https://solana-rpc-fc4-06.invalid");
+    vi.stubEnv("SOLANA_IRIS_API_URL", "https://iris-api.circle.com");
+    vi.stubEnv(
+      "SOLANA_BRIDGE_BINDINGS_JSON",
+      JSON.stringify({
+        susdfrMint: SOLANA_MAINNET_PIN.susdfrMint,
+        oftProgram: SOLANA_MAINNET_PIN.oftProgram,
+        oftStorePda: SOLANA_MAINNET_PIN.oftStorePda,
+        rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
+        rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
+        ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+        ethereumBuyComposer: SOLANA_MAINNET_PIN.ethereumBuyComposer,
+        ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+        ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+        primaryPolicyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+      }),
+    );
+
+    // Case A: RPC omits `context.slot` on getMultipleAccounts -> MUST fail CLOSED to "pending" with rpcVerified=false!
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("iris-api.circle.com")) {
+        return new Response(
+          JSON.stringify({messages: [{status: "complete", eventNonce: nonce1, message: expiredFastMsg, attestation: fakeAtt}]}),
+          {status: 200, headers: {"content-type": "application/json"}},
+        );
+      }
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.method === "getGenesisHash") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: SOLANA_BRIDGE.solanaGenesisHash}), {status: 200});
+      }
+      if (body.method === "getSlot") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: 500}), {status: 200});
+      }
+      if (body.method === "getMultipleAccounts") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: {value: [null]}}), {status: 200});
+      }
+      return new Response(JSON.stringify({error: "unexpected"}), {status: 500});
+    });
+
+    const resA = await getSolanaRedeemStatus(
+      new Request(`https://forestroadvault.com/api/solana/redeem/status?txHash=${ethTx}&recipient=${recipPub.toBase58()}`, {
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "sec-fetch-site": "same-origin"},
+      }),
+    );
+    const jsonA = await resA.json();
+    expect(resA.status).toBe(200);
+    expect(jsonA.status).toBe("pending");
+    expect(jsonA.rpcVerified).toBe(false);
+    expect(jsonA.messages[0].status).toBe("pending");
+
+    // Case B: Duplicate eventNonce rows (expired Fast + complete Standard) -> deduplicated to 1 complete Standard row!
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("iris-api.circle.com")) {
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {status: "complete", eventNonce: nonce1, message: expiredFastMsg, attestation: fakeAtt},
+              {status: "complete", eventNonce: nonce1, message: completeStdMsg, attestation: fakeAtt},
+            ],
+          }),
+          {status: 200, headers: {"content-type": "application/json"}},
+        );
+      }
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.method === "getGenesisHash") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: SOLANA_BRIDGE.solanaGenesisHash}), {status: 200});
+      }
+      if (body.method === "getSlot") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: 500}), {status: 200});
+      }
+      if (body.method === "getMultipleAccounts") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: {context: {slot: 500}, value: [null]}}), {status: 200});
+      }
+      return new Response(JSON.stringify({error: "unexpected"}), {status: 500});
+    });
+
+    const resB = await getSolanaRedeemStatus(
+      new Request(`https://forestroadvault.com/api/solana/redeem/status?txHash=${ethTx}&recipient=${recipPub.toBase58()}`, {
+        headers: {host: "forestroadvault.com", origin: "https://forestroadvault.com", "sec-fetch-site": "same-origin"},
+      }),
+    );
+    const jsonB = await resB.json();
+    expect(resB.status).toBe(200);
+    expect(jsonB.messages.length).toBe(1);
+    expect(jsonB.status).toBe("complete");
+    expect(jsonB.messages[0].finalityThresholdExecuted).toBe(2000);
+
+    // Case C: assertSafePlainOftRecipient unconditionally blocks deployed SOLANA_MAINNET_PIN.ethereumBuyComposer even when optional binding is omitted
+    expect(() =>
+      assertSafePlainOftRecipient(SOLANA_MAINNET_PIN.ethereumBuyComposer, {
+        ethereumDepositComposer: SOLANA_MAINNET_PIN.ethereumDepositComposer,
+        ethereumRedeemComposer: SOLANA_MAINNET_PIN.ethereumRedeemComposer,
+        ethereumRateSender: SOLANA_MAINNET_PIN.ethereumRateSender,
+      }),
+    ).toThrow(/protocol composer or bridge contract/i);
+  });
+
+  it("CRV-FC3-07 [LOW, POC-FC3-07]: baseQuotes rejects zero block hashes & pins vault proxy codehash, bscRedeemStatus prefers finalized OFTReceived logs, /api/base/read uses 4-arg RateLimitExceeded, and next.config enforces BASE_CURVE_ENABLED & trailing-dot devnet CSP", async () => {
+    const ZERO_HASH = (`0x${"00".repeat(32)}`) as Hex;
+    const acct = getAddress("0x2222222222222222222222222222222222222222");
+    const amt = 100_000_000n;
+    const maxFee = computeBaseCctpMaxFee(amt, "standard");
+    const shares24 = 95n * 10n ** 24n;
+    const minSh = baseMinimumShares(shares24, 50n);
+    const nowMs = Date.now();
+    const nowSec = BigInt(Math.floor(nowMs / 1000) - 5);
+    const deadline = nowSec + BASE_BRIDGE.cctpDeadlineSeconds;
+    const bindings: BaseBridgeBindings = {
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {...BASE_MAINNET_PIN.codeHashes},
+    };
+    const hookData = baseBuyHookData(BigInt(bindings.stakeRouteId), acct, minSh, deadline);
+    const burnTx = buildBaseCctpBurnCalldata({
+      amountUsdc: amt,
+      composer: BASE_MAINNET_PIN.buyComposer,
+      maxFeeUsdc: maxFee,
+      minFinalityThreshold: BASE_BRIDGE.cctpStandardFinality,
+      hookData,
+    });
+    // 1. All-zero 0x00..00 block hashes rejected by parseBaseCctpBuyQuote
+    expect(() =>
+      parseBaseCctpBuyQuote(
+        {
+          version: 1,
+          binding: baseBindingId(bindings),
+          account: acct,
+          route: "stake",
+          routeId: bindings.stakeRouteId,
+          composer: BASE_MAINNET_PIN.buyComposer,
+          amountUsdc: amt.toString(),
+          maxFeeUsdc: maxFee.toString(),
+          netUsdc: (amt - maxFee).toString(),
+          minFinalityThreshold: BASE_BRIDGE.cctpStandardFinality,
+          slippageBps: "50",
+          deadline: deadline.toString(),
+          expectedShares24: shares24.toString(),
+          minimumShares24: minSh.toString(),
+          expectedBaseShares18: baseSharesFromEthereum(shares24).toString(),
+          minimumBaseShares18: baseSharesFromEthereum(minSh).toString(),
+          sharePriceUsd18: (1_050_000_000_000_000_000n).toString(),
+          returnNativeFeeWei: "1000000000000000",
+          hookData,
+          burnTo: burnTx.to,
+          burnCalldata: burnTx.data,
+          ethereumBlock: {number: "26544896", hash: ZERO_HASH, timestamp: nowSec.toString()},
+          baseBlock: {number: "65272656", hash: ZERO_HASH, timestamp: nowSec.toString()},
+          createdAt: nowMs,
+          expiresAt: nowMs + BASE_BRIDGE.quoteLifetimeMs,
+        },
+        bindings,
+        {account: acct, route: "stake", finality: "standard", amountUsdc: amt, slippageBps: 50n},
+        nowMs,
+        nowMs,
+      ),
+    ).toThrow(/invalid quote block hash/i);
+
+    // 2. bscRedeemStatus prefers finalized OFTReceived log (<= safeBscHead) even if RPC returns an unfinalized log first
+    const returnGuid = (`0x${"ee".repeat(32)}`) as Hex;
+    const guid = (`0x${"dd".repeat(32)}`) as Hex;
+    const oftRecvTopic = toEventHash("OFTReceived(bytes32,uint32,address,uint256)");
+    const recvData = encodeAbiParameters(parseAbiParameters("uint32, uint256"), [30101, 50_000_000n]);
+    const recvToTopic = pad(acct, {size: 32});
+    const fakeComposerCode = "0x6000" as Hex;
+    const fakeComposerHash = keccak256(fakeComposerCode);
+    const B = REDEEM_COMPOSER_BINDINGS;
+    const finalizedTx = (`0x${"88".repeat(32)}`) as Hex;
+    const resStatus = await readRedeemStatus(
+      {
+        bindings: {
+          ...MAINNET_SHARE_BRIDGE,
+          bscStartBlock: "40000000",
+          ethereumStartBlock: "24000000",
+        } as never,
+        redeem: {
+          composer: getAddress("0x9999999999999999999999999999999999999999"),
+          composerCodeHash: fakeComposerHash,
+          ethereumStartBlock: 24_000_000n,
+        },
+      },
+      {
+        account: acct,
+        guid,
+        cursor: {ethFrom: 26_500_000n, bscFrom: 137_000_000n, completionBlock: 26_500_005n},
+      },
+      {
+        eth: {
+          chainId: 1,
+          block: async () => ({number: 26_500_100n, hash: (`0x${"12".repeat(32)}`) as Hex, timestamp: nowSec}),
+          code: async () => fakeComposerCode,
+          read: async (_at, _abi, fn) => {
+            const viewMap: Record<string, unknown> = {
+              endpoint: B.endpoint,
+              shareAdapter: B.shareAdapter,
+              shares: B.vault,
+              usdfr: B.usdfr,
+              usdc: B.usdc,
+              usdt: B.usdt,
+              controller: B.controller,
+              queue: B.queue,
+              usdtPool: B.usdtPool,
+              router: B.router,
+              quoter: B.quoter,
+              compliance: B.compliance,
+              bscEid: B.bscEid,
+              swapFee: B.swapFee,
+              minUsdtPerUsdfrFloor: REDEEM.minFloor,
+              MAX_MIN_USDT_PER_USDFR: REDEEM.maxFloor,
+              PAR_EXCLUSIVITY: REDEEM.exclusivitySeconds,
+              minReturnCredit: REDEEM.minReturnCreditLowerBound,
+              MIN_QUEUE_GAS: REDEEM.minQueueGas,
+              requests: [acct, 3, 50, 50, true, 100n * 10n ** 18n, 1n, 10n ** 15n, returnGuid, 50_000_000n, 50_000_000n],
+              minUsdtPerUsdfr: 990_000n,
+              soldAtMarket: false,
+              settledSeenAt: nowSec,
+              lastUnpausedAt: nowSec - 1000n,
+              paused: false,
+              isAllowed: true,
+            };
+            return (viewMap[fn] ?? (`0x${"00".repeat(32)}`)) as never;
+          },
+        },
+        bsc: {
+          chainId: 56,
+          block: async () => ({number: 137_000_050n, hash: (`0x${"34".repeat(32)}`) as Hex, timestamp: nowSec}),
+          code: async () => "0x6000",
+          read: async () => 0n as never,
+        },
+        bscReceipt: async () => null,
+        logs: async () => [
+          {
+            address: BSC_USDT_POOL,
+            topics: [oftRecvTopic, returnGuid, recvToTopic],
+            data: recvData,
+            transactionHash: (`0x${"99".repeat(32)}`) as Hex,
+            blockNumber: 137_000_045n,
+          },
+          {
+            address: BSC_USDT_POOL,
+            topics: [oftRecvTopic, returnGuid, recvToTopic],
+            data: recvData,
+            transactionHash: finalizedTx,
+            blockNumber: 137_000_010n,
+          },
+        ],
+      },
+    );
+    expect(resStatus.delivery).not.toBeNull();
+    expect(resStatus.delivery?.hash).toBe(finalizedTx);
+    expect(resStatus.delivery?.block).toBe(137_000_010n);
+
+    // 3. /api/base/read uses real 4-arg RateLimitExceeded (selector 0x764362e8)
+    const routeSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/app/api/base/read/route.ts"), "utf8");
+    expect(routeSrc).toContain("RateLimitExceeded(uint32 eid, bool inbound, uint256 amountSD, uint256 availableSD)");
+    expect(toFunctionSelector("RateLimitExceeded(uint32,bool,uint256,uint256)")).toBe("0x764362e8");
+
+    // 4. evaluateRpcProxyBuild requires BASE_RPC_URL/BASE_ETHEREUM_RPC_URL when BASE_CURVE_ENABLED=true,
+    // and buildContentSecurityPolicy strips trailing-dot devnet DNS aliases on non-curator routes
+    const evalRes = evaluateRpcProxyBuild({
+      VERCEL: "1",
+      NEXT_PUBLIC_CHAIN_ID: "1",
+      NEXT_PUBLIC_RPC_URL: "/api/rpc",
+      RPC_PROXY_UPSTREAM_URL: "https://eth-rpc.corrovera-test.org",
+      BASE_CURVE_ENABLED: "true",
+    });
+    expect(evalRes.enforced).toBe(true);
+    expect(evalRes.problem).toMatch(/BASE_RPC_URL/);
+    const nonCuratorCsp = buildContentSecurityPolicy(
+      {NEXT_PUBLIC_RPC_URL: "https://api.devnet.solana.com./"},
+      {allowSolanaDevnet: false},
+    );
+    expect(nonCuratorCsp).not.toContain("api.devnet.solana.com");
+  });
+
+  it("CRV-FC3-09 [MEDIUM, POC-FC3-09]: simulateBaseCall rejects malformed/non-hex/odd-hex returns and waitBaseReceipt does not map missing receipt.status to reverted", async () => {
+    const acct = getAddress("0x6666666666666666666666666666666666666666");
+    const fakeCall = {to: BASE_BRIDGE.baseUsdc, data: "0x095ea7b3" as Hex, value: 0n};
+
+    // Part A: Malformed/odd-length/non-hex simulation responses MUST throw instead of coercing to "0x"
+    for (const malformed of [null, {unexpected: true}, "not-hex-at-all", 12345, "0x123"]) {
+      await expect(simulateBaseCall(acct, fakeCall, async () => malformed)).rejects.toThrow(/invalid response/i);
+    }
+    // Valid empty "0x" and valid even-length hex still pass
+    expect(await simulateBaseCall(acct, fakeCall, async () => "0x")).toBe("0x");
+    expect(await simulateBaseCall(acct, fakeCall, async () => "0x0001")).toBe("0x0001");
+
+    // Part B: waitBaseReceipt retries on missing/malformed receipt.status (timing out rather than returning "reverted"),
+    // and returns "reverted" ONLY on explicit "0x0"/"0x00"
+    const txHash = (`0x${"77".repeat(32)}`) as Hex;
+    const blockHash = (`0x${"88".repeat(32)}`) as Hex;
+    await expect(
+      waitBaseReceipt(
+        {request: async () => "0x2105"},
+        txHash,
+        {
+          confirmations: 1n,
+          pollMs: 1,
+          timeoutMs: 25,
+          readRpc: async ({method}) => {
+            if (method === "eth_getTransactionReceipt") {
+              return {transactionHash: txHash, blockNumber: "0x10", blockHash};
+            }
+            if (method === "eth_blockNumber") return "0x12";
+            if (method === "eth_getBlockByNumber") return {hash: blockHash};
+            return null;
+          },
+        },
+      ),
+    ).rejects.toThrow(/timed out/i);
+
+    const explicitRevert = await waitBaseReceipt(
+      {request: async () => "0x2105"},
+      txHash,
+      {
+        confirmations: 1n,
+        pollMs: 1,
+        timeoutMs: 500,
+        readRpc: async ({method}) => {
+          if (method === "eth_getTransactionReceipt") {
+            return {transactionHash: txHash, blockNumber: "0x10", blockHash, status: "0x0"};
+          }
+          if (method === "eth_blockNumber") return "0x12";
+          if (method === "eth_getBlockByNumber") return {hash: blockHash};
+          return null;
+        },
+      },
+    );
+    expect(explicitRevert).toBe("reverted");
   });
 });

@@ -56,6 +56,27 @@ export const DEFAULT_NATIVE_USD_18 = {
   BNB: 600n * 10n ** 18n,
 } as const;
 
+/**
+ * Realistic sUSDfr NAV corridor (18-decimal USD per 1 sUSDfr share) used to anchor untrusted wire
+ * `oracleRate18` / `sharePriceUsd18` values so extreme tampered rates cannot invert smart-router
+ * rankings (CRV-FC3-05). `sUSDfr` begins at $1.00 and accrues USDfr yield monotonically under normal
+ * operations; [$0.80, $2.50] accommodates severe downside stress and >10 years of compounding.
+ */
+export const MIN_SHARE_PRICE_USD_18 = 800_000_000_000_000_000n;
+export const MAX_SHARE_PRICE_USD_18 = 2_500_000_000_000_000_000n;
+
+export function isValidSharePriceUsd18(price18: bigint): boolean {
+  return price18 >= MIN_SHARE_PRICE_USD_18 && price18 <= MAX_SHARE_PRICE_USD_18;
+}
+
+/** Returns true iff two positive 18-decimal prices agree within `maxDeviationBps` relative to each other. */
+export function sharePricesConsistent(a: bigint, b: bigint, maxDeviationBps = 2_500n): boolean {
+  if (a <= 0n || b <= 0n) return false;
+  const hi = a >= b ? a : b;
+  const lo = a >= b ? b : a;
+  return (hi - lo) * 10_000n <= hi * maxDeviationBps;
+}
+
 /** Within 5 bps (0.05%) net USD efficiency, prefer an instant local swap over an async cross-chain route. */
 export const INSTANT_TIE_BREAK_BPS = 5n;
 /** Above 25% of a Curve pool's output-side liquidity, surface a pool-depth warning. */

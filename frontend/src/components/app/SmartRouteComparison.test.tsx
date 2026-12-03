@@ -161,7 +161,7 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "/api/base/buy") {
-        return new Response(JSON.stringify({ok: true, bindings: BINDINGS, primaryMintEnabled: false}), {status: 200});
+        return new Response(JSON.stringify({ok: true, bindings: BINDINGS, primaryMintEnabled: false, curveEnabled: true}), {status: 200});
       }
       if (url === "/api/base/buy/quote") {
         return new Response(bridgeJson({ok: true, ranking, quotes: {curve: curveQuote, stake: null, mint: null}}), {status: 200});
