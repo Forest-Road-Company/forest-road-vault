@@ -354,7 +354,7 @@ if (verifyBuildEnv && buildChainId === 1) {
       BSC_CURVE_MAINNET_MANIFEST_PATH,
       BSC_CURVE_MAINNET_MANIFEST_SHA256,
       "BSC_CURVE_APPROVED_MANIFEST_SHA256",
-      Boolean(bscCurve),
+      Boolean(bscCurve && bscOn),
     );
     if (
       !isEvmAddr(bscCurveManifest.susdfr) ||
