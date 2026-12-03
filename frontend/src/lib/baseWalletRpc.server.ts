@@ -2,11 +2,18 @@
  * Request validators for `/api/base/rpc` (WalletConnect head-only Base namespace RPC, WEB-A01)
  * and `/api/base/read` (allowlisted Base contract/receipt read proxy for browser & WalletConnect flows).
  */
-import {toFunctionSelector, type Address} from "viem";
+import {decodeFunctionData, parseAbi, toFunctionSelector, type Address, type Hex} from "viem";
 import {BASE_BRIDGE} from "./baseBridge";
 
+export const BASE_READ_MIN_CALL_GAS = 21_000n;
 export const BASE_READ_MAX_CALL_GAS = 5_000_000n;
 const BASE_READ_DEFAULT_CALL_GAS_HEX = `0x${BASE_READ_MAX_CALL_GAS.toString(16)}`;
+const DEPOSIT_FOR_BURN_WITH_HOOK_SELECTOR = toFunctionSelector(
+  "depositForBurnWithHook(uint256,uint32,bytes32,address,bytes32,uint256,uint32,bytes)",
+).toLowerCase();
+const TOKEN_MESSENGER_BURN_ABI = parseAbi([
+  "function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)",
+]);
 
 function selectorSet(signatures: readonly string[]): ReadonlySet<string> {
   return new Set(signatures.map((sig) => toFunctionSelector(sig).toLowerCase()));
@@ -79,12 +86,7 @@ const CANONICAL_SELECTORS_BY_ADDRESS: ReadonlyMap<string, ReadonlySet<string>> =
   [BASE_BRIDGE.baseAdaptiveCurveIrm.toLowerCase(), BASE_READ_SELECTORS.irm],
 ]);
 
-const DYNAMIC_FALLBACK_SELECTORS: ReadonlySet<string> = new Set([
-  ...BASE_READ_SELECTORS.oft,
-  ...BASE_READ_SELECTORS.curvePool,
-  ...BASE_READ_SELECTORS.curveAdapter,
-  ...BASE_READ_SELECTORS.oracle,
-]);
+const EMPTY_SELECTORS: ReadonlySet<string> = new Set();
 
 /** The universal provider answers `eth_chainId` itself and forwards only what its session cannot: in these flows, the
  *  alignment probe's `eth_blockNumber` and `eth_getBlockByNumber(tag, false)` (`rpcAlignment.ts`). Nothing else. */
@@ -204,16 +206,36 @@ export function validateBaseReadRequest(
       (call.gas === undefined ||
         (typeof call.gas === "string" &&
           /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})$/.test(call.gas) &&
-          BigInt(call.gas) > 0n &&
+          BigInt(call.gas) >= BASE_READ_MIN_CALL_GAS &&
           BigInt(call.gas) <= BASE_READ_MAX_CALL_GAS))
     ) {
       const selector = call.data.slice(0, 10).toLowerCase();
+      // CRV-FC-05: fail closed when a target is absent from per-target selector maps (zero cross-role fallback).
       const allowedSelectors =
         CANONICAL_SELECTORS_BY_ADDRESS.get(toLower) ??
         selectorsByTarget?.get(toLower) ??
-        DYNAMIC_FALLBACK_SELECTORS;
+        EMPTY_SELECTORS;
       if (!allowedSelectors.has(selector)) {
         throw new Error("This Base call selector is not available.");
+      }
+      // CRV-FC-05: pin TokenMessengerV2.depositForBurnWithHook burnToken === Base USDC and destinationDomain === 0 (Ethereum).
+      if (
+        toLower === BASE_BRIDGE.tokenMessengerV2.toLowerCase() &&
+        selector === DEPOSIT_FOR_BURN_WITH_HOOK_SELECTOR
+      ) {
+        let decoded: ReturnType<typeof decodeFunctionData<typeof TOKEN_MESSENGER_BURN_ABI>>;
+        try {
+          decoded = decodeFunctionData({abi: TOKEN_MESSENGER_BURN_ABI, data: call.data as Hex});
+        } catch {
+          throw new Error("Malformed Base CCTP burn simulation calldata.");
+        }
+        const [, destinationDomain, , burnToken] = decoded.args;
+        if (
+          destinationDomain !== BASE_BRIDGE.ethereumCctpDomain ||
+          burnToken.toLowerCase() !== BASE_BRIDGE.baseUsdc.toLowerCase()
+        ) {
+          throw new Error("Base CCTP burn simulation must target Ethereum domain 0 and Base USDC.");
+        }
       }
       const boundedCall = call.gas === undefined ? {...call, gas: BASE_READ_DEFAULT_CALL_GAS_HEX} : call;
       return {method: v.method, params: [boundedCall, "latest"]};

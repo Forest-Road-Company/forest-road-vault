@@ -99,8 +99,21 @@ export async function POST(request: Request) {
         signal,
       });
       if (iris.status === "complete") {
+        // CRV-FC-11: Read destination block height BEFORE usedNonces whenever Fast Transfer expiry applies,
+        // so monotonic false->true delivery between the two RPC calls cannot falsely report "expired".
+        const expBlock = BigInt(iris.expirationBlock);
+        const needsExpiryCheck =
+          iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n;
+        let currentBaseBlock: bigint | undefined;
         let baseMinted: boolean | undefined;
         if (config.baseRpc) {
+          if (needsExpiryCheck) {
+            try {
+              currentBaseBlock = await readBaseBlockNumber(config.baseRpc, signal);
+            } catch {
+              currentBaseBlock = undefined;
+            }
+          }
           try {
             baseMinted = await readBaseCctpNonceUsed(config.baseRpc, iris.nonce, signal);
           } catch {
@@ -113,26 +126,18 @@ export async function POST(request: Request) {
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
           );
         }
-        const expBlock = BigInt(iris.expirationBlock);
-        if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
-          // CRV-WEB-17: Never mark an unverified Fast Transfer expired unless on-chain usedNonces explicitly returned false.
-          if (!config.baseRpc || baseMinted !== false) {
+        if (needsExpiryCheck) {
+          // CRV-WEB-17 / CRV-FC-11: Require explicit baseMinted === false AND a pre-read block height
+          // before returning "expired"; otherwise fail CLOSED to "pending".
+          if (!config.baseRpc || baseMinted !== false || currentBaseBlock === undefined) {
             return new Response(
               bridgeJson({ok: true, iris: {status: "pending"}}),
               {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
             );
           }
-          try {
-            const currentBaseBlock = await readBaseBlockNumber(config.baseRpc, signal);
-            if (currentBaseBlock >= expBlock) {
-              return new Response(
-                bridgeJson({ok: true, iris: {status: "expired", expirationBlock: iris.expirationBlock}}),
-                {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
-              );
-            }
-          } catch {
+          if (currentBaseBlock >= expBlock) {
             return new Response(
-              bridgeJson({ok: true, iris: {status: "pending"}}),
+              bridgeJson({ok: true, iris: {status: "expired", expirationBlock: iris.expirationBlock}}),
               {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
             );
           }
@@ -154,10 +159,21 @@ export async function POST(request: Request) {
       signal,
     });
     if (iris.status === "complete") {
-      // Check Ethereum MessageTransmitterV2.usedNonces FIRST so already-executed/recovered Fast Transfers
-      // stay permanently "complete" with ethereumExecuted=true even after expirationBlock passes.
+      // CRV-FC-11: Read destination Ethereum block height BEFORE usedNonces whenever Fast Transfer expiry
+      // applies so delivery landing between the two reads can never falsely report "expired".
+      const expBlock = BigInt(iris.expirationBlock);
+      const needsExpiryCheck =
+        iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n;
+      let currentEthBlock: bigint | undefined;
       let ethereumExecuted: boolean | undefined;
       if (config.ethereumRpc) {
+        if (needsExpiryCheck) {
+          try {
+            currentEthBlock = await readBaseEthBlockNumber(config.ethereumRpc, signal);
+          } catch {
+            currentEthBlock = undefined;
+          }
+        }
         try {
           ethereumExecuted = await readEthCctpNonceUsed(config.ethereumRpc, iris.nonce, signal);
         } catch {
@@ -171,28 +187,18 @@ export async function POST(request: Request) {
         );
       }
 
-      const expBlock = BigInt(iris.expirationBlock);
-      if (iris.finalityThresholdExecuted < BASE_BRIDGE.cctpStandardFinality && expBlock > 0n) {
+      if (needsExpiryCheck) {
         // Circle CCTP V2 Fast Transfer `expirationBlock` is a DESTINATION-chain block number (Ethereum for Base -> ETH).
-        // CRV-WEB-17: Require explicit `ethereumExecuted === false` before returning "expired"; fail closed to "pending".
-        if (!config.ethereumRpc || ethereumExecuted !== false) {
+        // CRV-WEB-17 / CRV-FC-11: Require explicit ethereumExecuted === false AND pre-read currentEthBlock; fail CLOSED to "pending".
+        if (!config.ethereumRpc || ethereumExecuted !== false || currentEthBlock === undefined) {
           return new Response(
             bridgeJson({ok: true, iris: {status: "pending"}}),
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
           );
         }
-        try {
-          const currentEthBlock = await readBaseEthBlockNumber(config.ethereumRpc, signal);
-          if (currentEthBlock >= expBlock) {
-            return new Response(
-              bridgeJson({ok: true, iris: {status: "expired", expirationBlock: iris.expirationBlock}}),
-              {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
-            );
-          }
-        } catch {
-          // Fail CLOSED to pending when Fast Transfer expiry cannot be verified on Ethereum.
+        if (currentEthBlock >= expBlock) {
           return new Response(
-            bridgeJson({ok: true, iris: {status: "pending"}}),
+            bridgeJson({ok: true, iris: {status: "expired", expirationBlock: iris.expirationBlock}}),
             {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},
           );
         }

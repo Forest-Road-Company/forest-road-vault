@@ -7,6 +7,7 @@ import {createPublicClient, decodeFunctionResult, encodeFunctionData, http, type
 import {
   BASE_BRIDGE,
   BASE_CANONICAL_ADDRESSES,
+  BASE_MAINNET_PIN,
   CCTP_MESSAGE_TRANSMITTER_V2_ABI,
   baseAddress,
   baseBuyBuildEnabled,
@@ -275,6 +276,13 @@ export function parseBaseRedeemDeployment(
   const extraSet = new Set(extraForbidden.map((a) => a.toLowerCase()));
   if (baseRedeemComposerOverlaps(composer, bindings) || extraSet.has(composer.toLowerCase())) {
     throw new BridgeUnavailable("The Base redemption composer overlaps another Base bridge or canonical contract.");
+  }
+  if (
+    composer.toLowerCase() !== BASE_MAINNET_PIN.redeemComposer.toLowerCase() ||
+    composerCodeHash !== BASE_MAINNET_PIN.codeHashes.redeemComposer ||
+    ethereumStartBlock !== BigInt(BASE_MAINNET_PIN.ethereumStartBlock)
+  ) {
+    throw new BridgeUnavailable("The Base redemption deployment does not match the pinned Base mainnet manifest.");
   }
   return {composer, composerCodeHash, ethereumStartBlock};
 }

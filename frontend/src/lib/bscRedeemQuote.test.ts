@@ -123,7 +123,7 @@ describe("redemption quote preparation", () => {
   });
   it("refuses a claim below the queue's minimum with a 1% cushion, and accepts exactly that (Corrovera BP-RC-01)", async () => {
     // A claim of exactly 1.01 x the minimum passes; one wei less refuses with the named figures.
-    const at = (claim: bigint) => (c: ReturnType<typeof healthyChains>) => {c.eth.set(B.vault, "convertToAssets", claim); c.eth.set(B.queue, "minRedemptionValue", 10n * 10n ** 18n);};
+    const at = (claim: bigint) => (c: ReturnType<typeof healthyChains>) => {c.eth.set(B.vault, "previewRedeem", claim); c.eth.set(B.queue, "minRedemptionValue", 10n * 10n ** 18n);};
     const c = healthyChains(); at(101n * 10n ** 17n)(c);
     expect((await prepareRedeemQuote(c.config, input(), c.eth, c.bsc, () => NOW)).queueMinimum).toBe(10n * 10n ** 18n);
     await refusal(at(101n * 10n ** 17n - 1n), /^The redemption queue admits requests worth at least 10 USDfr\. This one is worth about 10\.099999999999999999 USDfr\. Redeem a larger amount\.$/);
@@ -185,7 +185,7 @@ describe("the browser re-derives the exact transaction", () => {
   it("round-trips the wire format and accepts it while current", async () => {
     const {config, eth, bsc} = healthyChains();
     const q = await prepareRedeemQuote(config, input(), eth, bsc, () => NOW);
-    const parsed = parseRedeemQuote(JSON.parse(bridgeJson(q)), COMPOSER, input(), NOW + 1_000);
+    const parsed = parseRedeemQuote(JSON.parse(bridgeJson(q)), COMPOSER, input(), NOW + 1_000, NOW + 1_000);
     expect(parsed).toEqual({...q, validUntil: NOW + 1_000 + REDEEM.quoteLifetimeMs});
   });
   it("refuses an altered compose message, recipient, funding or amount", async () => {

@@ -1,31 +1,38 @@
 "use client";
 
-import {Component, type ReactNode} from "react";
+import {Component, Fragment, type ReactNode} from "react";
 
 type Props = {
   label: string;
   onError?: () => void;
+  onRetry?: () => void;
   children: ReactNode;
 };
 
 type State = {
   hasError: boolean;
+  retryKey: number;
 };
 
 /**
  * Isolates optional dynamically-imported remote chain panels (Base, BNB Chain, Solana) so a
- * chunk-load or runtime render fault cannot crash or wedge the core Ethereum card (`CRV-WEB-24`).
+ * chunk-load or runtime render fault cannot crash or wedge the core Ethereum card (`CRV-WEB-24`, `CRV-FC-14`).
  */
 export class RemotePanelBoundary extends Component<Props, State> {
-  state: State = {hasError: false};
+  state: State = {hasError: false, retryKey: 0};
 
-  static getDerivedStateFromError(): State {
+  static getDerivedStateFromError(): Partial<State> {
     return {hasError: true};
   }
 
   componentDidCatch(): void {
     this.props.onError?.();
   }
+
+  private handleRetry = (): void => {
+    this.props.onRetry?.();
+    this.setState((prev) => ({hasError: false, retryKey: prev.retryKey + 1}));
+  };
 
   render(): ReactNode {
     if (this.state.hasError) {
@@ -37,7 +44,7 @@ export class RemotePanelBoundary extends Component<Props, State> {
           </p>
           <button
             type="button"
-            onClick={() => this.setState({hasError: false})}
+            onClick={this.handleRetry}
             className="mt-3 min-h-9 rounded-pill border border-line-strong px-3.5 py-1.5 text-[12px] font-medium text-ink"
           >
             Retry
@@ -45,6 +52,6 @@ export class RemotePanelBoundary extends Component<Props, State> {
         </div>
       );
     }
-    return this.props.children;
+    return <Fragment key={this.state.retryKey}>{this.props.children}</Fragment>;
   }
 }

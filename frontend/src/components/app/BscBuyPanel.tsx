@@ -11,7 +11,7 @@ import {parseBuyProgress} from "@/lib/bscBuyStatus";
 import {BscSubmissionError,browserBscJournal,isIntentBlocking,canMoveIntentToHistory,recoverIntentQuote,releasableIntent,releaseAvailableAt,releaseUnsentIntent,submitBscBuy,type BscIntent} from "@/lib/bscBuyWallet";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic,type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {parseSmartRouteRanking,reconcileSmartRouteRanking,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {DEFAULT_NATIVE_USD_18,nativeFeeToUsd18,parseSmartRouteRanking,reconcileSmartRouteRanking,sharesToUsd18,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult,assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {assertErc20ApproveResult} from "@/lib/baseWallet";
 import {BscTransferRecord} from "./BscTransferRecord";
@@ -116,11 +116,12 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
     ownerRef.current=owner;
     submitGenRef.current++;
     submittingRef.current=false;
-  },[owner]);
+  },[owner,chainId]);
   useEffect(()=>{
     const invalidate=()=>{generation.current++;quoteAbortRef.current?.abort();historyAbortRef.current?.abort();};
     invalidate();return invalidate;
   },[owner,chainId,active]);
+  useEffect(()=>()=>{submitGenRef.current++;},[]);
   useEffect(()=>{
     if((!quote && !smart) || !active)return;
     const tick=()=>{if(typeof document!=="undefined" && document.hidden)return;setNow(Date.now());};
@@ -257,10 +258,35 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
           : null;
         const directQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
         const stakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
+        const impliedSharePrice18=(q:BscBuyQuote|null):bigint|null=>
+          q && q.quotedUsdc>0n && q.expectedBscShares>0n ? (q.quotedUsdc*10n**30n)/q.expectedBscShares : null;
+        const refSharePrice18=curveQuote?.oracleRate18 ?? impliedSharePrice18(stakeQuote) ?? impliedSharePrice18(directQuote) ?? 10n**18n;
+        const stargateFact=(q:BscBuyQuote|null)=>q?{
+          expectedOut:q.expectedBscShares,
+          minOut:q.minimumBscShares,
+          outputDecimals:18,
+          outputSymbol:"sUSDfr",
+          nativeFeeWei:q.nativeFee,
+          nativeSymbol:"BNB" as const,
+          grossOutUsd18:sharesToUsd18(q.expectedBscShares,refSharePrice18),
+          feeUsd18:nativeFeeToUsd18(q.nativeFee,DEFAULT_NATIVE_USD_18.BNB),
+        }:null;
         const ranking=reconcileSmartRouteRanking(wireRanking,{
-          curve:curveQuote?{expectedOut:curveQuote.expectedOut,minOut:curveQuote.minOut,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:0n}:null,
-          direct:directQuote?{expectedOut:directQuote.expectedBscShares,minOut:directQuote.minimumBscShares,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:directQuote.nativeFee}:null,
-          stake:stakeQuote?{expectedOut:stakeQuote.expectedBscShares,minOut:stakeQuote.minimumBscShares,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:stakeQuote.nativeFee}:null,
+          curve:curveQuote?{
+            expectedOut:curveQuote.expectedOut,
+            minOut:curveQuote.minOut,
+            outputDecimals:18,
+            outputSymbol:"sUSDfr",
+            nativeFeeWei:0n,
+            nativeSymbol:"BNB",
+            grossOutUsd18:sharesToUsd18(curveQuote.expectedOut,refSharePrice18),
+            feeUsd18:0n,
+            priceImpactBps:curveQuote.priceImpactBps,
+            poolLiquidityUsd18:curveQuote.poolOutLiquidityUsd18,
+            depthUtilizationBps:curveQuote.depthUtilizationBps,
+          }:null,
+          direct:stargateFact(directQuote),
+          stake:stargateFact(stakeQuote),
         },"buy");
         setSmart({asset:i.asset,amount:i.amount,slippageBps:i.slippageBps,ranking,curve:curveQuote,direct:directQuote,stake:stakeQuote});
         const quoteFor=(v:SmartRouteVenue|null)=>v==="curve"?curveQuote:v==="direct"?directQuote:v==="stake"?stakeQuote:null;

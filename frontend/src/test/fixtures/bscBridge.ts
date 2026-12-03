@@ -6,6 +6,9 @@ import type {BridgeHead, BridgeReader} from "@/lib/bscBuyQuote";
 export const ALICE = "0x9999999999999999999999999999999999999999" as const;
 export const NOW = 1_793_714_400_000;
 export const CODE = "0x6001600055" as const;
+/** Immutable ERC1967Proxy runtime bytecode of the Ethereum mainnet sUSDfr Vault (`keccak256 === MAINNET_VAULT_PROXY_CODE_HASH`). */
+export const MAINNET_VAULT_PROXY_CODE =
+  "0x6080604052600a600c565b005b60186014601a565b6050565b565b5f604b7f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc546001600160a01b031690565b905090565b365f5f375f5f365f845af43d5f5f3e8080156069573d5ff35b3d5ffdfea26469706673582212207050a0f5f257e7107d051d17c1024e122001fc57c0c13dbc79f10ec02da7ae0164736f6c634300081e0033" as const;
 /** A quote as the browser holds it after parsing: `validUntil` is its request time plus the lifetime (BP-W1-10). Tests
  *  that call `submitBscBuy` directly take the server's own `createdAt` as that request time. */
 export function browserQuote<T extends {createdAt: number}>(q: T): T & {validUntil: number} {return {...q, validUntil: q.createdAt + 30_000};}
@@ -24,7 +27,12 @@ export class FixtureReader implements BridgeReader {
     this.head={number:chainId===bridgeNetworkFor(b.profile).ethereumChainId?500n:600n,hash:`0x${(chainId===bridgeNetworkFor(b.profile).ethereumChainId?"11":"22").repeat(32)}`,timestamp:BigInt(NOW/1000)};
   }
   async block(number?:bigint) {return {...this.head,hash:number!==undefined&&this.reorg?`0x${"ff".repeat(32)}` as Hex:this.head.hash};}
-  async code(_at:Address,_block:bigint){return this.runtime;}
+  async code(at:Address,_block:bigint){
+    if(!this.b.profile && this.chainId===1 && at.toLowerCase()===bridgeContext(this.b,bridgeNetworkFor(this.b.profile)).vault.toLowerCase()){
+      return MAINNET_VAULT_PROXY_CODE;
+    }
+    return this.runtime;
+  }
   set(at:Address,name:string,value:unknown) {this.overrides.set(at.toLowerCase()+":"+name,value);return this;}
   async read<T>(at:Address,_abi:Abi,name:string,args:readonly unknown[],block:bigint):Promise<T> {
     this.calls.push({at,name,args,block});
@@ -52,7 +60,7 @@ export class FixtureReader implements BridgeReader {
       case "tokenOut":value=same(at,this.b.directRoute)?bridge.vault:bridge.usdfr;break;
       case "stake":value=same(at,this.b.stakeRoute);break;
       case "previewDeposit":case "convertToShares":value=(args[0] as bigint)*10n**6n;break;
-      case "convertToAssets":value=(args[0] as bigint)/10n**6n;break;
+      case "convertToAssets":case "previewRedeem":value=(args[0] as bigint)/10n**6n;break;
       case "quoteExactInputSingle":value=p.poolKey?[p.exactAmount!*(same(p.poolKey.currency0,bridge.vault)||same(p.poolKey.currency1,bridge.vault)?10n**18n:10n**12n),50_000n]:[p.amountIn!*9999n/10_000n,1n,0,50_000n];break;
       case "quoteOFT":{
         const output=source?p.amountLD/bridge.sourceDust*999n/1000n*bridge.sourceDust:same(at,this.b.adapter)?p.amountLD:p.amountLD*999n/1000n;

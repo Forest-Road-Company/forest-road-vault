@@ -326,6 +326,9 @@ export function parseSmartRouteRanking(raw: unknown): SmartRouteRanking {
       nativeFeeWei: parseBigIntField(r.nativeFeeWei, "nativeFeeWei"),
       nativeSymbol: r.nativeSymbol,
       feeUsd18: parseBigIntField(r.feeUsd18, "feeUsd18"),
+      ...(r.feeAlreadyInGrossUsd18 !== undefined && r.feeAlreadyInGrossUsd18 !== null
+        ? {feeAlreadyInGrossUsd18: parseBigIntField(r.feeAlreadyInGrossUsd18, "feeAlreadyInGrossUsd18")}
+        : {}),
       netOutUsd18: parseBigIntField(r.netOutUsd18, "netOutUsd18"),
       priceImpactBps: typeof r.priceImpactBps === "number" && Number.isFinite(r.priceImpactBps) ? r.priceImpactBps : null,
       poolLiquidityUsd18:
@@ -349,80 +352,125 @@ export function parseSmartRouteRanking(raw: unknown): SmartRouteRanking {
   return {recommended, reason: v.reason.slice(0, 400), routes};
 }
 
+const CANONICAL_VENUE_META: Record<
+  SmartRouteVenue,
+  {label: string; speed: SmartRouteSpeed; speedLabel: string}
+> = {
+  curve: {label: "Local Curve Pool", speed: "instant", speedLabel: "Instant · 1 tx"},
+  direct: {label: "Ethereum Market (Direct)", speed: "async", speedLabel: "Cross-chain · ~2-5 min"},
+  stake: {label: "Ethereum Market (Stake)", speed: "async", speedLabel: "Cross-chain · ~2-5 min"},
+  mint: {label: "Ethereum 1:1 Mint", speed: "async", speedLabel: "Cross-chain · ~15-20 min"},
+  redeem: {label: "Ethereum 1:1 Queue", speed: "queue", speedLabel: "1:1 FIFO Queue"},
+};
+
 export type VerifiedRouteFact = {
   expectedOut: bigint;
   minOut: bigint;
   outputDecimals: number;
   outputSymbol: string;
   nativeFeeWei: bigint;
-  grossOutUsd18?: bigint;
-  feeUsd18?: bigint;
+  nativeSymbol: "ETH" | "BNB";
+  grossOutUsd18: bigint;
+  feeUsd18: bigint;
   feeAlreadyInGrossUsd18?: bigint;
+  label?: string;
+  speed?: SmartRouteSpeed;
+  speedLabel?: string;
+  priceImpactBps?: number | null;
+  poolLiquidityUsd18?: bigint | null;
+  depthUtilizationBps?: number | null;
   degraded?: boolean;
   requiredWarning?: string | null;
 };
 
 /**
- * Browser-side reconciliation of untrusted wire `SmartRouteRanking` against locally verified quote objects.
- * Re-stamps outputs/units/warnings/USD values from verified quotes and re-runs `rankSmartRoutes` so a tampered
- * server ranking cannot spoof output amounts, strip freeze/floor warnings, or promote an unavailable/inferior route.
+ * Browser-side reconciliation of untrusted wire `SmartRouteRanking` against locally verified quote objects (`CRV-WEB-04`, `CRV-FC-04`).
+ * Constructs every available candidate STRICTLY from the locally verified `verified` facts map (never trusting wire
+ * `routes` membership, `degraded`, `speed`, `warning`, `grossOutUsd18`, `feeUsd18`, or risk metrics), then re-runs
+ * `rankSmartRoutes` locally so a tampered server ranking cannot hide, demote, or spoof any route.
  */
 export function reconcileSmartRouteRanking(
   wire: SmartRouteRanking,
   verified: Partial<Record<SmartRouteVenue, VerifiedRouteFact | null>>,
   direction: SmartRouteDirection,
 ): SmartRouteRanking {
-  const reconciled: SmartRouteCandidate[] = wire.routes.map((r) => {
-    const fact = verified[r.venue];
+  const wireByVenue = new Map<SmartRouteVenue, SmartRouteCandidate>();
+  for (const r of wire.routes) {
+    if (!wireByVenue.has(r.venue)) wireByVenue.set(r.venue, r);
+  }
+  const orderedVenues: SmartRouteVenue[] = [];
+  const pushVenue = (v: SmartRouteVenue) => {
+    if (VALID_VENUES.has(v) && !orderedVenues.includes(v)) orderedVenues.push(v);
+  };
+  for (const k of Object.keys(verified) as SmartRouteVenue[]) pushVenue(k);
+  for (const r of wire.routes) pushVenue(r.venue);
+
+  const reconciled: SmartRouteCandidate[] = orderedVenues.map((venue) => {
+    const meta = CANONICAL_VENUE_META[venue];
+    const wireRow = wireByVenue.get(venue);
+    const fact = verified[venue];
     if (!fact) {
       return {
-        ...r,
+        venue,
+        label: wireRow?.label ?? meta.label,
+        speed: meta.speed,
+        speedLabel: wireRow?.speedLabel ?? meta.speedLabel,
         available: false,
+        unavailableReason: wireRow?.unavailableReason ?? "Verified quote unavailable for this route.",
         expectedOut: 0n,
         minOut: 0n,
+        outputDecimals: wireRow?.outputDecimals ?? 18,
+        outputSymbol: wireRow?.outputSymbol ?? (direction === "buy" ? "sUSDfr" : "USDC"),
         grossOutUsd18: 0n,
+        nativeFeeWei: 0n,
+        nativeSymbol: wireRow?.nativeSymbol ?? "ETH",
+        feeUsd18: 0n,
         netOutUsd18: 0n,
-        unavailableReason: r.unavailableReason ?? "Verified quote unavailable for this route.",
+        priceImpactBps: null,
+        poolLiquidityUsd18: null,
+        depthUtilizationBps: null,
+        warning: null,
+        degraded: false,
       };
     }
-    const mergedWarning =
-      fact.requiredWarning && (!r.warning || !r.warning.includes(fact.requiredWarning))
-        ? r.warning
-          ? `${fact.requiredWarning} ${r.warning}`
-          : fact.requiredWarning
-        : r.warning;
-    const grossOutUsd18 =
-      fact.grossOutUsd18 !== undefined
-        ? fact.grossOutUsd18
-        : r.outputSymbol === fact.outputSymbol && r.outputDecimals === fact.outputDecimals && r.expectedOut === fact.expectedOut
-          ? r.grossOutUsd18
-          : fact.outputSymbol === "USDC" || fact.outputSymbol === "USDT"
-            ? normalizeTo18(fact.expectedOut, fact.outputDecimals)
-            : r.grossOutUsd18;
-    const feeUsd18 = fact.feeUsd18 !== undefined ? fact.feeUsd18 : r.feeUsd18;
-    const feeAlreadyInGrossUsd18 =
-      fact.feeAlreadyInGrossUsd18 !== undefined ? fact.feeAlreadyInGrossUsd18 : r.feeAlreadyInGrossUsd18;
+    const feeAlreadyInGrossUsd18 = fact.feeAlreadyInGrossUsd18;
     const extraFee =
       feeAlreadyInGrossUsd18 !== undefined && feeAlreadyInGrossUsd18 > 0n
-        ? feeUsd18 > feeAlreadyInGrossUsd18
-          ? feeUsd18 - feeAlreadyInGrossUsd18
+        ? fact.feeUsd18 > feeAlreadyInGrossUsd18
+          ? fact.feeUsd18 - feeAlreadyInGrossUsd18
           : 0n
-        : feeUsd18;
-    const netOutUsd18 = grossOutUsd18 > extraFee ? grossOutUsd18 - extraFee : 0n;
+        : fact.feeUsd18;
+    const netOutUsd18 = fact.grossOutUsd18 > extraFee ? fact.grossOutUsd18 - extraFee : 0n;
+    const priceImpactBps = fact.priceImpactBps ?? null;
+    const poolLiquidityUsd18 = fact.poolLiquidityUsd18 ?? null;
+    const depthUtilizationBps = fact.depthUtilizationBps ?? null;
+    const localWarning =
+      fact.requiredWarning !== undefined
+        ? fact.requiredWarning
+        : venue === "curve"
+          ? curveDepthWarning(depthUtilizationBps, poolLiquidityUsd18, priceImpactBps)
+          : null;
     return {
-      ...r,
+      venue,
+      label: fact.label ?? wireRow?.label ?? meta.label,
+      speed: fact.speed ?? meta.speed,
+      speedLabel: fact.speedLabel ?? wireRow?.speedLabel ?? meta.speedLabel,
       available: true,
       expectedOut: fact.expectedOut,
       minOut: fact.minOut,
       outputDecimals: fact.outputDecimals,
       outputSymbol: fact.outputSymbol,
+      grossOutUsd18: fact.grossOutUsd18,
       nativeFeeWei: fact.nativeFeeWei,
-      grossOutUsd18,
-      feeUsd18,
+      nativeSymbol: fact.nativeSymbol,
+      feeUsd18: fact.feeUsd18,
       ...(feeAlreadyInGrossUsd18 !== undefined ? {feeAlreadyInGrossUsd18} : {}),
       netOutUsd18,
-      degraded: Boolean(fact.degraded || r.degraded),
-      warning: mergedWarning,
+      priceImpactBps,
+      poolLiquidityUsd18,
+      depthUtilizationBps,
+      warning: localWarning,
+      degraded: Boolean(fact.degraded),
     };
   });
   return rankSmartRoutes(reconciled, direction);

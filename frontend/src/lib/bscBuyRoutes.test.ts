@@ -36,7 +36,7 @@ describe("BSC API boundaries stay default-off, read-only and private",()=>{
     vi.mocked(bridgePurchaseAvailability).mockReturnValueOnce({available:true}).mockReturnValueOnce({available:true});
     vi.stubEnv("NEXT_PUBLIC_BSC_BRIDGE_PROFILE","sepolia-bsc-testnet");const x=testnetReaders();h.config={bindings:x.b};x.s.set(x.b.oft,"balanceOf",15n*10n**17n);h.clients={ethereum:x.e,bsc:x.s};
     const r=await quotePOST(request({...body(),asset:"USDT",amount:"100000000"}));expect(r.status).toBe(200);expect((await r.json()).quote.send.dstEid).toBe(40161);
-    const position=await positionGET(new Request(`http://local.invalid?account=${ALICE}`));expect(position.status).toBe(200);expect(x.e.calls.find(c=>c.name==="convertToAssets")?.at).toBe(x.b.protocol!.vault);
+    const position=await positionGET(new Request(`http://local.invalid?account=${ALICE}`));expect(position.status).toBe(200);expect(x.e.calls.find(c=>c.name==="previewRedeem")?.at).toBe(x.b.protocol!.vault);
     vi.spyOn(x.e,"code").mockResolvedValue("0x6000");expect((await positionGET(new Request(`http://local.invalid?account=${ALICE}`))).status).toBe(503);
     vi.mocked(x.e.code).mockResolvedValue(undefined);expect((await positionGET(new Request(`http://local.invalid?account=${ALICE}`))).status).toBe(503);
     h.calls=0;expect((await quotePOST(request(body()))).status).toBe(400);expect(h.calls).toBe(0);
@@ -52,7 +52,7 @@ describe("BSC API boundaries stay default-off, read-only and private",()=>{
     h.throwProvider=true;const response=await readPOST(request({method:"eth_chainId",params:[]}));expect(response.status).toBe(503);
     expect(await response.text()).not.toContain("credential-must-not-leak");expect(response.headers.get("cache-control")).toContain("no-store");
   });
-  it("position reads BSC18 balance and passes Ethereum24 shares into fee-net conversion",async()=>{const r=await positionGET(new Request(`http://local.invalid/api/bsc/buy/position?account=${ALICE}`));expect(r.status).toBe(200);expect(await r.json()).toMatchObject({balance:"1500000000000000000",value:"1500000000000000000"});const clients=h.clients as {ethereum:FixtureReader};expect(clients.ethereum.calls.find(c=>c.at===BRIDGE.vault && c.name==="convertToAssets")?.args).toEqual([15n*10n**23n]);});
+  it("position reads BSC18 balance and passes Ethereum24 shares into fee-net conversion",async()=>{const r=await positionGET(new Request(`http://local.invalid/api/bsc/buy/position?account=${ALICE}`));expect(r.status).toBe(200);expect(await r.json()).toMatchObject({balance:"1500000000000000000",value:"1500000000000000000"});const clients=h.clients as {ethereum:FixtureReader};expect(clients.ethereum.calls.find(c=>c.at===BRIDGE.vault && c.name==="previewRedeem")?.args).toEqual([15n*10n**23n]);});
   it("position rejects an invalid wallet without provider work",async()=>{expect((await positionGET(new Request("http://local.invalid/api/bsc/buy/position?account=bad"))).status).toBe(400);expect(h.calls).toBe(0);});
   it("all read surfaces are unavailable without configuration and make no upstream calls",async()=>{
     h.disabled=true;

@@ -14,11 +14,12 @@ import {encodeFunctionData, type Abi, type AbiParameter, type Address, type Hex}
 import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 
 function formatAbiParamType(p: AbiParameter): string {
+  const nameTag = p.name ? `${p.name}:` : ":";
   if (p.type.startsWith("tuple") && "components" in p && Array.isArray(p.components)) {
     const inner = p.components.map(formatAbiParamType).join(",");
-    return `(${inner})${p.type.slice("tuple".length)}`;
+    return `${nameTag}(${inner})${p.type.slice("tuple".length)}`;
   }
-  return p.type;
+  return `${nameTag}${p.type}`;
 }
 
 function outputAbiSignature(abi: Abi, name: string, argCount: number): string {

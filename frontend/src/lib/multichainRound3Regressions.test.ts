@@ -14,6 +14,7 @@ import {
 } from "viem";
 import {
   BASE_BRIDGE,
+  BASE_MAINNET_PIN,
   CURVE_RATE_ADAPTER_ABI,
   baseBindingId,
   baseDepositHookData,
@@ -45,35 +46,34 @@ import {SOLANA_BRIDGE} from "./solanaBridge";
 import {POST as postBaseBuyStatus} from "@/app/api/base/buy/status/route";
 import {POST as postBaseBuyQuote} from "@/app/api/base/buy/quote/route";
 
-const A1 = getAddress("0x1000000000000000000000000000000000000001");
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
 const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
 const OWNER = getAddress("0x9999999999999999999999999999999999999999");
 
 const H1 = keccak256("0x11");
 const H2 = keccak256("0x22");
-const H3 = keccak256("0x33");
-const H4 = keccak256("0x44");
-const H5 = keccak256("0x55");
-const H6 = keccak256("0x66");
 const TX_HASH = `0x${"cd".repeat(32)}` as Hex;
 const ATTESTATION = `0x${"ee".repeat(130)}` as Hex;
 
 const BUY_BINDINGS = {
-  adapter: BASE_BRIDGE.ethereumShareAdapter,
-  oft: A1,
-  buyComposer: A2,
-  depositComposer: A3,
-  curvePool: A4,
-  curveAdapter: A5,
-  usdcIndex: 0 as const,
-  susdfrIndex: 1 as const,
-  stakeRouteId: "1",
-  ethereumStartBlock: "24000000",
-  baseStartBlock: "25000000",
-  codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+  adapter: BASE_MAINNET_PIN.adapter,
+  oft: BASE_MAINNET_PIN.oft,
+  buyComposer: BASE_MAINNET_PIN.buyComposer,
+  depositComposer: BASE_MAINNET_PIN.depositComposer,
+  curvePool: BASE_MAINNET_PIN.curvePool,
+  curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+  usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+  susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+  stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+  baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+  codeHashes: {
+    adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+    oft: BASE_MAINNET_PIN.codeHashes.oft,
+    buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+    depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+    curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+    curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+  },
 };
 
 function buildRefundCctpMessage(composer: Address, recipient: Address, amount: bigint): Hex {
@@ -165,7 +165,7 @@ describe("Round 3 Base, BSC, Solana & Security regressions", () => {
     expect(lower.has(BUY_BINDINGS.curveAdapter.toLowerCase())).toBe(false);
 
     // /api/base/buy/status supports {refundEthTxHash} domain-0 lookup from buyComposer/depositComposer
-    const refundMsg = buildRefundCctpMessage(A3, OWNER, 250_000_000n);
+    const refundMsg = buildRefundCctpMessage(BASE_MAINNET_PIN.depositComposer, OWNER, 250_000_000n);
     const usedAbi = parseAbi(["function usedNonces(bytes32) view returns (uint256)"]);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -197,7 +197,7 @@ describe("Round 3 Base, BSC, Solana & Security regressions", () => {
     expect(refundRes.status).toBe(200);
     expect(await refundRes.json()).toMatchObject({
       ok: true,
-      iris: {status: "complete", composer: A3, baseMinted: false},
+      iris: {status: "complete", composer: BASE_MAINNET_PIN.depositComposer, baseMinted: false},
     });
 
     // POST /api/base/buy/quote honors BASE_CURVE_ENABLED=false and returns 503 BEFORE 403 when RPC missing

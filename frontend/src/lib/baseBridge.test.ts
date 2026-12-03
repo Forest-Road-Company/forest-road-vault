@@ -3,6 +3,7 @@ import {decodeAbiParameters, decodeFunctionData, getAddress, type Address} from 
 import {
   assertBaseSafePlainRecipient,
   BASE_BRIDGE,
+  BASE_MAINNET_PIN,
   baseBridgeBuildEnabled,
   baseBuyBuildEnabled,
   baseBuyHookData,
@@ -24,20 +25,11 @@ import {
   parseBaseBindings,
 } from "./baseBridge";
 
-const A1 = BASE_BRIDGE.ethereumShareAdapter;
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
+const A3 = BASE_MAINNET_PIN.buyComposer;
+const A4 = BASE_MAINNET_PIN.depositComposer;
+const A5 = BASE_MAINNET_PIN.curvePool;
 const OTHER_ADDR = getAddress("0x1000000000000000000000000000000000000001");
 const USER = getAddress("0x000000000000000000000000000000000000cafe");
-const H1 = `0x${"a1".repeat(32)}` as const;
-const H2 = `0x${"a2".repeat(32)}` as const;
-const H3 = `0x${"a3".repeat(32)}` as const;
-const H4 = `0x${"a4".repeat(32)}` as const;
-const H5 = `0x${"a5".repeat(32)}` as const;
-const H6 = `0x${"a6".repeat(32)}` as const;
 const DEADLINE = 1_800_000_000n;
 
 describe("baseBridge build switches", () => {
@@ -152,18 +144,36 @@ describe("baseBridge Curve StableSwap-NG quote, swap and rate adapter health", (
 
   it("parses valid Base bridge bindings and rejects canonical overlaps, block zero, checksum/empty-code/duplicate/unpinned errors, or invalid indices", () => {
     const valid = {
-      adapter: A1, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
-      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
-      codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      },
     };
     const parsed = parseBaseBindings(valid);
-    expect(parsed.curvePool).toBe(A5);
+    expect(parsed.curvePool).toBe(BASE_MAINNET_PIN.curvePool);
     expect(parsed.adapter).toBe(BASE_BRIDGE.ethereumShareAdapter);
     expect(() => parseBaseBindings({...valid, adapter: OTHER_ADDR})).toThrow(/pinned/);
-    expect(() => parseBaseBindings({...valid, curvePool: A1})).toThrow(/overlap/);
+    expect(() => parseBaseBindings({...valid, buyComposer: OTHER_ADDR})).toThrow(/pinned/);
+    expect(() => parseBaseBindings({...valid, depositComposer: OTHER_ADDR})).toThrow(/pinned/);
+    expect(() => parseBaseBindings({...valid, curvePool: BASE_MAINNET_PIN.adapter})).toThrow(/overlap/);
     expect(() => parseBaseBindings({...valid, oft: "0x9022d706d15273865dbf3deaa34d0ddc465524ab"})).toThrow(/checksummed/);
     expect(() => parseBaseBindings({...valid, codeHashes: {...valid.codeHashes, oft: EMPTY_CODE_HASH}})).toThrow(/empty code/i);
-    expect(() => parseBaseBindings({...valid, codeHashes: {...valid.codeHashes, curveAdapter: H1}})).toThrow(/distinct/);
+    expect(() => parseBaseBindings({...valid, codeHashes: {...valid.codeHashes, curveAdapter: BASE_MAINNET_PIN.codeHashes.adapter}})).toThrow(/distinct/);
     expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.baseUsdc as Address})).toThrow(/overlap/);
     expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.usdfr as Address})).toThrow(/overlap/);
     expect(() => parseBaseBindings({...valid, curvePool: BASE_BRIDGE.morphoBlue as Address})).toThrow(/overlap/);

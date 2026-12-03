@@ -35,8 +35,17 @@
  * direction: the next request checks again.
  */
 
-import {decodeFunctionData, multicall3Abi, type Hex} from "viem";
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  multicall3Abi,
+  parseAbi,
+  parseAbiParameters,
+  toFunctionSelector,
+  type Hex,
+} from "viem";
 import {CHAIN_ID, CONTRACTS} from "@/config/contracts";
+import {MORPHO_MARKET, MORPHO_MARKET_ABI} from "@/lib/morphoMarket";
 import {
   RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS,
   RPC_PROXY_MAX_BATCH,
@@ -45,14 +54,35 @@ import {
 } from "@/lib/rpcProxyShared";
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
 
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MORPHO_BLUE_MAINNET = "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb";
+const MORPHO_ORACLE_MAINNET = "0xa60a8c2824a2696d9d3ff05870cfa3c01bf9c4eb";
+const MORPHO_IRM_MAINNET = "0x870ac11d48b15db9a138cf899d20f13f79ba00bc";
+const TREASURY_SAFE_MAINNET = "0x0687a13c490b2573d4666fb3a7c21826a621215e";
+const SAFE_MULTISEND_CALL_ONLY_MAINNET = "0x40a2accbd92bca938b02010e17a5b8929b49130d";
 const MULTICALL3_MAINNET = "0xca11bde05977b3631167028862be2a173976ca11";
+const V4_QUOTER_MAINNET = "0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203";
+const UNIVERSAL_ROUTER_MAINNET = "0x66a9893cc07d91d95644aedd05d03f95e1dba8af";
+const V4_POSITION_MANAGER_MAINNET = "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e";
+const V4_STATE_VIEW_MAINNET = "0x7ffe42c4a5deea5b0fec41c94c136cf115597227";
+const PERMIT2_MAINNET = "0x000000000022d473030f116ddee9f6b43ac78ba3";
+const V2_FACTORY_MAINNET = "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f";
+const V2_ROUTER_MAINNET = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
+const TOKEN_MESSENGER_V2_MAINNET = "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d";
+const MESSAGE_TRANSMITTER_V2_MAINNET = "0x81d40f21f12a8f0e3252bccb954d722d4c464b64";
+const LIQUIDITY_OPERATOR_MAINNET = "0x7fde637d685a5486ccb1b0a8ef658ad1a08e8337";
+const ETH_USDC_MAINNET = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+const ETH_USDT_MAINNET = "0xdac17f958d2ee523a2206206994597c13d831ec7";
+const ETH_USDFR_MAINNET = "0xcc07e7c4e5e35affd47b351e420a22c667d7f83d";
+const ETH_SUSDFR_MAINNET = "0xaf559d1d59b33ca4b950ab2091372af8a773e234";
+
 /** Forest Road's USDC/sUSDfr Morpho Blue market ID; Morpho Blue eth_getLogs must pin topics[1] to this market. */
 export const RPC_PROXY_MORPHO_MARKET_ID =
   "0xf25b12a81e96dfcc882038cd53ec32a6d74ac46186c867ade041d1cf34e2e897";
 export const RPC_PROXY_MAX_FULL_BLOCKS_PER_BATCH = 1;
 export const RPC_PROXY_MAX_MORPHO_LOG_BLOCK_SPAN = 10_000n;
-/** CRV-WEB-05: cap eth_call / eth_estimateGas gas at 5,000,000 (covers 4M held-request retries with headroom). */
+/** CRV-FC-02: reject gas < 21,000 (including "0x0", which Geth/Alchemy treat as uncapped) and cap at 5,000,000. */
+export const RPC_PROXY_MIN_CALL_GAS = 21_000n;
 export const RPC_PROXY_MAX_CALL_GAS = 5_000_000n;
 export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
 export const RPC_PROXY_MAINNET_MIN_HISTORY_BLOCK = 25_000_000n;
@@ -63,25 +93,8 @@ export const RPC_PROXY_DEFAULT_RATE_LIMIT_MAX = 240;
 const RPC_PROXY_RATE_MAX_BUCKETS = 10_000;
 const CHAIN_MISMATCH_TTL_MS = 60_000;
 
-/** Canonical Ethereum mainnet third-party / bridge contracts used by live UI reads, quotes, and Step-2 trackers. */
-const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
-  MULTICALL3_MAINNET,
-  // Morpho Blue market + oracle + IRM + TreasurySafe + Safe MultiSendCallOnly
-  MORPHO_BLUE_MAINNET,
-  "0xa60a8c2824a2696d9d3ff05870cfa3c01bf9c4eb",
-  "0x870ac11d48b15db9a138cf899d20f13f79ba00bc",
-  "0x0687a13c490b2573d4666fb3a7c21826a621215e",
-  "0x40a2accbd92bca938b02010e17a5b8929b49130d",
-  // Uniswap v4 / v2 / Permit2
-  "0x000000000004444c5dc75cb358380d2e3de08a90",
-  "0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203",
-  "0x66a9893cc07d91d95644aedd05d03f95e1dba8af",
-  "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e",
-  "0x7ffe42c4a5deea5b0fec41c94c136cf115597227",
-  "0x000000000022d473030f116ddee9f6b43ac78ba3",
-  "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
-  "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
-  // LayerZero share adapter + Base/BSC/Solana Ethereum bridge composers + Circle CCTP V2 contracts + OpsSafe
+/** Canonical Ethereum mainnet bridge adapters & composers used by Base/BSC/Solana Step-2 trackers. */
+const MAINNET_BRIDGE_CALL_ADDRESSES: readonly string[] = [
   "0x9022d706d15273865dbf3deaa34d0ddc465524ab",
   "0x98ed35df2cffe56f64ea59cda99d887d2252a66f",
   "0x128f22b3b25d167e6a4712bcaa275d9a62c074f1",
@@ -93,10 +106,297 @@ const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
   "0xca76b0d8b90e7ea867e41a9921e4dd98f69e74cc",
   "0x4b028316499e4af5a668759183cc652812f9b266",
   "0x3e8119c9f9dce49b6098210a188c51b034867b0f",
-  "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d",
-  "0x81d40f21f12a8f0e3252bccb954d722d4c464b64",
-  "0x297e88c997c2e0edf70a5f817aadca2858aa6c04",
 ];
+
+/** Canonical Ethereum mainnet third-party / bridge contracts (generic dispatchers MultiSendCallOnly, PoolManager, OpsSafe removed per CRV-FC-02). */
+const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
+  MULTICALL3_MAINNET,
+  MORPHO_BLUE_MAINNET,
+  MORPHO_ORACLE_MAINNET,
+  MORPHO_IRM_MAINNET,
+  TREASURY_SAFE_MAINNET,
+  V4_QUOTER_MAINNET,
+  UNIVERSAL_ROUTER_MAINNET,
+  V4_POSITION_MANAGER_MAINNET,
+  V4_STATE_VIEW_MAINNET,
+  PERMIT2_MAINNET,
+  V2_FACTORY_MAINNET,
+  V2_ROUTER_MAINNET,
+  TOKEN_MESSENGER_V2_MAINNET,
+  MESSAGE_TRANSMITTER_V2_MAINNET,
+  ...MAINNET_BRIDGE_CALL_ADDRESSES,
+];
+
+function selectorSet(signatures: readonly string[]): ReadonlySet<string> {
+  return new Set(signatures.map((sig) => toFunctionSelector(sig).toLowerCase()));
+}
+
+const ERC20_SELECTORS = selectorSet([
+  "balanceOf(address)",
+  "allowance(address,address)",
+  "approve(address,uint256)",
+  "decimals()",
+  "totalSupply()",
+  "symbol()",
+  "name()",
+]);
+const SEPOLIA_USDC_SELECTORS = selectorSet([
+  "balanceOf(address)",
+  "allowance(address,address)",
+  "approve(address,uint256)",
+  "decimals()",
+  "totalSupply()",
+  "symbol()",
+  "name()",
+  "mint(address,uint256)",
+]);
+const PROTOCOL_CONTRACT_SELECTORS: Readonly<Record<string, ReadonlySet<string>>> = {
+  USDfr: ERC20_SELECTORS,
+  sUSDfr: selectorSet([
+    "balanceOf(address)",
+    "allowance(address,address)",
+    "approve(address,uint256)",
+    "decimals()",
+    "totalSupply()",
+    "symbol()",
+    "name()",
+    "deposit(uint256,address)",
+    "previewDeposit(uint256)",
+    "convertToAssets(uint256)",
+    "convertToShares(uint256)",
+    "previewRedeem(uint256)",
+    "currentExchangeRate()",
+    "totalAssets()",
+    "unvestedYield()",
+    "yieldVestingPeriod()",
+    "impairmentSource()",
+    "performanceFeeBps()",
+    "maxPerformanceFeeBps()",
+    "managementFeeBps()",
+    "maxManagementFeeBps()",
+    "managementFeeYear()",
+    "highWaterMark()",
+    "feeExchangeRate()",
+    "feeRecipient()",
+    "lastFeeAccrual()",
+    "unresolvedPastDueExposure()",
+    "pointsModule()",
+    "paused()",
+  ]),
+  MintRedeemController: selectorSet([
+    "mint(uint256)",
+    "redeem(uint256)",
+    "redeem(uint256,uint256,uint256)",
+    "previewRedeem(uint256)",
+    "totalUSDfr()",
+    "paused()",
+  ]),
+  ReserveManager: selectorSet([
+    "idleReserve()",
+    "deployedPrincipal()",
+    "deployedTo(uint256)",
+    "totalBackingValue()",
+    "recognizedBackingValue()",
+    "reserveLossExitsLocked()",
+    "accruedDebt(uint256)",
+    "paused()",
+  ]),
+  RedemptionQueue: selectorSet([
+    "requestRedeem(uint256)",
+    "claim(uint256)",
+    "request(uint256)",
+    "totalRequests()",
+    "head()",
+    "currentEpoch()",
+    "epochEndsAt()",
+    "isSettling()",
+    "redeemCooldown()",
+    "eligibleToSettleAt(uint256)",
+    "availableLiquidity()",
+    "totalQueuedShares()",
+    "paused()",
+  ]),
+  ComplianceRegistry: selectorSet([
+    "isAllowed(address)",
+    "canTransfer(address,address,address)",
+    "isProtocolExempt(address)",
+    "isJurisdictionBlocked(address)",
+  ]),
+  ClaimBridge: selectorSet([
+    "totalOriginated()",
+    "facility(uint256)",
+  ]),
+  CollateralRegistry: selectorSet([
+    "totalBookExposure()",
+    "classParams(uint256)",
+  ]),
+  CuratorModule: selectorSet([
+    "poolBalance(uint256)",
+    "isApprovedCurator(uint256,address)",
+    "postedOf(uint256,address)",
+    "firstLossTarget(uint256)",
+    "requiredFirstLoss(uint256)",
+    "headroom(uint256)",
+    "unresolvedDefaults(uint256)",
+    "poolRound(uint256)",
+    "custodyFreezeActive()",
+    "paused()",
+    "postFirstLoss(uint256,uint256)",
+    "withdrawFirstLoss(uint256,uint256)",
+    "claimClosedRound(uint256,address)",
+  ]),
+  WaterfallEngine: selectorSet([
+    "protocolFeeBps()",
+    "originationFeeBps(uint256)",
+    "feeRecipient()",
+  ]),
+  AssessedImpairmentSource: selectorSet([
+    "pendingSeniorImpairment()",
+    "performanceFeeImpairment()",
+  ]),
+  AttestationOracle: selectorSet([
+    "latestValuation(uint256)",
+  ]),
+  PointsModule: selectorSet([
+    "pointsOfWallet(address)",
+    "pointsBreakdown(address)",
+    "trackedBalances(address)",
+    "curatorTracked(address,uint256)",
+    "curatorPointsInClass(address,uint256)",
+    "curatorFreezeStatus(address,uint256)",
+    "ratePerUnitDay()",
+    "usdfrMultiplierBps()",
+    "curatorMultiplierBps()",
+    "rateEpochCount()",
+    "reconcile(address)",
+  ]),
+  sGROVE: selectorSet([
+    "coverageCapacity()",
+    "coverageReserve()",
+  ]),
+};
+
+const MORPHO_BLUE_READ_SELECTORS = selectorSet([
+  "idToMarketParams(bytes32)",
+  "market(bytes32)",
+  "position(bytes32,address)",
+]);
+const MORPHO_BLUE_ACTION_SELECTORS = selectorSet([
+  "supply((address,address,address,address,uint256),uint256,uint256,address,bytes)",
+  "withdraw((address,address,address,address,uint256),uint256,uint256,address,address)",
+  "supplyCollateral((address,address,address,address,uint256),uint256,address,bytes)",
+  "withdrawCollateral((address,address,address,address,uint256),uint256,address,address)",
+  "borrow((address,address,address,address,uint256),uint256,uint256,address,address)",
+  "repay((address,address,address,address,uint256),uint256,uint256,address,bytes)",
+]);
+const MORPHO_ORACLE_SELECTORS = selectorSet([
+  "price()",
+  "vault()",
+  "controller()",
+  "reserves()",
+  "loanToken()",
+  "ONE_SHARE()",
+]);
+const MORPHO_IRM_SELECTORS = selectorSet([
+  "borrowRateView((address,address,address,address,uint256),(uint128,uint128,uint128,uint128,uint128,uint128))",
+]);
+const SAFE_VIEW_SELECTORS = selectorSet([
+  "nonce()",
+  "getOwners()",
+  "getThreshold()",
+]);
+const SAFE_SIMULATE_AND_REVERT_SELECTOR = toFunctionSelector("simulateAndRevert(address,bytes)").toLowerCase();
+const MULTISEND_SELECTOR = toFunctionSelector("multiSend(bytes)").toLowerCase();
+const PERMIT2_SELECTORS = selectorSet([
+  "allowance(address,address,address)",
+  "DOMAIN_SEPARATOR()",
+]);
+const V4_STATE_VIEW_SELECTORS = selectorSet([
+  "getSlot0(bytes32)",
+  "getLiquidity(bytes32)",
+  "poolManager()",
+]);
+const V4_QUOTER_POOL_MANAGER_SELECTOR = toFunctionSelector("poolManager()").toLowerCase();
+const V4_QUOTER_QUOTE_SELECTOR = toFunctionSelector(
+  "quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))",
+).toLowerCase();
+const UNIVERSAL_ROUTER_EXECUTE_SELECTOR = toFunctionSelector("execute(bytes,bytes[],uint256)").toLowerCase();
+const V4_PM_READ_SELECTORS = selectorSet([
+  "getPositionLiquidity(uint256)",
+  "ownerOf(uint256)",
+]);
+const V2_FACTORY_SELECTORS = selectorSet(["getPair(address,address)"]);
+const V2_ROUTER_FACTORY_SELECTOR = toFunctionSelector("factory()").toLowerCase();
+const V2_ROUTER_ADD_LIQ_SELECTOR = toFunctionSelector(
+  "addLiquidity(address,address,uint256,uint256,uint256,uint256,address,uint256)",
+).toLowerCase();
+const TOKEN_MESSENGER_SELECTORS = selectorSet(["localMessageTransmitter()"]);
+const MESSAGE_TRANSMITTER_SELECTORS = selectorSet(["usedNonces(bytes32)", "localDomain()"]);
+const BRIDGE_COMPOSER_SELECTORS = selectorSet([
+  "execute(bytes,bytes)",
+  "refundToBase(bytes,bytes)",
+  "recoverViaCctp(bytes,bytes)",
+  "quoteSend((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),bool)",
+  "quoteOFT((uint32,bytes32,uint256,uint256,bytes,bytes,bytes))",
+  "enforcedOptions(uint32,uint16)",
+  "send((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),(uint256,uint256),address)",
+  "paused()",
+  "senderAllowed(address)",
+  "routes(uint256)",
+  "complete(bytes32)",
+  "completeFunded(bytes32)",
+  "completeWithMarketFallback(bytes32)",
+  "noteSettled(bytes32)",
+  "retryQueue(bytes32)",
+  "fundRequest(bytes32)",
+  "refundNative(bytes32)",
+  "recoverHeldShares(bytes32)",
+  "recoverSettledUsdfr(bytes32)",
+  "quoteParOnBsc(bytes32)",
+  "requests(bytes32)",
+  "soldAtMarket(bytes32)",
+  "settledSeenAt(bytes32)",
+  "lastUnpausedAt()",
+  "floorUsdt(uint256,uint256)",
+  "executorMarketBlock()",
+  "owner()",
+  "endpoint()",
+  "peers(uint32)",
+]);
+
+const SAFE_SIM_ABI = parseAbi([
+  "function simulateAndRevert(address targetContract, bytes calldataPayload)",
+  "function multiSend(bytes transactions)",
+]);
+const V4_QUOTER_DECODE_ABI = parseAbi([
+  "function quoteExactInputSingle(((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, bool zeroForOne, uint128 exactAmount, bytes hookData) params)",
+]);
+const UNIVERSAL_ROUTER_DECODE_ABI = parseAbi([
+  "function execute(bytes commands, bytes[] inputs, uint256 deadline)",
+]);
+const V4_PM_DECODE_ABI = parseAbi([
+  "function multicall(bytes[] data)",
+  "function initializePool((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint160 sqrtPriceX96)",
+  "function permitBatch(address owner, ((address token, uint160 amount, uint48 expiration, uint48 nonce)[] details, address spender, uint256 sigDeadline) permitBatch, bytes signature)",
+  "function modifyLiquidities(bytes unlockData, uint256 deadline)",
+]);
+const V2_ROUTER_DECODE_ABI = parseAbi([
+  "function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to, uint256 deadline)",
+]);
+const V4_ACTION_PAYLOAD_PARAMS = parseAbiParameters("bytes actions, bytes[] params");
+const V4_SWAP_EXACT_IN_SINGLE_PARAMS = parseAbiParameters(
+  "((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, bool zeroForOne, uint128 amountIn, uint128 amountOutMinimum, bytes hookData) params",
+);
+const V4_MINT_POSITION_PARAMS = parseAbiParameters(
+  "(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, int24 tickLower, int24 tickUpper, uint256 liquidity, uint128 amount0Max, uint128 amount1Max, address recipient, bytes hookData",
+);
+const PERMIT2_PERMIT_SINGLE_PARAMS = parseAbiParameters(
+  "((address token, uint160 amount, uint48 expiration, uint48 nonce) details, address spender, uint256 sigDeadline) permitSingle, bytes signature",
+);
+const ALLOWED_POOL_TOKENS = new Set([ETH_USDC_MAINNET, ETH_USDFR_MAINNET, ETH_SUSDFR_MAINNET]);
+const ALLOWED_QUOTE_TOKENS = new Set([ETH_USDC_MAINNET, ETH_USDFR_MAINNET, ETH_SUSDFR_MAINNET, ETH_USDT_MAINNET]);
+const TREASURY_SAFE_INNER_TARGETS = new Set([ETH_USDC_MAINNET, ETH_SUSDFR_MAINNET, MORPHO_BLUE_MAINNET]);
+const APPROVE_SELECTOR = toFunctionSelector("approve(address,uint256)").toLowerCase();
 
 export {RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS, RPC_PROXY_UPSTREAM_TIMEOUT_MS};
 export const RPC_PROXY_UPSTREAM_ENV = "RPC_PROXY_UPSTREAM_URL";
@@ -314,21 +614,31 @@ function trustsProxyHeaders(env: Readonly<Record<string, string | undefined>>): 
   return env.VERCEL === "1" || env.TRUST_PROXY_HEADERS === "true";
 }
 
-/** The host this request was addressed to. Trusts x-forwarded-host only on Vercel or with TRUST_PROXY_HEADERS=true (`CRV-WEB-07`). */
+function rightmostHeaderValue(header: string | null): string | undefined {
+  if (!header) return undefined;
+  const parts = header.split(",");
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const trimmed = parts[i]?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+/** The host this request was addressed to. Trusts rightmost x-forwarded-host only on Vercel or with TRUST_PROXY_HEADERS=true (`CRV-WEB-07`, `CRV-FC-06`). */
 function ownHost(request: Request, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const forwarded = trustsProxyHeaders(env)
-    ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+    ? rightmostHeaderValue(request.headers.get("x-forwarded-host"))
     : undefined;
   const host = forwarded || request.headers.get("host")?.trim() || new URL(request.url).host;
   return host.toLowerCase();
 }
 
 /**
- * Same-origin enforcement shared across `/api/rpc`, `/api/base/*`, `/api/bsc/*`, and `/api/solana/*` (`CRV-WEB-07`).
+ * Same-origin enforcement shared across `/api/rpc`, `/api/base/*`, `/api/bsc/*`, and `/api/solana/*` (`CRV-WEB-07`, `CRV-FC-06`).
  * - Rejects `Sec-Fetch-Site` outside `{"same-origin", "none"}` when present (blocks both `cross-site` and `same-site` subdomains).
  * - Requires canonical `Origin` (`parsed.origin === origin.trim()`), rejecting userinfo, paths, queries, fragments, and trailing slashes.
  * - Enforces `https:` for non-loopback hosts in production (or on https URLs) even when `x-forwarded-proto` is absent.
- * - Trusts `x-forwarded-host` / `x-forwarded-proto` only on Vercel (`VERCEL === "1"`) or with `TRUST_PROXY_HEADERS === "true"`.
+ * - Trusts rightmost `x-forwarded-host` / `x-forwarded-proto` only on Vercel (`VERCEL === "1"`) or with `TRUST_PROXY_HEADERS === "true"`.
  */
 export function rpcProxyOriginAllowed(
   request: Request,
@@ -354,7 +664,7 @@ export function rpcProxyOriginAllowed(
   const targetHost = ownHost(request, env);
   if (originHost !== targetHost) return false;
   const forwardedProto = trustsProxyHeaders(env)
-    ? request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase()
+    ? rightmostHeaderValue(request.headers.get("x-forwarded-proto"))?.toLowerCase()
     : undefined;
   if (forwardedProto === "https" || forwardedProto === "http") {
     return originProtocol === `${forwardedProto}:`;
@@ -523,17 +833,188 @@ function callDataHex(transaction: Record<string, unknown>): string | null {
   return raw;
 }
 
-function multicall3TargetsAllowed(data: string, allowedCallAddresses: ReadonlySet<string>): boolean {
+function isMorphoMarketParamsPinned(p: {
+  loanToken: string;
+  collateralToken: string;
+  oracle: string;
+  irm: string;
+  lltv: bigint;
+}): boolean {
+  return (
+    p.loanToken.toLowerCase() === MORPHO_MARKET.params.loanToken.toLowerCase() &&
+    p.collateralToken.toLowerCase() === MORPHO_MARKET.params.collateralToken.toLowerCase() &&
+    p.oracle.toLowerCase() === MORPHO_MARKET.params.oracle.toLowerCase() &&
+    p.irm.toLowerCase() === MORPHO_MARKET.params.irm.toLowerCase() &&
+    p.lltv === MORPHO_MARKET.params.lltv
+  );
+}
+
+function isHooklessAllowedPoolKey(
+  key: {currency0: string; currency1: string; hooks: string},
+  tokens: ReadonlySet<string>,
+): boolean {
+  return (
+    key.hooks.toLowerCase() === ZERO_ADDRESS &&
+    tokens.has(key.currency0.toLowerCase()) &&
+    tokens.has(key.currency1.toLowerCase())
+  );
+}
+
+function decodePackedMultiSend(txHex: Hex): Array<{operation: number; to: string; value: bigint; data: Hex}> | null {
+  if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(txHex)) return null;
+  const raw = txHex.slice(2);
+  let pos = 0;
+  const out: Array<{operation: number; to: string; value: bigint; data: Hex}> = [];
+  while (pos < raw.length) {
+    // 1 byte op (2 hex) + 20 bytes to (40 hex) + 32 bytes value (64 hex) + 32 bytes dataLen (64 hex) = 170 hex chars.
+    if (pos + 170 > raw.length) return null;
+    const operation = Number.parseInt(raw.slice(pos, pos + 2), 16);
+    const to = `0x${raw.slice(pos + 2, pos + 42)}`.toLowerCase();
+    const value = BigInt(`0x${raw.slice(pos + 42, pos + 106)}`);
+    const dataLenBig = BigInt(`0x${raw.slice(pos + 106, pos + 170)}`);
+    if (dataLenBig > BigInt(RPC_PROXY_MAX_CALL_DATA_BYTES)) return null;
+    const dataHexLen = Number(dataLenBig) * 2;
+    pos += 170;
+    if (pos + dataHexLen > raw.length) return null;
+    const data = `0x${raw.slice(pos, pos + dataHexLen)}` as Hex;
+    pos += dataHexLen;
+    out.push({operation, to, value, data});
+    if (out.length > 8) return null;
+  }
+  return out.length > 0 && pos === raw.length ? out : null;
+}
+
+function morphoBlueCallAllowed(data: Hex, selector: string): boolean {
+  if (MORPHO_BLUE_READ_SELECTORS.has(selector)) return true;
+  if (!MORPHO_BLUE_ACTION_SELECTORS.has(selector)) return false;
+  try {
+    const decoded = decodeFunctionData({abi: MORPHO_MARKET_ABI, data});
+    switch (decoded.functionName) {
+      case "supply":
+      case "repay": {
+        const [marketParams, , , , callbackData] = decoded.args;
+        return isMorphoMarketParamsPinned(marketParams) && callbackData === "0x";
+      }
+      case "supplyCollateral": {
+        const [marketParams, , , callbackData] = decoded.args;
+        return isMorphoMarketParamsPinned(marketParams) && callbackData === "0x";
+      }
+      case "withdraw":
+      case "withdrawCollateral":
+      case "borrow": {
+        const [marketParams] = decoded.args;
+        return isMorphoMarketParamsPinned(marketParams);
+      }
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
+function morphoIrmCallAllowed(data: Hex, selector: string): boolean {
+  if (!MORPHO_IRM_SELECTORS.has(selector)) return false;
+  try {
+    const decoded = decodeFunctionData({abi: MORPHO_MARKET_ABI, data});
+    return decoded.functionName === "borrowRateView" && isMorphoMarketParamsPinned(decoded.args[0]);
+  } catch {
+    return false;
+  }
+}
+
+function treasurySafeCallAllowed(data: Hex, selector: string, depth: number): boolean {
+  if (SAFE_VIEW_SELECTORS.has(selector)) return true;
+  if (depth > 0 || selector !== SAFE_SIMULATE_AND_REVERT_SELECTOR) return false;
+  try {
+    const sim = decodeFunctionData({abi: SAFE_SIM_ABI, data});
+    if (sim.functionName !== "simulateAndRevert") return false;
+    const [targetContract, payload] = sim.args;
+    if (targetContract.toLowerCase() !== SAFE_MULTISEND_CALL_ONLY_MAINNET) return false;
+    if (payload.length < 10 || payload.slice(0, 10).toLowerCase() !== MULTISEND_SELECTOR) return false;
+    const ms = decodeFunctionData({abi: SAFE_SIM_ABI, data: payload});
+    if (ms.functionName !== "multiSend") return false;
+    const packed = decodePackedMultiSend(ms.args[0]);
+    if (!packed) return false;
+    return packed.every((tx) => {
+      if (tx.operation !== 0 || tx.value !== 0n || tx.data.length < 10) return false;
+      if (!TREASURY_SAFE_INNER_TARGETS.has(tx.to)) return false;
+      const innerSel = tx.data.slice(0, 10).toLowerCase();
+      if (tx.to === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(tx.data, innerSel);
+      return innerSel === APPROVE_SELECTOR;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function v4QuoterCallAllowed(data: Hex, selector: string): boolean {
+  if (selector === V4_QUOTER_POOL_MANAGER_SELECTOR) return true;
+  if (selector !== V4_QUOTER_QUOTE_SELECTOR) return false;
+  try {
+    const decoded = decodeFunctionData({abi: V4_QUOTER_DECODE_ABI, data});
+    if (decoded.functionName !== "quoteExactInputSingle") return false;
+    const params = decoded.args[0];
+    return isHooklessAllowedPoolKey(params.poolKey, ALLOWED_QUOTE_TOKENS);
+  } catch {
+    return false;
+  }
+}
+
+function universalRouterCallAllowed(data: Hex, selector: string): boolean {
+  if (selector !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return false;
+  try {
+    const decoded = decodeFunctionData({abi: UNIVERSAL_ROUTER_DECODE_ABI, data});
+    if (decoded.functionName !== "execute") return false;
+    const [commands, inputs] = decoded.args;
+    const cmdLower = commands.toLowerCase();
+    if (cmdLower !== "0x10" && cmdLower !== "0x8a10") return false;
+    let swapInput: Hex;
+    if (cmdLower === "0x10") {
+      if (inputs.length !== 1) return false;
+      swapInput = inputs[0]!;
+    } else {
+      if (inputs.length !== 2) return false;
+      const [permitSingle] = decodeAbiParameters(PERMIT2_PERMIT_SINGLE_PARAMS, inputs[0]!);
+      if (
+        permitSingle.details.token.toLowerCase() !== ETH_USDC_MAINNET ||
+        permitSingle.spender.toLowerCase() !== UNIVERSAL_ROUTER_MAINNET
+      ) {
+        return false;
+      }
+      swapInput = inputs[1]!;
+    }
+    const [actions, params] = decodeAbiParameters(V4_ACTION_PAYLOAD_PARAMS, swapInput);
+    if (actions.toLowerCase() !== "0x060c0f" || params.length !== 3) return false;
+    const [swapParams] = decodeAbiParameters(V4_SWAP_EXACT_IN_SINGLE_PARAMS, params[0]!);
+    return isHooklessAllowedPoolKey(swapParams.poolKey, ALLOWED_POOL_TOKENS);
+  } catch {
+    return false;
+  }
+}
+
+function v4PositionManagerSingleCallAllowed(data: Hex): boolean {
   if (data.length < 10) return false;
   try {
-    const decoded = decodeFunctionData({abi: multicall3Abi, data: data as Hex});
-    if (decoded.functionName === "aggregate3") {
-      const calls = decoded.args[0];
-      if (!Array.isArray(calls) || calls.length === 0 || calls.length > 64) return false;
-      return calls.every((c) => {
-        const t = c?.target?.toLowerCase();
-        return Boolean(t && t !== MULTICALL3_MAINNET && allowedCallAddresses.has(t));
-      });
+    const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
+    if (decoded.functionName === "initializePool") {
+      return isHooklessAllowedPoolKey(decoded.args[0], ALLOWED_POOL_TOKENS);
+    }
+    if (decoded.functionName === "permitBatch") {
+      const [owner, permitBatch] = decoded.args;
+      return (
+        owner.toLowerCase() === LIQUIDITY_OPERATOR_MAINNET &&
+        permitBatch.spender.toLowerCase() === V4_POSITION_MANAGER_MAINNET &&
+        permitBatch.details.length > 0 &&
+        permitBatch.details.length <= 2 &&
+        permitBatch.details.every((d) => ALLOWED_POOL_TOKENS.has(d.token.toLowerCase()))
+      );
+    }
+    if (decoded.functionName === "modifyLiquidities") {
+      const [actions, params] = decodeAbiParameters(V4_ACTION_PAYLOAD_PARAMS, decoded.args[0]);
+      if (actions.toLowerCase() !== "0x020d" || params.length !== 2) return false;
+      const [mintPoolKey] = decodeAbiParameters(V4_MINT_POSITION_PARAMS, params[0]!);
+      return isHooklessAllowedPoolKey(mintPoolKey, ALLOWED_POOL_TOKENS);
     }
     return false;
   } catch {
@@ -541,10 +1022,130 @@ function multicall3TargetsAllowed(data: string, allowedCallAddresses: ReadonlySe
   }
 }
 
+function v4PositionManagerCallAllowed(data: Hex, selector: string, depth: number): boolean {
+  if (V4_PM_READ_SELECTORS.has(selector)) return true;
+  try {
+    const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
+    if (decoded.functionName === "multicall") {
+      if (depth > 0) return false;
+      const items = decoded.args[0];
+      return items.length > 0 && items.length <= 4 && items.every(v4PositionManagerSingleCallAllowed);
+    }
+    return v4PositionManagerSingleCallAllowed(data);
+  } catch {
+    return false;
+  }
+}
+
+function v2RouterCallAllowed(data: Hex, selector: string): boolean {
+  if (selector === V2_ROUTER_FACTORY_SELECTOR) return true;
+  if (selector !== V2_ROUTER_ADD_LIQ_SELECTOR) return false;
+  try {
+    const decoded = decodeFunctionData({abi: V2_ROUTER_DECODE_ABI, data});
+    if (decoded.functionName !== "addLiquidity") return false;
+    const [tokenA, tokenB] = decoded.args;
+    return (
+      ALLOWED_POOL_TOKENS.has(tokenA.toLowerCase()) &&
+      ALLOWED_POOL_TOKENS.has(tokenB.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildProtocolSelectorMap(
+  chainId: number,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Map<string, ReadonlySet<string>> {
+  const map = new Map<string, ReadonlySet<string>>();
+  for (const [name, selectors] of Object.entries(PROTOCOL_CONTRACT_SELECTORS)) {
+    const addr = CONTRACTS[name as keyof typeof CONTRACTS];
+    if (typeof addr === "string" && ADDRESS.test(addr)) {
+      map.set(addr.toLowerCase(), selectors);
+    }
+  }
+  const usdcAddr = CONTRACTS.USDC;
+  if (typeof usdcAddr === "string" && ADDRESS.test(usdcAddr)) {
+    map.set(usdcAddr.toLowerCase(), chainId === 11155111 ? SEPOLIA_USDC_SELECTORS : ERC20_SELECTORS);
+  }
+  if (chainId === 1) {
+    map.set(ETH_USDC_MAINNET, ERC20_SELECTORS);
+    map.set(MORPHO_ORACLE_MAINNET, MORPHO_ORACLE_SELECTORS);
+    map.set(PERMIT2_MAINNET, PERMIT2_SELECTORS);
+    map.set(V4_STATE_VIEW_MAINNET, V4_STATE_VIEW_SELECTORS);
+    map.set(V2_FACTORY_MAINNET, V2_FACTORY_SELECTORS);
+    map.set(TOKEN_MESSENGER_V2_MAINNET, TOKEN_MESSENGER_SELECTORS);
+    map.set(MESSAGE_TRANSMITTER_V2_MAINNET, MESSAGE_TRANSMITTER_SELECTORS);
+    const bridgeAddrs = new Set<string>(MAINNET_BRIDGE_CALL_ADDRESSES);
+    addJsonAddresses(bridgeAddrs, env.BASE_BUY_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+    addJsonAddresses(bridgeAddrs, env.BASE_CORE_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+    addJsonAddresses(bridgeAddrs, env.BASE_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+    addJsonAddresses(bridgeAddrs, env.BSC_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+    addJsonAddresses(bridgeAddrs, env.SOLANA_BRIDGE_BINDINGS_JSON, [
+      "ethereumShareAdapter",
+      "ethereumBuyComposer",
+      "ethereumRedeemComposer",
+    ]);
+    for (const addr of bridgeAddrs) map.set(addr, BRIDGE_COMPOSER_SELECTORS);
+  }
+  return map;
+}
+
+function targetCallDataAllowed(
+  target: string,
+  data: string,
+  chainId: number | undefined,
+  allowedCallAddresses: ReadonlySet<string>,
+  selectorMap: ReadonlyMap<string, ReadonlySet<string>>,
+  depth = 0,
+): boolean {
+  if (!allowedCallAddresses.has(target)) return false;
+  if (data.length < 10) return false;
+  const selector = data.slice(0, 10).toLowerCase();
+  const hexData = data as Hex;
+  if (target === MULTICALL3_MAINNET) {
+    if (depth > 0) return false;
+    try {
+      const decoded = decodeFunctionData({abi: multicall3Abi, data: hexData});
+      if (decoded.functionName !== "aggregate3") return false;
+      const calls = decoded.args[0];
+      if (!Array.isArray(calls) || calls.length === 0 || calls.length > 64) return false;
+      return calls.every((c) => {
+        const innerTarget = c?.target?.toLowerCase();
+        const innerData = c?.callData;
+        if (
+          !innerTarget ||
+          innerTarget === MULTICALL3_MAINNET ||
+          innerTarget === TREASURY_SAFE_MAINNET ||
+          typeof innerData !== "string"
+        ) {
+          return false;
+        }
+        return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1);
+      });
+    } catch {
+      return false;
+    }
+  }
+  if (chainId === 1) {
+    if (target === TREASURY_SAFE_MAINNET) return treasurySafeCallAllowed(hexData, selector, depth);
+    if (target === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(hexData, selector);
+    if (target === MORPHO_IRM_MAINNET) return morphoIrmCallAllowed(hexData, selector);
+    if (target === V4_QUOTER_MAINNET) return v4QuoterCallAllowed(hexData, selector);
+    if (target === UNIVERSAL_ROUTER_MAINNET) return universalRouterCallAllowed(hexData, selector);
+    if (target === V4_POSITION_MANAGER_MAINNET) return v4PositionManagerCallAllowed(hexData, selector, depth);
+    if (target === V2_ROUTER_MAINNET) return v2RouterCallAllowed(hexData, selector);
+  }
+  const allowedSelectors = selectorMap.get(target);
+  if (!allowedSelectors) return false;
+  return allowedSelectors.has(selector);
+}
+
 function callShapeRefusal(
   params: unknown[] | undefined,
   chainId?: number,
   allowedCallAddresses?: ReadonlySet<string> | null,
+  customCallAllowlist = false,
 ): JsonRpcError | null {
   if (!params || params.length < 1 || params.length > 2) return {...ENTRY_REFUSALS.callShape};
   const [transaction, block] = params;
@@ -556,7 +1157,9 @@ function callShapeRefusal(
   if (hexData === null) return {...ENTRY_REFUSALS.callShape};
   if (transaction.gas !== undefined) {
     if (typeof transaction.gas !== "string" || !QUANTITY.test(transaction.gas)) return {...ENTRY_REFUSALS.callShape};
-    if (BigInt(transaction.gas) > RPC_PROXY_MAX_CALL_GAS) return {...ENTRY_REFUSALS.callShape};
+    const gas = BigInt(transaction.gas);
+    // CRV-FC-02: reject gas < 21_000n (including "0x0") and gas > 5_000_000n.
+    if (gas < RPC_PROXY_MIN_CALL_GAS || gas > RPC_PROXY_MAX_CALL_GAS) return {...ENTRY_REFUSALS.callShape};
   }
   if (params.length === 2 && !isBlockSpec(block, chainId)) {
     return {...ENTRY_REFUSALS.callShape};
@@ -566,8 +1169,13 @@ function callShapeRefusal(
     if (!allowedCallAddresses.has(target)) {
       return {...ENTRY_REFUSALS.callDisallowedTarget};
     }
-    if (target === MULTICALL3_MAINNET && !multicall3TargetsAllowed(hexData, allowedCallAddresses)) {
-      return {...ENTRY_REFUSALS.callDisallowedTarget};
+    const selectorMap = buildProtocolSelectorMap(chainId ?? CHAIN_ID);
+    // For custom caller-provided test allowlists with unknown synthetic addresses, enforce selector rules
+    // whenever the target is a known protocol/third-party contract; for default public chains, fail closed.
+    if (!customCallAllowlist || selectorMap.has(target) || target === MULTICALL3_MAINNET || target === TREASURY_SAFE_MAINNET || target === MORPHO_BLUE_MAINNET) {
+      if (!targetCallDataAllowed(target, hexData, chainId, allowedCallAddresses, selectorMap, 0)) {
+        return {...ENTRY_REFUSALS.callDisallowedTarget};
+      }
     }
   }
   return null;
@@ -591,8 +1199,8 @@ function storageShapeAllowed(params: unknown[] | undefined): boolean {
 }
 
 function defaultAllowedLogAddresses(chainId: number): ReadonlySet<string> | null {
-  if (chainId !== 1) return null;
-  const addresses = new Set<string>([MORPHO_BLUE_MAINNET]);
+  if (!PUBLIC_CHAINS.has(chainId)) return null;
+  const addresses = new Set<string>(chainId === 1 ? [MORPHO_BLUE_MAINNET] : []);
   for (const key of [
     "sUSDfr",
     "WaterfallEngine",
@@ -621,25 +1229,29 @@ function addJsonAddresses(out: Set<string>, raw: string | undefined, keys: reado
   }
 }
 
-/** Mainnet Ethereum contract allowlist for eth_call / eth_estimateGas (`CRV-WEB-05`). */
+/** Public Ethereum (mainnet & Sepolia) contract allowlist for eth_call / eth_estimateGas (`CRV-WEB-05`, `CRV-FC-02`). */
 export function defaultAllowedCallAddresses(
   chainId: number,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ReadonlySet<string> | null {
-  if (chainId !== 1) return null;
-  const addresses = new Set<string>(MAINNET_EXTRA_CALL_ADDRESSES);
-  for (const addr of Object.values(CONTRACTS)) {
+  if (!PUBLIC_CHAINS.has(chainId)) return null;
+  const addresses = new Set<string>(chainId === 1 ? MAINNET_EXTRA_CALL_ADDRESSES : [MULTICALL3_MAINNET]);
+  for (const name of [...Object.keys(PROTOCOL_CONTRACT_SELECTORS), "USDC"] as const) {
+    const addr = CONTRACTS[name as keyof typeof CONTRACTS];
     if (typeof addr === "string" && ADDRESS.test(addr)) addresses.add(addr.toLowerCase());
   }
-  addJsonAddresses(addresses, env.BASE_BUY_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
-  addJsonAddresses(addresses, env.BASE_CORE_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
-  addJsonAddresses(addresses, env.BASE_REDEEM_DEPLOYMENT_JSON, ["composer"]);
-  addJsonAddresses(addresses, env.BSC_REDEEM_DEPLOYMENT_JSON, ["composer"]);
-  addJsonAddresses(addresses, env.SOLANA_BRIDGE_BINDINGS_JSON, [
-    "ethereumShareAdapter",
-    "ethereumBuyComposer",
-    "ethereumRedeemComposer",
-  ]);
+  if (chainId === 1) {
+    addresses.add(ETH_USDC_MAINNET);
+    addJsonAddresses(addresses, env.BASE_BUY_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+    addJsonAddresses(addresses, env.BASE_CORE_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+    addJsonAddresses(addresses, env.BASE_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+    addJsonAddresses(addresses, env.BSC_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+    addJsonAddresses(addresses, env.SOLANA_BRIDGE_BINDINGS_JSON, [
+      "ethereumShareAdapter",
+      "ethereumBuyComposer",
+      "ethereumRedeemComposer",
+    ]);
+  }
   return addresses;
 }
 
@@ -682,13 +1294,13 @@ export function rpcProxyEntryRefusal(
     return null;
   }
   if (entry.method === "eth_call" || entry.method === "eth_estimateGas") {
-    const allowedCalls =
-      options?.allowedCallAddresses !== undefined
-        ? options.allowedCallAddresses
-        : chainId !== undefined
-          ? defaultAllowedCallAddresses(chainId)
-          : null;
-    return callShapeRefusal(entry.params, chainId, allowedCalls);
+    const customAllowlist = options?.allowedCallAddresses !== undefined;
+    const allowedCalls = customAllowlist
+      ? options.allowedCallAddresses
+      : chainId !== undefined
+        ? defaultAllowedCallAddresses(chainId)
+        : null;
+    return callShapeRefusal(entry.params, chainId, allowedCalls, customAllowlist);
   }
   if (entry.method === "eth_getStorageAt" && !storageShapeAllowed(entry.params)) {
     return {...ENTRY_REFUSALS.storageShape};
@@ -957,7 +1569,9 @@ export function checkRpcProxyRateLimit(
   maxPerMinute: number,
   now = Date.now(),
   env: Readonly<Record<string, string | undefined>> = process.env,
+  weight = 1,
 ): {allowed: boolean; retryAfterSec: number} {
+  const cost = Math.max(1, Math.min(RPC_PROXY_MAX_BATCH, Math.trunc(weight)));
   const clientKey = rpcProxyClientKey(request, env);
   const cutoff = now - RPC_PROXY_RATE_LIMIT_WINDOW_MS;
   if (!rpcProxyRateBuckets.has(clientKey) && rpcProxyRateBuckets.size >= RPC_PROXY_RATE_MAX_BUCKETS) {
@@ -974,15 +1588,15 @@ export function checkRpcProxyRateLimit(
   }
   const history = (rpcProxyRateBuckets.get(clientKey) ?? []).filter((ts) => ts > cutoff);
   rpcProxyRateBuckets.delete(clientKey);
-  if (history.length >= maxPerMinute) {
+  if (history.length + cost > maxPerMinute) {
     rpcProxyRateBuckets.set(clientKey, history);
-    const oldest = history[0]!;
+    const oldest = history[0] ?? now;
     return {
       allowed: false,
       retryAfterSec: Math.max(1, Math.ceil((oldest + RPC_PROXY_RATE_LIMIT_WINDOW_MS - now) / 1000)),
     };
   }
-  history.push(now);
+  for (let i = 0; i < cost; i++) history.push(now);
   rpcProxyRateBuckets.set(clientKey, history);
   return {allowed: true, retryAfterSec: 0};
 }
@@ -1064,6 +1678,26 @@ function upstreamEntry(value: unknown): {id: number; outcome: {result: unknown} 
   return {id: value.id, outcome: {result: value.result}};
 }
 
+/** CRV-FC-12: recursively inspect decoded JSON string values/keys so `\u00xx`-escaped secret echoes cannot slip past raw text checks. */
+function decodedJsonContainsSecret(value: unknown, secrets: readonly string[], depth = 0): boolean {
+  if (depth > 32 || value === null || value === undefined) return false;
+  if (typeof value === "string") {
+    const lower = value.toLowerCase();
+    return secrets.some((secret) => lower.includes(secret));
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => decodedJsonContainsSecret(item, secrets, depth + 1));
+  }
+  if (typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const keyLower = k.toLowerCase();
+      if (secrets.some((secret) => keyLower.includes(secret))) return true;
+      if (decodedJsonContainsSecret(v, secrets, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Forwards the admitted entries under the proxy's own ids (1..n), so a client's ids, duplicates
  * included, never decide how answers are matched, then restores the client's ids.
@@ -1086,7 +1720,10 @@ async function forward(
   }
   if (!answer.ok) return answer;
   const answerLower = answer.text.toLowerCase();
-  if (upstream.secrets.some((secret) => answerLower.includes(secret))) {
+  if (
+    upstream.secrets.some((secret) => answerLower.includes(secret)) ||
+    decodedJsonContainsSecret(answer.body, upstream.secrets)
+  ) {
     logFailure("upstream_echoed_its_url");
     return {ok: false, failure: "upstreamInvalid"};
   }
@@ -1129,7 +1766,8 @@ export type RpcProxyOptions = {
 export async function handleRpcProxyRequest(request: Request, options: RpcProxyOptions = {}): Promise<Response> {
   if (request.method !== "POST") return failure("methodNotAllowed");
   if (!rpcProxyOriginAllowed(request)) return failure("foreignOrigin");
-  const rateLimit = checkRpcProxyRateLimit(request, options.rateLimitMaxPerMinute ?? RPC_PROXY_DEFAULT_RATE_LIMIT_MAX);
+  const maxPerMinute = options.rateLimitMaxPerMinute ?? RPC_PROXY_DEFAULT_RATE_LIMIT_MAX;
+  const rateLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), process.env, 1);
   if (!rateLimit.allowed) return failure("proxyRateLimited", undefined, rateLimit.retryAfterSec);
 
   const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -1165,6 +1803,11 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     if (!entry) return failure("invalidRequest");
     entries.push(entry);
   }
+  // CRV-FC-14: charge fallback rate limit proportional to batch entry count (entry #1 was charged above).
+  if (entries.length > 1) {
+    const batchLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), process.env, entries.length - 1);
+    if (!batchLimit.allowed) return failure("proxyRateLimited", undefined, batchLimit.retryAfterSec);
+  }
 
   const chainId = options.chainId ?? CHAIN_ID;
   const allowedLogAddresses =
@@ -1177,7 +1820,11 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
       : defaultAllowedCallAddresses(chainId);
   let fullBlockCount = 0;
   const refusals = entries.map((entry) => {
-    const refusal = rpcProxyEntryRefusal(entry, {allowedLogAddresses, allowedCallAddresses, chainId});
+    const refusal = rpcProxyEntryRefusal(entry, {
+      allowedLogAddresses,
+      ...(options.allowedCallAddresses !== undefined ? {allowedCallAddresses} : {}),
+      chainId,
+    });
     if (refusal) return refusal;
     if (entry.method === "eth_getBlockByNumber" && entry.params?.[1] === true) {
       fullBlockCount += 1;
@@ -1187,18 +1834,18 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   if (fullBlockCount > RPC_PROXY_MAX_FULL_BLOCKS_PER_BATCH) {
     return failure("tooManyFullBlocks", {entries, refusals, asBatch});
   }
-  const DEFAULT_MAINNET_CALL_GAS = `0x${RPC_PROXY_MAX_CALL_GAS.toString(16)}`;
+  const DEFAULT_PUBLIC_CALL_GAS = `0x${RPC_PROXY_MAX_CALL_GAS.toString(16)}`;
   const admitted = entries
     .filter((_, index) => refusals[index] === null)
     .map((entry) => {
       if (
-        chainId === 1 &&
+        PUBLIC_CHAINS.has(chainId) &&
         (entry.method === "eth_call" || entry.method === "eth_estimateGas") &&
         entry.params &&
         isPlainObject(entry.params[0]) &&
         entry.params[0].gas === undefined
       ) {
-        const nextParams = [{...entry.params[0], gas: DEFAULT_MAINNET_CALL_GAS}, ...entry.params.slice(1)];
+        const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
         return {...entry, params: nextParams};
       }
       return entry;

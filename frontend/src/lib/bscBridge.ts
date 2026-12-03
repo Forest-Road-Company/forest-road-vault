@@ -31,6 +31,9 @@ export const MAINNET_SHARE_BRIDGE = {
   adapter: getAddress("0x9022D706D15273865DbF3deAa34d0DdC465524aB"),
 } as const;
 
+/** Immutable ERC1967Proxy runtime code hash of the Ethereum mainnet sUSDfr Vault (`bsc-bridge/deployments/bsc-mainnet.json`, `CRV-FC-08`). */
+export const MAINNET_VAULT_PROXY_CODE_HASH: Hex = "0xc935d7fce89600f808e1ee0728689f34cf1b9aa6d7163bdf56db81bd6350cf32";
+
 export const BSC_ASSETS = {
   USDC: {token: getAddress("0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"), pool: getAddress("0x962Bd449E630b0d928f308Ce63f1A21F02576057"), ethereumPool: getAddress("0xc026395860Db2d07ee33e05fE50ed7bD583189C7"), ethereumToken: BRIDGE.usdc, decimals: 18},
   USDT: {token: getAddress("0x55d398326f99059fF775485246999027B3197955"), pool: getAddress("0x138EB30f73BC423c6455C53df6D89CB01d9eBc63"), ethereumPool: getAddress("0x933597a323Eb81cAe705C5bC29985172fd5A3973"), ethereumToken: BRIDGE.usdt, decimals: 18},
@@ -102,6 +105,7 @@ export const BRIDGE_VIEW_ABI = parseAbi([
   "function convertToShares(uint256 assets) view returns (uint256)",
   "function convertToAssets(uint256 shares) view returns (uint256)",
   "function previewDeposit(uint256 assets) view returns (uint256)",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
   "function poolKey() view returns ((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks))",
   "function poolManager() view returns (address)", "function vault() view returns (address)",
   "function usdc() view returns (address)", "function tokenOut() view returns (address)",

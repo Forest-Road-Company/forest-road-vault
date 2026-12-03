@@ -429,6 +429,8 @@ let sharedState: SharedWalletSnapshot = {
 let sharedProvider: SolanaProviderLike | null = null;
 let sharedCleanup: (() => void) | null = null;
 let sharedGen = 0;
+let sharedConnectionGen = 0;
+const pendingDisconnectCount = new WeakMap<SolanaProviderLike, number>();
 const storeSubscribers = new Set<() => void>();
 
 function emitShared(): void {
@@ -447,6 +449,7 @@ function clearSharedListeners(): void {
 
 function resetSharedConnection(error: string | null = null): void {
   sharedProvider = null;
+  sharedConnectionGen += 1;
   clearSharedListeners();
   setShared({
     walletPubkey: null,
@@ -457,11 +460,11 @@ function resetSharedConnection(error: string | null = null): void {
   });
 }
 
-function attachSharedListeners(provider: SolanaProviderLike): void {
+function attachSharedListeners(provider: SolanaProviderLike, connectionGen: number): void {
   clearSharedListeners();
   if (typeof provider.on !== "function") return;
   const onAccountChanged = (nextKey?: SolanaPublicKeyLike | null) => {
-    if (sharedProvider !== provider) return;
+    if (sharedProvider !== provider || sharedConnectionGen !== connectionGen) return;
     sharedGen += 1;
     try {
       const raw = readPubkeyString(nextKey);
@@ -477,7 +480,10 @@ function attachSharedListeners(provider: SolanaProviderLike): void {
     }
   };
   const onDisconnect = () => {
-    if (sharedProvider !== provider) return;
+    if (sharedProvider !== provider || sharedConnectionGen !== connectionGen) return;
+    // CRV-FC-14: Ignore a delayed disconnect event emitted by an earlier in-flight disconnect() on the same provider.
+    const pending = pendingDisconnectCount.get(provider) ?? 0;
+    if (pending > 0) return;
     sharedGen += 1;
     resetSharedConnection(null);
   };
@@ -552,8 +558,9 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
       if (!rawKey) throw new Error("Wallet did not return a public key.");
       const validated = solanaPubkey(rawKey, "wallet");
       const derivedAta = deriveSolanaUsdcAta(validated);
+      const connectionGen = ++sharedConnectionGen;
       sharedProvider = detected.provider;
-      attachSharedListeners(detected.provider);
+      attachSharedListeners(detected.provider, connectionGen);
       setShared({
         walletPubkey: validated,
         usdcAta: derivedAta,
@@ -574,10 +581,16 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
     sharedGen += 1;
     const target = sharedProvider;
     resetSharedConnection(null);
+    if (!target) return;
+    pendingDisconnectCount.set(target, (pendingDisconnectCount.get(target) ?? 0) + 1);
     try {
-      await target?.disconnect();
+      await target.disconnect();
     } catch {
       // Local state is already cleared even if provider disconnect throws.
+    } finally {
+      const remaining = (pendingDisconnectCount.get(target) ?? 1) - 1;
+      if (remaining <= 0) pendingDisconnectCount.delete(target);
+      else pendingDisconnectCount.set(target, remaining);
     }
   }, []);
 

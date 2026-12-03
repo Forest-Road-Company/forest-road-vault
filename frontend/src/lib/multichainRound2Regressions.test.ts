@@ -18,6 +18,7 @@ import {PublicKey} from "@solana/web3.js";
 import {
   BASE_BRIDGE,
   BASE_COMPOSER_WRITE_ABI,
+  BASE_MAINNET_PIN,
   baseBuyHookData,
   baseDepositHookData,
   baseRecipientWord,
@@ -45,11 +46,6 @@ import {GET as getBaseRedeemStatus, POST as postBaseRedeemStatus} from "@/app/ap
 import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 
 const A1 = getAddress("0x1000000000000000000000000000000000000001");
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
 const A7 = getAddress("0x7000000000000000000000000000000000000007");
 const OWNER = getAddress("0x9999999999999999999999999999999999999999");
 
@@ -59,7 +55,6 @@ const H3 = keccak256("0x33");
 const H4 = keccak256("0x44");
 const H5 = keccak256("0x55");
 const H6 = keccak256("0x66");
-const H7 = keccak256("0x77");
 const TX_HASH = `0x${"ab".repeat(32)}` as Hex;
 const ATTESTATION = `0x${"cc".repeat(130)}` as Hex;
 
@@ -108,19 +103,32 @@ function buildCctpV2Message(opts: {
 }
 
 const BUY_BINDINGS = {
-  adapter: BASE_BRIDGE.ethereumShareAdapter,
-  oft: A1,
-  buyComposer: A2,
-  depositComposer: A3,
-  curvePool: A4,
-  curveAdapter: A5,
-  usdcIndex: 0 as const,
-  susdfrIndex: 1 as const,
-  stakeRouteId: "1",
-  ethereumStartBlock: "24000000",
-  baseStartBlock: "25000000",
-  codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+  adapter: BASE_MAINNET_PIN.adapter,
+  oft: BASE_MAINNET_PIN.oft,
+  buyComposer: BASE_MAINNET_PIN.buyComposer,
+  depositComposer: BASE_MAINNET_PIN.depositComposer,
+  curvePool: BASE_MAINNET_PIN.curvePool,
+  curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+  usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+  susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+  stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+  baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+  codeHashes: {
+    adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+    oft: BASE_MAINNET_PIN.codeHashes.oft,
+    buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+    depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+    curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+    curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+  },
 };
+
+const REDEEM_DEPLOYMENT_JSON = JSON.stringify({
+  composer: BASE_MAINNET_PIN.redeemComposer,
+  composerCodeHash: BASE_MAINNET_PIN.codeHashes.redeemComposer,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -135,10 +143,7 @@ describe("Round 2 Critical & High Base regressions", () => {
     vi.stubEnv("NEXT_PUBLIC_BASE_BUY", "true");
     vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
     vi.stubEnv("BASE_BUY_DEPLOYMENT_JSON", JSON.stringify(BUY_BINDINGS));
-    vi.stubEnv(
-      "BASE_REDEEM_DEPLOYMENT_JSON",
-      JSON.stringify({composer: A6, composerCodeHash: H7, ethereumStartBlock: "24000000"}),
-    );
+    vi.stubEnv("BASE_REDEEM_DEPLOYMENT_JSON", REDEEM_DEPLOYMENT_JSON);
     vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth-r2c1.invalid");
     vi.stubEnv("BASE_RPC_URL", "https://base-r2c1.invalid");
 
@@ -149,8 +154,8 @@ describe("Round 2 Critical & High Base regressions", () => {
       sourceDomain: 6,
       destDomain: 0,
       sender: OWNER,
-      recipient: A3,
-      destinationCaller: A3,
+      recipient: BASE_MAINNET_PIN.depositComposer,
+      destinationCaller: BASE_MAINNET_PIN.depositComposer,
       finalityThresholdExecuted: 1000,
       expirationBlock: 26_510_000n,
       amount: 100_000_000n,
@@ -217,7 +222,7 @@ describe("Round 2 Critical & High Base regressions", () => {
     const redeemMsg = buildCctpV2Message({
       sourceDomain: 0,
       destDomain: 6,
-      sender: A6,
+      sender: BASE_MAINNET_PIN.redeemComposer,
       recipient: OWNER,
       destinationCaller: zeroAddress,
       finalityThresholdExecuted: 1000,
@@ -298,7 +303,7 @@ describe("Round 2 Critical & High Base regressions", () => {
       NEXT_PUBLIC_BASE_REDEEM: "true",
       BASE_CURVE_ENABLED: "true",
       BASE_BUY_DEPLOYMENT_JSON: JSON.stringify(BUY_BINDINGS),
-      BASE_REDEEM_DEPLOYMENT_JSON: JSON.stringify({composer: A6, composerCodeHash: H7, ethereumStartBlock: "24000000"}),
+      BASE_REDEEM_DEPLOYMENT_JSON: REDEEM_DEPLOYMENT_JSON,
       BASE_RPC_URL: "https://base-redeem-only.invalid",
     });
     const lower = new Set(targets.map((t) => t.toLowerCase()));
@@ -308,13 +313,17 @@ describe("Round 2 Critical & High Base regressions", () => {
 
   it("refuses Base 1:1 primary mint quotes when reserves.idleCustodyShortfall() > 0n (R2-L8)", async () => {
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
-    const head: BridgeHead = {number: 26_000_000n, hash: H1, timestamp: nowSec};
+    const head: BridgeHead = {number: 26_500_000n, hash: H1, timestamp: nowSec};
+    const mockBindings = {
+      ...BUY_BINDINGS,
+      codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+    };
     const ethReader: BridgeReader = {
       chainId: 1,
       block: async () => head,
       code: async (addr) => {
-        if (addr.toLowerCase() === BUY_BINDINGS.adapter.toLowerCase()) return "0x11";
-        if (addr.toLowerCase() === BUY_BINDINGS.depositComposer.toLowerCase()) return "0x44";
+        if (addr.toLowerCase() === mockBindings.adapter.toLowerCase()) return "0x11";
+        if (addr.toLowerCase() === mockBindings.depositComposer.toLowerCase()) return "0x44";
         return "0x6000";
       },
       read: async <T,>(address: Address, _abi: Abi, fn: string): Promise<T> => {
@@ -325,7 +334,7 @@ describe("Round 2 Critical & High Base regressions", () => {
         if (fn === "backingDeficit") return 0n as T;
         if (fn === "idleCustodyShortfall") return 5_000_000n as T; // Non-zero shortfall must block mint!
         if (fn === "requireAccrualFresh") return undefined as T;
-        if (fn === "peers") return baseRecipientWord(BUY_BINDINGS.oft) as T;
+        if (fn === "peers") return baseRecipientWord(mockBindings.oft) as T;
         if (fn === "token") return BASE_BRIDGE.vault as T;
         if (fn === "decimals") return 24 as T;
         if (fn === "sharedDecimals") return 6 as T;
@@ -336,13 +345,14 @@ describe("Round 2 Critical & High Base regressions", () => {
         throw new Error(`Unexpected ETH read ${address}.${fn}`);
       },
     };
+    const baseHead: BridgeHead = {number: 64_000_000n, hash: H2, timestamp: nowSec};
     const baseReader: BridgeReader = {
       chainId: 8453,
-      block: async () => head,
-      code: async (addr) => (addr.toLowerCase() === BUY_BINDINGS.oft.toLowerCase() ? "0x22" : "0x6000"),
+      block: async () => baseHead,
+      code: async (addr) => (addr.toLowerCase() === mockBindings.oft.toLowerCase() ? "0x22" : "0x6000"),
       read: async <T,>(_addr: Address, _abi: Abi, fn: string): Promise<T> => {
         if (fn === "paused" || fn === "isBlocked") return false as T;
-        if (fn === "peers") return baseRecipientWord(BUY_BINDINGS.adapter) as T;
+        if (fn === "peers") return baseRecipientWord(mockBindings.adapter) as T;
         if (fn === "decimals") return 18 as T;
         if (fn === "sharedDecimals") return 6 as T;
         if (fn === "inboundCapacity") return [10n ** 24n, 10n ** 24n] as T;
@@ -360,7 +370,7 @@ describe("Round 2 Critical & High Base regressions", () => {
       finality: "standard",
     };
     await expect(
-      prepareBaseCctpBuyQuote(BUY_BINDINGS, input, ethReader, baseReader, {primaryMintEnabled: true}),
+      prepareBaseCctpBuyQuote(mockBindings, input, ethReader, baseReader, {primaryMintEnabled: true}),
     ).rejects.toThrow(/custody/i);
   });
 });

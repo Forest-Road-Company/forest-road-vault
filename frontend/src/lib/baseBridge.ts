@@ -505,8 +505,38 @@ export function baseBindingId(bindings: BaseBridgeBindings): Hex {
 }
 
 /**
+ * Frozen Base mainnet deployment pin (`contracts/deployments/8453-base-mainnet.json`, `CRV-FC-03`).
+ * Every runtime Base deployment parser pins all addresses, code hashes, indices, route IDs, and start blocks
+ * against this constant so a tampered `/api/base/*` response or env override cannot redirect Step-2 execution.
+ */
+export const BASE_MAINNET_PIN = {
+  adapter: getAddress("0x9022D706D15273865DbF3deAa34d0DdC465524aB"),
+  oft: getAddress("0xf98B646c34964d8E0571B7b60b486973ACeE0f63"),
+  buyComposer: getAddress("0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f"),
+  depositComposer: getAddress("0x128F22B3B25D167e6a4712BCAA275d9A62C074F1"),
+  curvePool: getAddress("0xe2E00C00909e0850BF2b0521379fDf394718D240"),
+  curveAdapter: getAddress("0xde6dDBFEbbEe79B5261A728d227ab3068fb21794"),
+  redeemComposer: getAddress("0x035297Eff0e3512353CE14603aD5D058D6A208c8"),
+  usdcIndex: 0 as const,
+  susdfrIndex: 1 as const,
+  stakeRouteId: "2",
+  ethereumStartBlock: "26497733",
+  baseStartBlock: "63983892",
+  codeHashes: {
+    adapter: "0x767d38fb6b075d6d60fd96e0be314aaea562a74b8136cb3a04199696732f11fb" as Hex,
+    oft: "0x89e4c000bd11a3d0b41a7636b5ae01b35dc62f164c7183315082f14d0706a98e" as Hex,
+    buyComposer: "0x6ff104ce89b3417202c43a261f6a4d6dc4810d93688971e03c7675d9d49fce73" as Hex,
+    depositComposer: "0x9ebfe84daf93352dbd57270094d9269831da74a055f5c56c44e777264884b0c4" as Hex,
+    curvePool: "0x51fe610e8de2bd66224392ae210d9123c9514ed82e5ee3d7b788558a941301fc" as Hex,
+    curveAdapter: "0xfee3c66bb1650e9da2d9139db3d2dbdaf079643ba322e691f017df7007e6ad53" as Hex,
+    redeemComposer: "0xecc938f263e6764947519db5ee36028a11b03cd81387f55d2408bc50ae52171d" as Hex,
+  },
+} as const;
+
+/**
  * Parses Phase-1 core Base bindings (`adapter`, `oft`, start blocks, and code hashes) without requiring
- * Phase-2 Curve pool or buy/deposit composer addresses (`WEB-E01`). Also validates full Phase-2 payloads cleanly.
+ * Phase-2 Curve pool or buy/deposit composer addresses (`WEB-E01`). Pins every address, code hash, and
+ * start block against `BASE_MAINNET_PIN` (`CRV-FC-03`).
  */
 export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -515,8 +545,8 @@ export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
   const v = value as Record<string, unknown>;
   const adapter = baseAddress(v.adapter, "adapter");
   const oft = baseAddress(v.oft, "oft");
-  if (adapter.toLowerCase() !== BASE_BRIDGE.ethereumShareAdapter.toLowerCase()) {
-    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_BRIDGE.ethereumShareAdapter}.`);
+  if (adapter.toLowerCase() !== BASE_MAINNET_PIN.adapter.toLowerCase()) {
+    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_MAINNET_PIN.adapter}.`);
   }
   const optionalNames = ["buyComposer", "depositComposer", "curvePool", "curveAdapter"] as const;
   const optional: Partial<Record<typeof optionalNames[number], Address>> = {};
@@ -540,6 +570,20 @@ export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
   const ethStart = baseUint(v.ethereumStartBlock, "Ethereum start block", 64);
   const baseStart = baseUint(v.baseStartBlock, "Base start block", 64);
   if (ethStart === 0n || baseStart === 0n) throw new Error("Base bridge start blocks must be greater than zero.");
+  if (oft.toLowerCase() !== BASE_MAINNET_PIN.oft.toLowerCase()) {
+    throw new Error(`Base sUSDfr OFT must equal pinned ${BASE_MAINNET_PIN.oft}.`);
+  }
+  for (const k of optionalNames) {
+    if (optional[k] && optional[k]!.toLowerCase() !== BASE_MAINNET_PIN[k].toLowerCase()) {
+      throw new Error(`Base ${k} must equal pinned ${BASE_MAINNET_PIN[k]}.`);
+    }
+  }
+  if (adapterHash !== BASE_MAINNET_PIN.codeHashes.adapter || oftHash !== BASE_MAINNET_PIN.codeHashes.oft) {
+    throw new Error("Base core runtime code hashes do not match the pinned Base mainnet manifest.");
+  }
+  if (ethStart.toString() !== BASE_MAINNET_PIN.ethereumStartBlock || baseStart.toString() !== BASE_MAINNET_PIN.baseStartBlock) {
+    throw new Error("Base bridge start blocks do not match the pinned Base mainnet manifest.");
+  }
   return {
     adapter,
     oft,
@@ -550,7 +594,7 @@ export function parseBaseCoreBindings(value: unknown): BaseCoreBindings {
   };
 }
 
-/** Parses and validates Base bridge + Curve deployment JSON. Refuses missing, unpinned adapter, overlapping, or duplicate codeHash entries. */
+/** Parses and validates Base bridge + Curve deployment JSON. Pins every address, code hash, index, route ID, and start block to `BASE_MAINNET_PIN` (`CRV-FC-03`). */
 export function parseBaseBindings(value: unknown): BaseBridgeBindings {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Base bridge deployment bindings are unavailable.");
@@ -558,8 +602,8 @@ export function parseBaseBindings(value: unknown): BaseBridgeBindings {
   const v = value as Record<string, unknown>;
   const names = ["adapter", "oft", "buyComposer", "depositComposer", "curvePool", "curveAdapter"] as const;
   const addresses = Object.fromEntries(names.map((k) => [k, baseAddress(v[k], k)])) as Pick<BaseBridgeBindings, typeof names[number]>;
-  if (addresses.adapter.toLowerCase() !== BASE_BRIDGE.ethereumShareAdapter.toLowerCase()) {
-    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_BRIDGE.ethereumShareAdapter}.`);
+  if (addresses.adapter.toLowerCase() !== BASE_MAINNET_PIN.adapter.toLowerCase()) {
+    throw new Error(`Base Ethereum share adapter must equal pinned ${BASE_MAINNET_PIN.adapter}.`);
   }
   const canonical = new Set(BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()));
   const all = Object.values(addresses).map((a) => a.toLowerCase());
@@ -583,6 +627,23 @@ export function parseBaseBindings(value: unknown): BaseBridgeBindings {
   const ethStart = baseUint(v.ethereumStartBlock, "Ethereum start block", 64);
   const baseStart = baseUint(v.baseStartBlock, "Base start block", 64);
   if (ethStart === 0n || baseStart === 0n) throw new Error("Base bridge start blocks must be greater than zero.");
+  for (const k of names) {
+    if (addresses[k].toLowerCase() !== BASE_MAINNET_PIN[k].toLowerCase()) {
+      throw new Error(`Base ${k} must equal pinned ${BASE_MAINNET_PIN[k]}.`);
+    }
+    if (codeHashes[k] !== BASE_MAINNET_PIN.codeHashes[k]) {
+      throw new Error(`Base ${k} code hash does not match the pinned Base mainnet manifest.`);
+    }
+  }
+  if (v.usdcIndex !== BASE_MAINNET_PIN.usdcIndex || v.susdfrIndex !== BASE_MAINNET_PIN.susdfrIndex) {
+    throw new Error("Base Curve coin indices do not match the pinned Base mainnet manifest.");
+  }
+  if (stakeRouteId.toString() !== BASE_MAINNET_PIN.stakeRouteId) {
+    throw new Error("Base stake route id does not match the pinned Base mainnet manifest.");
+  }
+  if (ethStart.toString() !== BASE_MAINNET_PIN.ethereumStartBlock || baseStart.toString() !== BASE_MAINNET_PIN.baseStartBlock) {
+    throw new Error("Base bridge start blocks do not match the pinned Base mainnet manifest.");
+  }
   return {
     ...addresses,
     codeHashes,
@@ -610,10 +671,10 @@ export function baseRedeemComposerOverlaps(composer: Address, bindings: BaseCore
   return taken.has(composer.toLowerCase());
 }
 
-/** Pinned Ethereum mainnet Base CCTP V2 composers (fallback allowlist for Step-2 tracking when `/api/base/buy` is paused). */
+/** Pinned Ethereum mainnet Base CCTP V2 composers (single source of truth for Step-2 tracking). */
 export const BASE_PINNED_BUY_COMPOSERS: readonly Address[] = [
-  getAddress("0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f"),
-  getAddress("0x128F22B3B25D167e6a4712BCAA275d9A62C074F1"),
+  BASE_MAINNET_PIN.buyComposer,
+  BASE_MAINNET_PIN.depositComposer,
 ];
 
 /** Formats an ETH wei fee with bounded fractional precision without ever truncating integer ETH digits. */
@@ -637,10 +698,15 @@ export type VerifiedBaseBuyCctpMessage = {
 
 /**
  * Browser-side validation of a Base (domain 6) -> Ethereum (domain 0) CCTP V2 `MessageV2`/`BurnMessageV2`
- * payload before executing Step-2 `execute`, `refundToBase`, or `recoverViaCctp` on Ethereum (`CRV-WEB-02`).
+ * payload before executing Step-2 `execute`, `refundToBase`, or `recoverViaCctp` on Ethereum (`CRV-WEB-02`, `CRV-FC-03`).
  */
 export function assertBaseBuyCctpMessage(messageHex: Hex, expectedComposer: Address): VerifiedBaseBuyCctpMessage {
   const composer = baseAddress(expectedComposer, "composer");
+  const isBuyComposer = composer.toLowerCase() === BASE_MAINNET_PIN.buyComposer.toLowerCase();
+  const isDepositComposer = composer.toLowerCase() === BASE_MAINNET_PIN.depositComposer.toLowerCase();
+  if (!isBuyComposer && !isDepositComposer) {
+    throw new Error("Target Ethereum composer is not in the pinned Base mainnet deployment.");
+  }
   if (typeof messageHex !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(messageHex)) {
     throw new Error("Invalid Base CCTP message bytes.");
   }
@@ -702,6 +768,12 @@ export function assertBaseBuyCctpMessage(messageHex: Hex, expectedComposer: Addr
   const decodedHook = decodeBaseCctpHookData(hookData);
   if (!decodedHook || decodedHook.minShares24 <= 0n || decodedHook.deadline <= 0n) {
     throw new Error("Base CCTP message hookData failed validation.");
+  }
+  if (isBuyComposer && (decodedHook.route !== "stake" || decodedHook.routeId !== BigInt(BASE_MAINNET_PIN.stakeRouteId))) {
+    throw new Error("Base CCTP buy composer message hookData route does not match pinned buy composer.");
+  }
+  if (isDepositComposer && decodedHook.route !== "mint") {
+    throw new Error("Base CCTP deposit composer message hookData route does not match pinned deposit composer.");
   }
   return {nonce, amountUsdc, finalityThresholdExecuted, hookData, decodedHook};
 }

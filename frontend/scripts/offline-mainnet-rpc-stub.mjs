@@ -1,5 +1,21 @@
 // Strictly offline JSON-RPC stub used only by verify-base-mainnet-build-offline.mjs.
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+
 const ALLOWED_HOST = "sentinel-upstream.invalid";
+const RUNTIMES_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "contracts",
+  "deployments",
+  "fixtures",
+  "offline-multichain-runtimes.json",
+);
+const OFFLINE_RUNTIMES = fs.existsSync(RUNTIMES_PATH)
+  ? JSON.parse(fs.readFileSync(RUNTIMES_PATH, "utf8"))
+  : {};
 
 globalThis.fetch = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
@@ -22,7 +38,10 @@ globalThis.fetch = async (input, init) => {
     let result = null;
     if (method === "eth_chainId") result = isBaseL2 ? "0x2105" : isBsc ? "0x38" : "0x1";
     else if (method === "eth_blockNumber") result = isBaseL2 ? "0x4000000" : isBsc ? "0x8500000" : "0x1a00000";
-    else if (method === "eth_getCode") result = "0x6000";
+    else if (method === "eth_getCode") {
+      const target = Array.isArray(item?.params) ? String(item.params[0] ?? "").toLowerCase() : "";
+      result = OFFLINE_RUNTIMES[target] ?? "0x6000";
+    }
     else if (method === "eth_getLogs") result = [];
     else if (method === "eth_call") result = `0x${"0".repeat(64)}`;
     else if (method === "getGenesisHash") result = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";

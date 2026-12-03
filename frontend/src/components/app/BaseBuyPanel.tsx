@@ -175,6 +175,8 @@ export function BaseBuyPanel({
   }, [active]);
   useEffect(() => {
     generation.current++;
+    submitGenRef.current++;
+    submittingRef.current = false;
     quoteAbortRef.current?.abort();
   }, [owner, chainId]);
   useEffect(() => {
@@ -208,7 +210,7 @@ export function BaseBuyPanel({
       window.removeEventListener("frv-base-buy-change", onLocalChange);
     };
   }, [owner]);
-  useEffect(() => () => { quoteAbortRef.current?.abort(); }, []);
+  useEffect(() => () => { submitGenRef.current++; quoteAbortRef.current?.abort(); }, []);
 
   useEffect(() => {
     if (!requestKey) return;
@@ -407,6 +409,7 @@ export function BaseBuyPanel({
           outputDecimals: 18,
           outputSymbol: "sUSDfr",
           nativeFeeWei: q.returnNativeFeeWei,
+          nativeSymbol: "ETH" as const,
           grossOutUsd18: sharesToUsd18(q.expectedBaseShares18, refSharePrice18),
           feeUsd18: nativeFeeUsd18 + maxFeeUsd18,
           feeAlreadyInGrossUsd18: maxFeeUsd18,
@@ -422,8 +425,12 @@ export function BaseBuyPanel({
                 outputDecimals: curve.tokenOutDecimals,
                 outputSymbol: curve.tokenOutSymbol,
                 nativeFeeWei: 0n,
+                nativeSymbol: "ETH",
                 grossOutUsd18: sharesToUsd18(curve.expectedOut, refSharePrice18),
                 feeUsd18: 0n,
+                priceImpactBps: curve.priceImpactBps,
+                poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
+                depthUtilizationBps: curve.depthUtilizationBps,
               }
             : null,
           stake: cctpFact(stake),

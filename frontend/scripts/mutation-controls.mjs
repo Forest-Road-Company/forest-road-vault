@@ -686,7 +686,7 @@ export const cases = [
     name: "BSC redemption accepts a contract wallet",
     file: "src/lib/bscRedeemQuote.ts", testFile: "src/lib/bscRedeemQuote.test.ts",
     test: "refuses a smart-contract or delegated wallet on BNB Chain",
-    needle: '  requireThat(!accountCode || accountCode === "0x", ', replacement: "  requireThat(true, ",
+    needle: '(!bscAccountCode || bscAccountCode === "0x") && (!ethAccountCode || ethAccountCode === "0x"),', replacement: "true,",
   },
   {
     name: "BSC redemption browser accepts an altered compose message",

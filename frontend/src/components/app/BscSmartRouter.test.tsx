@@ -6,7 +6,7 @@ import {buildCurveSwapCalldata, curveMinOut} from "@/lib/baseBridge";
 import {BSC_ASSETS} from "@/lib/bscBridge";
 import {bridgeJson, prepareBscBuy} from "@/lib/bscBuyQuote";
 import {BSC_CURVE_MAINNET} from "@/lib/bscCurvePool";
-import {rankSmartRoutes} from "@/lib/chainSmartRouter";
+import {computeDepthUtilizationBps, computePriceImpactBps, rankSmartRoutes, sharesToUsd18} from "@/lib/chainSmartRouter";
 import {ALICE, FixtureReader, NOW, fixtureBindings} from "@/test/fixtures/bscBridge";
 import {COMPOSER} from "@/test/fixtures/bscRedeem";
 
@@ -109,24 +109,30 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
       minDy: curveMin,
       receiver: ALICE,
     });
+    const oracleRate18 = 1_046_955_000_000_000_000n;
+    const poolOutBalance = 955n * 10n ** 18n;
     const curveQuote = {
       version: 1, chainId: 56, direction: "buy", account: ALICE,
       pool: BSC_CURVE_MAINNET.pool, adapter: BSC_CURVE_MAINNET.adapter,
       tokenIn: BSC_ASSETS.USDT.token, tokenOut: bindings.oft,
       tokenInDecimals: 18, tokenOutDecimals: 18, tokenInSymbol: "USDT", tokenOutSymbol: "sUSDfr",
       i: 0, j: 1, amountIn: amount, expectedOut: curveOut, minOut: curveMin, slippageBps: 5n,
-      oracleRate18: 1_046_955_000_000_000_000n,
-      poolInBalance: 1_000n * 10n ** 18n, poolOutBalance: 955n * 10n ** 18n,
-      poolOutLiquidityUsd18: 1_000n * 10n ** 18n, poolFeeBps: 4, priceImpactBps: -4, depthUtilizationBps: 500,
+      oracleRate18,
+      poolInBalance: 1_000n * 10n ** 18n, poolOutBalance,
+      poolOutLiquidityUsd18: sharesToUsd18(poolOutBalance, oracleRate18), poolFeeBps: 4,
+      priceImpactBps: computePriceImpactBps(sharesToUsd18(curveOut, oracleRate18), amount),
+      depthUtilizationBps: computeDepthUtilizationBps(curveOut, poolOutBalance),
       calldata: curveCall.data,
       block: {number: 136_803_600n, hash: `0x${"44".repeat(32)}`, timestamp: BigInt(Math.floor(NOW / 1000))},
       createdAt: NOW, expiresAt: NOW + 30_000,
     };
+    const bscFixture = new FixtureReader(56, bindings);
+    bscFixture.set(BSC_ASSETS.USDT.pool, "quoteSend", {nativeFee: 5n * 10n ** 15n, lzTokenFee: 0n});
     const directQuote = await prepareBscBuy(
       bindings,
       {account: ALICE, asset: "USDT", route: "direct", amount, slippageBps: 5n},
       new FixtureReader(1, bindings),
-      new FixtureReader(56, bindings),
+      bscFixture,
       () => NOW,
     );
     const ranking = rankSmartRoutes(
@@ -195,15 +201,19 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
       minDy: curveMin,
       receiver: ALICE,
     });
+    const sellOracleRate18 = 1_046_955_000_000_000_000n;
+    const sellPoolOutBalance = 1_000n * 10n ** 18n;
     const curveQuote = {
       version: 1, chainId: 56, direction: "sell", account: ALICE,
       pool: BSC_CURVE_MAINNET.pool, adapter: BSC_CURVE_MAINNET.adapter,
       tokenIn: bindings.oft, tokenOut: BSC_ASSETS.USDT.token,
       tokenInDecimals: 18, tokenOutDecimals: 18, tokenInSymbol: "sUSDfr", tokenOutSymbol: "USDT",
       i: 1, j: 0, amountIn: amount, expectedOut: curveOut, minOut: curveMin, slippageBps: 50n,
-      oracleRate18: 1_046_955_000_000_000_000n,
-      poolInBalance: 955n * 10n ** 18n, poolOutBalance: 1_000n * 10n ** 18n,
-      poolOutLiquidityUsd18: 1_000n * 10n ** 18n, poolFeeBps: 4, priceImpactBps: -4, depthUtilizationBps: 523,
+      oracleRate18: sellOracleRate18,
+      poolInBalance: 955n * 10n ** 18n, poolOutBalance: sellPoolOutBalance,
+      poolOutLiquidityUsd18: sellPoolOutBalance, poolFeeBps: 4,
+      priceImpactBps: computePriceImpactBps(curveOut, sharesToUsd18(amount, sellOracleRate18)),
+      depthUtilizationBps: computeDepthUtilizationBps(curveOut, sellPoolOutBalance),
       calldata: curveCall.data,
       block: {number: 136_803_600n, hash: `0x${"44".repeat(32)}`, timestamp: BigInt(Math.floor(NOW / 1000))},
       createdAt: NOW, expiresAt: NOW + 30_000,

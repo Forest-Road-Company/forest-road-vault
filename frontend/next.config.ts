@@ -2,6 +2,7 @@ import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import type { NextConfig } from "next";
 import {PHASE_PRODUCTION_BUILD} from "next/constants.js";
+import {isPrivateOrReservedHost} from "./src/lib/serverHostGuard.mjs";
 
 const sourceRevision = process.env.VERCEL_GIT_COMMIT_SHA?.toLowerCase();
 if (
@@ -59,42 +60,55 @@ export function evaluateDeploySource(
  * Server-only build code: nothing here reaches the client bundle.
  */
 function isBlockedBuildRpcHost(hostname: string, isVercel = false): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (
-    host === "" || host === "localhost" || host.endsWith(".localhost") ||
-    host === "localhost.localdomain" || host.endsWith(".localhost.localdomain") ||
-    host === "metadata.goog" || host.endsWith(".metadata.goog") ||
-    host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa") ||
-    host.endsWith(".lan") || host.endsWith(".home") || host.endsWith(".corp") || host.endsWith(".intranet") ||
-    host === "0.0.0.0" ||
-    host === "example.com" || host.endsWith(".example.com") || host.endsWith(".example") ||
-    (isVercel && host.endsWith(".invalid"))
-  ) return true;
-  if (host.includes(":")) {
-    if (!/^[23][0-9a-f]{3}:/.test(host)) return true;
-    if (/^2001:(0?db8|0{0,4}|0{0,3}2|0{0,2}[12][0-9a-f])(:|$)/.test(host) || /^2002:/.test(host) || /^3fff:/.test(host)) return true;
-    return false;
+  return isPrivateOrReservedHost(hostname, {blockExample: true, blockInvalid: isVercel});
+}
+
+const MULTICHAIN_BOOLEAN_FLAGS = [
+  "NEXT_PUBLIC_CROSS_CHAIN_BUY",
+  "NEXT_PUBLIC_BSC_PRIMARY_MINT",
+  "NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT",
+  "NEXT_PUBLIC_BSC_REDEEM",
+  "NEXT_PUBLIC_BSC_MORPHO",
+  "NEXT_PUBLIC_BASE_BUY",
+  "NEXT_PUBLIC_BASE_PRIMARY_MINT",
+  "NEXT_PUBLIC_BASE_REDEEM",
+  "NEXT_PUBLIC_BASE_MORPHO",
+  "NEXT_PUBLIC_SOLANA_BUY",
+  "NEXT_PUBLIC_SOLANA_PRIMARY_MINT",
+  "NEXT_PUBLIC_SOLANA_REDEEM",
+  "NEXT_PUBLIC_SOLANA_KAMINO_MARKET",
+  "NEXT_PUBLIC_SOLANA_JUPITER_MARKET",
+  "BASE_CURVE_ENABLED",
+] as const;
+
+/**
+ * Validates and trims all multichain boolean feature flags into one canonical env object
+ * BEFORE any build gate runs (`CRV-FC-01`), so whitespace-padded values like `"true "` can
+ * never bypass `evaluateRpcProxyBuild` or `frontend-env-from-manifest.mjs --verify-build-env`.
+ */
+export function normalizeMultichainBuildEnv(
+  rawEnv: Readonly<Record<string, string | undefined>>,
+): {env: Record<string, string | undefined>; problem: string | null} {
+  const env: Record<string, string | undefined> = {...rawEnv};
+  for (const key of MULTICHAIN_BOOLEAN_FLAGS) {
+    const raw = rawEnv[key];
+    if (raw === undefined || raw === "") continue;
+    const trimmed = raw.trim();
+    if (raw !== trimmed) {
+      return {
+        env,
+        problem: `${key} contains leading or trailing whitespace; set exact "true" or "false" without padding.`,
+      };
+    }
+    if (trimmed !== "true" && trimmed !== "false") {
+      return {
+        env,
+        problem: `${key} must be exact "true" or "false" when set.`,
+      };
+    }
+    env[key] = trimmed;
   }
-  if (!host.includes(".")) return true;
-  const labels = host.split(".");
-  if (labels.every((label) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/.test(label))) {
-    if (labels.length !== 4 || labels.some((label) => !/^(?:0|[1-9]\d{0,2})$/.test(label))) return true;
-    const parts = labels.map(Number);
-    const [a, b, c] = parts;
-    if (parts.some((n) => n > 255)) return true;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 100 && b! >= 64 && b! <= 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b! >= 16 && b! <= 31) return true;
-    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
-    if (a === 192 && b === 88 && c === 99) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 198 && (b === 18 || b === 19)) return true;
-    if (a === 198 && b === 51 && c === 100) return true;
-    if (a === 203 && b === 0 && c === 113) return true;
-    if (a! >= 224) return true;
-  }
-  return false;
+  return {env, problem: null};
 }
 
 function requireHttpsEnv(env: Readonly<Record<string, string | undefined>>, name: string, reason: string): string | null {
@@ -116,9 +130,14 @@ function requireHttpsEnv(env: Readonly<Record<string, string | undefined>>, name
 }
 
 export function evaluateRpcProxyBuild(
-  env: Readonly<Record<string, string | undefined>>,
+  rawEnv: Readonly<Record<string, string | undefined>>,
 ): {enforced: boolean; problem: string | null} {
-  const enforced = env.VERCEL === "1" && env.NEXT_PUBLIC_CHAIN_ID === "1";
+  const enforced = rawEnv.VERCEL === "1" && rawEnv.NEXT_PUBLIC_CHAIN_ID?.trim() === "1";
+  const normalized = normalizeMultichainBuildEnv(rawEnv);
+  if (normalized.problem) {
+    return {enforced, problem: normalized.problem};
+  }
+  const env = normalized.env;
   if (!enforced) return {enforced, problem: null};
   if (env.NEXT_PUBLIC_RPC_URL !== "/api/rpc") {
     return {
@@ -221,17 +240,23 @@ function extraConnectOrigins(env: Readonly<Record<string, string | undefined>>):
   return [...out];
 }
 
-export function buildContentSecurityPolicy(env: Readonly<Record<string, string | undefined>> = process.env): string {
+export function buildContentSecurityPolicy(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  options: {allowSolanaDevnet?: boolean} = {},
+): string {
   const dev = env.NODE_ENV === "development";
   const localFork = env.NEXT_PUBLIC_CHAIN_ID === "31337";
   const solanaMainnetEnabled =
-    env.NEXT_PUBLIC_SOLANA_BUY?.trim() === "true" ||
-    env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT?.trim() === "true" ||
-    env.NEXT_PUBLIC_SOLANA_REDEEM?.trim() === "true" ||
-    env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET?.trim() === "true" ||
-    env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET?.trim() === "true" ||
+    env.NEXT_PUBLIC_SOLANA_BUY === "true" ||
+    env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT === "true" ||
+    env.NEXT_PUBLIC_SOLANA_REDEEM === "true" ||
+    env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ||
+    env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" ||
     env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim() === "mainnet-beta";
-  const solanaDevnetEnabled = env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim() === "devnet";
+  // CRV-FC-13: scope api.devnet.solana.com exclusively to /curators route headers when devnet curator preview is active.
+  const solanaDevnetEnabled =
+    Boolean(options.allowSolanaDevnet) &&
+    env.NEXT_PUBLIC_CURATOR_VAULT_CLUSTER?.trim() === "devnet";
   const localConnectSources = dev || localFork
     ? " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
     : "";
@@ -273,26 +298,37 @@ export function buildContentSecurityPolicy(env: Readonly<Record<string, string |
   ].join("; ");
 }
 
-const contentSecurityPolicy = buildContentSecurityPolicy(process.env);
-
-const securityHeaders = [
-  {key: "Content-Security-Policy", value: contentSecurityPolicy},
-  {key: "Referrer-Policy", value: "strict-origin-when-cross-origin"},
-  {key: "X-Content-Type-Options", value: "nosniff"},
-  {key: "X-Frame-Options", value: "DENY"},
-  {key: "Cross-Origin-Opener-Policy", value: "same-origin"},
-  {key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"},
-  {key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload"},
-  ...(sourceRevision ? [{key: "X-FRV-Source-Revision", value: sourceRevision}] : []),
-] as const;
+function buildSecurityHeaders(csp: string) {
+  return [
+    {key: "Content-Security-Policy", value: csp},
+    {key: "Referrer-Policy", value: "strict-origin-when-cross-origin"},
+    {key: "X-Content-Type-Options", value: "nosniff"},
+    {key: "X-Frame-Options", value: "DENY"},
+    {key: "Cross-Origin-Opener-Policy", value: "same-origin"},
+    {key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"},
+    {key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload"},
+    ...(sourceRevision ? [{key: "X-FRV-Source-Revision", value: sourceRevision}] : []),
+  ] as const;
+}
 
 export default function createNextConfig(phase: string): NextConfig {
+  // CRV-FC-01: normalize and validate all multichain boolean env vars BEFORE build gates and bundle env export.
+  const normalized = normalizeMultichainBuildEnv(process.env);
+  if (phase === PHASE_PRODUCTION_BUILD && normalized.problem) {
+    throw new Error(`Multichain feature flag gate: ${normalized.problem}`);
+  }
+  const canonicalEnv = normalized.env;
+  const securityHeaders = buildSecurityHeaders(buildContentSecurityPolicy(canonicalEnv));
+  const curatorSecurityHeaders = buildSecurityHeaders(
+    buildContentSecurityPolicy(canonicalEnv, {allowSolanaDevnet: true}),
+  );
+
   if (phase === PHASE_PRODUCTION_BUILD) {
     // Git builds report where they came from. A CLI Preview upload has no commit metadata and is
     // reported as such, but only Production refuses it. Plain local `next build` runs have no
     // VERCEL_ENV and skip the source report entirely.
-    if (process.env.VERCEL_ENV) {
-      const source = evaluateDeploySource(process.env, checkoutHead());
+    if (canonicalEnv.VERCEL_ENV) {
+      const source = evaluateDeploySource(canonicalEnv, checkoutHead());
       console.log(source.summary);
       if (source.enforced && !source.allowed) {
         throw new Error(
@@ -301,7 +337,7 @@ export default function createNextConfig(phase: string): NextConfig {
         );
       }
     }
-    const rpcProxy = evaluateRpcProxyBuild(process.env);
+    const rpcProxy = evaluateRpcProxyBuild(canonicalEnv);
     if (rpcProxy.problem) throw new Error(`RPC proxy build gate: ${rpcProxy.problem}`);
     // This runs from Next's own production-build phase, so `next build` cannot
     // bypass the receipt-bound deployment verifier by skipping npm lifecycle hooks.
@@ -313,30 +349,30 @@ export default function createNextConfig(phase: string): NextConfig {
         ),
         "--verify-build-env",
       ],
-      {stdio: "inherit", env: process.env},
+      {stdio: "inherit", env: canonicalEnv as NodeJS.ProcessEnv},
     );
   }
 
   return {
     poweredByHeader: false,
     env: {
-      NEXT_PUBLIC_CROSS_CHAIN_BUY: process.env.NEXT_PUBLIC_CROSS_CHAIN_BUY?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BSC_PRIMARY_MINT: process.env.NEXT_PUBLIC_BSC_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT: process.env.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BSC_REDEEM: process.env.NEXT_PUBLIC_BSC_REDEEM?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BSC_MORPHO: process.env.NEXT_PUBLIC_BSC_MORPHO?.trim() === "true" ? "true" : "false",
-      ...(process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE?.trim()
-        ? {NEXT_PUBLIC_BSC_BRIDGE_PROFILE: process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE.trim()}
+      NEXT_PUBLIC_CROSS_CHAIN_BUY: canonicalEnv.NEXT_PUBLIC_CROSS_CHAIN_BUY === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_PRIMARY_MINT: canonicalEnv.NEXT_PUBLIC_BSC_PRIMARY_MINT === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT: canonicalEnv.NEXT_PUBLIC_BSC_MAINNET_PRIMARY_MINT === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_REDEEM: canonicalEnv.NEXT_PUBLIC_BSC_REDEEM === "true" ? "true" : "false",
+      NEXT_PUBLIC_BSC_MORPHO: canonicalEnv.NEXT_PUBLIC_BSC_MORPHO === "true" ? "true" : "false",
+      ...(canonicalEnv.NEXT_PUBLIC_BSC_BRIDGE_PROFILE?.trim()
+        ? {NEXT_PUBLIC_BSC_BRIDGE_PROFILE: canonicalEnv.NEXT_PUBLIC_BSC_BRIDGE_PROFILE.trim()}
         : {}),
-      NEXT_PUBLIC_BASE_BUY: process.env.NEXT_PUBLIC_BASE_BUY?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_PRIMARY_MINT: process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_REDEEM: process.env.NEXT_PUBLIC_BASE_REDEEM?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_BASE_MORPHO: process.env.NEXT_PUBLIC_BASE_MORPHO?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_BUY: process.env.NEXT_PUBLIC_SOLANA_BUY?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_PRIMARY_MINT: process.env.NEXT_PUBLIC_SOLANA_PRIMARY_MINT?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_REDEEM: process.env.NEXT_PUBLIC_SOLANA_REDEEM?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_KAMINO_MARKET: process.env.NEXT_PUBLIC_SOLANA_KAMINO_MARKET?.trim() === "true" ? "true" : "false",
-      NEXT_PUBLIC_SOLANA_JUPITER_MARKET: process.env.NEXT_PUBLIC_SOLANA_JUPITER_MARKET?.trim() === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_BUY: canonicalEnv.NEXT_PUBLIC_BASE_BUY === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_PRIMARY_MINT: canonicalEnv.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_REDEEM: canonicalEnv.NEXT_PUBLIC_BASE_REDEEM === "true" ? "true" : "false",
+      NEXT_PUBLIC_BASE_MORPHO: canonicalEnv.NEXT_PUBLIC_BASE_MORPHO === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_BUY: canonicalEnv.NEXT_PUBLIC_SOLANA_BUY === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_PRIMARY_MINT: canonicalEnv.NEXT_PUBLIC_SOLANA_PRIMARY_MINT === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_REDEEM: canonicalEnv.NEXT_PUBLIC_SOLANA_REDEEM === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_KAMINO_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ? "true" : "false",
+      NEXT_PUBLIC_SOLANA_JUPITER_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" ? "true" : "false",
     },
     turbopack: {
       root: process.cwd(),
@@ -379,7 +415,7 @@ export default function createNextConfig(phase: string): NextConfig {
     async headers() {
       return [
         {
-          source: "/((?!markets/?$).*)",
+          source: "/((?!markets/?$|curators(?:/.*)?$).*)",
           headers: [...securityHeaders],
         },
         {
@@ -391,6 +427,15 @@ export default function createNextConfig(phase: string): NextConfig {
             header.key === "Content-Security-Policy"
               ? {...header, value: header.value.replace("frame-ancestors 'none'", "frame-ancestors https://app.safe.global")}
               : header),
+        },
+        {
+          // Devnet curator vault preview RPC access is scoped exclusively to /curators (CRV-FC-13).
+          source: "/curators",
+          headers: [...curatorSecurityHeaders],
+        },
+        {
+          source: "/curators/:path*",
+          headers: [...curatorSecurityHeaders],
         },
         {
           source: "/manifest.json",

@@ -184,6 +184,12 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
     const hit = logs.find(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
     if (hit) {
+      // CRV-FC-14: Wait for BSC finality lag (`safeBscHead`) before reporting terminal delivery so a shallow
+      // BSC reorg cannot strand a user with a false terminal delivery record.
+      if (hit.blockNumber > safeBscHead) {
+        c.bscFrom = hit.blockNumber;
+        return;
+      }
       const decoded = decodeEventLog({abi: STARGATE_ABI, eventName: "OFTReceived", data: hit.data, topics: hit.topics as [Hex, ...Hex[]], strict: true}).args;
       status.delivery = {hash: hit.transactionHash, amount: decoded.amountReceivedLD, block: hit.blockNumber};
       return;

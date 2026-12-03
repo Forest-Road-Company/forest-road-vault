@@ -21,9 +21,9 @@ import {
   baseAddress,
   baseApiErrorMessage,
   baseHash,
-  decodeBaseCctpHookData,
   decodeBaseComposerError,
   formatEthFeeSafe,
+  type VerifiedBaseBuyCctpMessage,
 } from "@/lib/baseBridge";
 import {
   removeBaseBuyRecord,
@@ -58,8 +58,6 @@ type BuyIrisPollState =
     composer?: Address;
     ethereumExecuted?: boolean;
     returnNativeFeeWei?: bigint;
-    hookData?: Hex;
-    amountUsdc?: string;
     warning?: string | null;
   };
 
@@ -74,12 +72,14 @@ type RedeemIrisPollState =
     message: Hex;
     attestation: Hex;
     baseMinted?: boolean;
+    ethTxHash?: Hex;
   };
 
 const CANONICAL_SET = new Set([
   BASE_BRIDGE.ethereumShareAdapter.toLowerCase(),
   ...BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()),
 ]);
+const PINNED_BUY_COMPOSER_SET = new Set(BASE_PINNED_BUY_COMPOSERS.map((a) => a.toLowerCase()));
 const TRACKER_POLL_MS = 18_000;
 
 function isAllowedBuyComposer(
@@ -89,6 +89,7 @@ function isAllowedBuyComposer(
   if (!candidate) return false;
   const lower = candidate.toLowerCase();
   if (CANONICAL_SET.has(lower)) return false;
+  if (!PINNED_BUY_COMPOSER_SET.has(lower)) return false;
   return allowedComposers.some((a) => a.toLowerCase() === lower);
 }
 
@@ -257,7 +258,7 @@ export function BaseBuyTracker({
           setRefundLookupPoll({phase: "error", message: "Incomplete Circle attestation bytes."});
           return;
         }
-        setRefundLookupPoll({phase: "complete", message, attestation, baseMinted: iris.baseMinted === true});
+        setRefundLookupPoll({phase: "complete", message, attestation, baseMinted: iris.baseMinted === true, ethTxHash: ethHash});
         return;
       }
       setRefundLookupPoll({phase: "error", message: "Unrecognized Circle attestation status."});
@@ -277,8 +278,9 @@ export function BaseBuyTracker({
     if (refundLookupPoll.phase !== "complete" || refundLookupPoll.baseMinted || refundClaimFlow.busy || manualClaimBusyRef.current) return;
     manualClaimBusyRef.current = true;
     setRefundLookupError(null);
+    const lockTarget = (refundLookupPoll.ethTxHash ?? refundLookupHash.trim()).toLowerCase();
     try {
-      await withBaseCrossTabLock(`base-manual-refund:${owner.toLowerCase()}`, async () => {
+      await withBaseCrossTabLock(`base-refund-claim:${owner.toLowerCase()}:${lockTarget}`, async () => {
         const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
         if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
         if (!onBase) {
@@ -561,9 +563,6 @@ function BaseBuyRecordCard({
           typeof iris.returnNativeFeeWei === "string" && /^[0-9]+$/.test(iris.returnNativeFeeWei)
             ? BigInt(iris.returnNativeFeeWei)
             : undefined;
-        const hookData = parseHexField(iris.hookData) ?? undefined;
-        const amountUsdc =
-          typeof iris.amountUsdc === "string" && /^[0-9]+$/.test(iris.amountUsdc) ? iris.amountUsdc : undefined;
         setPoll({
           phase: "complete",
           message,
@@ -571,8 +570,6 @@ function BaseBuyRecordCard({
           composer,
           ethereumExecuted: iris.ethereumExecuted === true,
           returnNativeFeeWei,
-          hookData,
-          amountUsdc,
           warning: null,
         });
         return;
@@ -698,25 +695,11 @@ function BaseBuyRecordCard({
     };
   }, [active, needsRefundClaim, owner, record.recoveredEthTxHash, stopBaseWaiting]);
 
-  // Enrich manually-tracked burns with verified hookData (route + deadline) and amountUsdc from Iris.
-  const decodedHook = poll.phase === "complete" && poll.hookData ? decodeBaseCctpHookData(poll.hookData) : null;
-  const effectiveRoute: "mint" | "stake" = decodedHook?.route ?? record.route;
-  const effectiveAmountUsdc =
-    record.amountUsdc !== "0"
-      ? record.amountUsdc
-      : poll.phase === "complete" && poll.amountUsdc
-        ? poll.amountUsdc
-        : "0";
-  const deadlineSec =
-    decodedHook?.deadline !== undefined && decodedHook.deadline > 0n
-      ? decodedHook.deadline
-      : /^[0-9]+$/.test(record.deadline)
-        ? BigInt(record.deadline)
-        : 0n;
-
   const onEthereum = chainId === BASE_BRIDGE.ethereumChain;
-  // CRV-WEB-02: Pin Step-2 Ethereum targetComposer strictly to allowedComposers (never allow unpinned poll.composer
-  // to override a verified record.composer, and never target canonical addresses or ethereumShareAdapter).
+  // CRV-WEB-02 / CRV-FC-03: Pin Step-2 Ethereum targetComposer strictly to BASE_PINNED_BUY_COMPOSERS
+  // intersected with allowedComposers, verify the raw MessageV2/BurnMessageV2 bytes FIRST, and derive
+  // displayed/persisted route, amountUsdc, and deadline EXCLUSIVELY from the verified message cross-checked
+  // against the local journal record and connected wallet address.
   const pinnedRecordComposer = isAllowedBuyComposer(record.composer, allowedComposers) ? record.composer : null;
   const pollComposerRaw = poll.phase === "complete" ? poll.composer : undefined;
   const pollComposer = isAllowedBuyComposer(pollComposerRaw, allowedComposers) ? pollComposerRaw : null;
@@ -729,17 +712,43 @@ function BaseBuyRecordCard({
     }
   }
   const targetComposer: Address | null = step2VerificationError ? null : (pinnedRecordComposer ?? pollComposer ?? null);
+  let verifiedMessage: VerifiedBaseBuyCctpMessage | null = null;
   if (poll.phase === "complete" && !step2VerificationError) {
     if (!targetComposer) {
       step2VerificationError = "Verified Ethereum composer address is missing for this burn.";
     } else {
       try {
-        assertBaseBuyCctpMessage(poll.message, targetComposer);
+        const verified = assertBaseBuyCctpMessage(poll.message, targetComposer);
+        const recordHasAmount = /^[1-9][0-9]*$/.test(record.amountUsdc);
+        const recordHasDeadline = /^[1-9][0-9]*$/.test(record.deadline);
+        if (verified.decodedHook.recipient.toLowerCase() !== owner.toLowerCase()) {
+          step2VerificationError = "Attested Base CCTP message recipient does not match the connected wallet.";
+        } else if (recordHasAmount && verified.amountUsdc.toString() !== record.amountUsdc) {
+          step2VerificationError = "Attested Base CCTP message amount does not match the tracked burn record.";
+        } else if (recordHasAmount && verified.decodedHook.route !== record.route) {
+          step2VerificationError = "Attested Base CCTP message route does not match the tracked burn record.";
+        } else if (recordHasDeadline && verified.decodedHook.deadline.toString() !== record.deadline) {
+          step2VerificationError = "Attested Base CCTP message deadline does not match the tracked burn record.";
+        } else {
+          verifiedMessage = verified;
+        }
       } catch (err) {
         step2VerificationError = err instanceof Error ? err.message : "Base CCTP message verification failed.";
       }
     }
   }
+
+  const effectiveRoute: "mint" | "stake" = verifiedMessage?.decodedHook.route ?? record.route;
+  const effectiveAmountUsdc = verifiedMessage
+    ? verifiedMessage.amountUsdc.toString()
+    : record.amountUsdc !== "0"
+      ? record.amountUsdc
+      : "0";
+  const deadlineSec = verifiedMessage
+    ? verifiedMessage.decodedHook.deadline
+    : /^[0-9]+$/.test(record.deadline)
+      ? BigInt(record.deadline)
+      : 0n;
 
   const feeWei =
     poll.phase === "complete" && poll.returnNativeFeeWei !== undefined
@@ -902,8 +911,9 @@ function BaseBuyRecordCard({
     if (refundPoll.phase !== "complete" || baseFlow.busy || refundClaimBusyRef.current) return;
     refundClaimBusyRef.current = true;
     setActionError(null);
+    const lockTarget = (record.recoveredEthTxHash ?? record.txHash).toLowerCase();
     try {
-      await withBaseCrossTabLock(`base-refund-claim:${owner.toLowerCase()}:${record.txHash.toLowerCase()}`, async () => {
+      await withBaseCrossTabLock(`base-refund-claim:${owner.toLowerCase()}:${lockTarget}`, async () => {
         const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
         if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
         if (!onBase) {
@@ -936,12 +946,15 @@ function BaseBuyRecordCard({
   const runEthStep2 = async (action: EthStep2Action) => {
     if (poll.phase !== "complete" || !onEthereum || ethFlow.busy || step2BusyRef.current) return;
     setActionError(null);
-    if (step2VerificationError || !targetComposer || !isAllowedBuyComposer(targetComposer, allowedComposers)) {
+    if (step2VerificationError || !verifiedMessage || !targetComposer || !isAllowedBuyComposer(targetComposer, allowedComposers)) {
       setActionError(step2VerificationError ?? "Verified Ethereum composer address is unavailable for this burn.");
       return;
     }
     try {
-      assertBaseBuyCctpMessage(poll.message, targetComposer);
+      const rechecked = assertBaseBuyCctpMessage(poll.message, targetComposer);
+      if (rechecked.decodedHook.recipient.toLowerCase() !== owner.toLowerCase()) {
+        throw new Error("Attested Base CCTP message recipient does not match the connected wallet.");
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Base CCTP message verification failed.");
       return;

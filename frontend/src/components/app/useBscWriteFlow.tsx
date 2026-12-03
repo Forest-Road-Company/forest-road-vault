@@ -36,8 +36,16 @@ export function useBscWriteFlow(owner?: Address) {
   const [status, setStatus] = useState<BscWriteStatus>({phase: "idle"});
   const generation = useRef(0);
   const busyRef = useRef(false);
+  const unmountedRef = useRef(false);
   const lastOwner = useRef<Address | undefined>(owner);
-  useEffect(() => () => {generation.current += 1; busyRef.current = false;}, []);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      generation.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (lastOwner.current?.toLowerCase() !== owner?.toLowerCase()) {
       lastOwner.current = owner;
@@ -46,36 +54,33 @@ export function useBscWriteFlow(owner?: Address) {
       setStatus({phase: "idle"});
     }
   }, [owner]);
-  useEffect(() => () => {
-    generation.current += 1;
-    busyRef.current = false;
-  }, []);
   const run = useCallback(async (p: BscRunParams) => {
-    if (busyRef.current) return;
+    if (busyRef.current || unmountedRef.current) return;
     busyRef.current = true;
     const mine = ++generation.current;
-    const set = (next: BscWriteStatus) => {if (generation.current === mine) setStatus(next);};
+    const isCurrent = () => generation.current === mine && !unmountedRef.current;
+    const set = (next: BscWriteStatus) => {if (isCurrent()) setStatus(next);};
     let submitted: Hex | undefined;
     try {
       set({phase: "simulating"});
       await p.preflight?.();
-      if (generation.current !== mine) return;
+      if (!isCurrent()) return;
       await assertBscWallet(p.provider, p.account, p.read);
       await assertBscAligned(p.provider, p.read);
       const data = await simulateBscCall(p.read, p.account, p.call);
       p.checkResult?.(data);
-      if (generation.current !== mine) return;
+      if (!isCurrent()) return;
       set({phase: "signing"});
       submitted = await sendBscCall(p.provider, p.account, p.call, p.read, () => {
-        if (generation.current !== mine) throw new Error("Connected wallet changed before signing.");
+        if (!isCurrent()) throw new Error("Connected wallet changed before signing.");
         p.assertBeforeWallet?.();
       });
-      p.onSubmitted?.(submitted);
+      if (isCurrent()) p.onSubmitted?.(submitted);
       set({phase: "pending", hash: submitted});
       const outcome = await waitBscReceipt(p.read, submitted);
       if (outcome !== "success") {set({phase: "error", message: "The transaction reverted on BNB Chain.", hash: submitted}); return;}
       set({phase: "success", hash: submitted});
-      if (generation.current === mine) p.onSuccess?.(submitted);
+      if (isCurrent()) p.onSuccess?.(submitted);
     } catch (error) {
       if (submitted) set({phase: "pending", hash: submitted, unresolved: true});
       else set({phase: "error", message: p.describeError(error)});

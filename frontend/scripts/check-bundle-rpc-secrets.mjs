@@ -44,10 +44,10 @@ const expectProxy = process.argv.includes("--expect-proxy") || process.env.NEXT_
 
 /** Literal needles, searched in the whole build output. Labels only are ever printed. */
 const literals = [
-  {label: "sentinel key text", needle: "SENTINELKEY"},
-  {label: "sentinel host", needle: "sentinel-upstream.invalid"},
-  {label: "an Alchemy keyed path", needle: "alchemy.com/v2/"},
-  {label: "an Alchemy v3 keyed path", needle: "alchemy.com/v3/"},
+  {label: "sentinel key text", needle: "SENTINELKEY", caseInsensitive: true},
+  {label: "sentinel host", needle: "sentinel-upstream.invalid", caseInsensitive: true},
+  {label: "an Alchemy keyed path", needle: "alchemy.com/v2/", caseInsensitive: true},
+  {label: "an Alchemy v3 keyed path", needle: "alchemy.com/v3/", caseInsensitive: true},
 ];
 // Only QuickNode encodes a tenant identifier in the leftmost subdomain; Alchemy, Infura, and
 // Helius use public network slugs (`eth-mainnet`, `base-mainnet`, `solana-mainnet`, etc.) as
@@ -69,6 +69,7 @@ const PUBLIC_NETWORK_SLUGS = new Set([
   "sepolia",
 ]);
 for (const envName of [
+  "NEXT_PUBLIC_RPC_URL",
   "RPC_PROXY_UPSTREAM_URL",
   "ETHEREUM_ARCHIVE_RPC_URL",
   "BASE_RPC_URL",
@@ -79,8 +80,8 @@ for (const envName of [
   "NEXT_PUBLIC_SOLANA_RPC_URL",
 ]) {
   const configured = process.env[envName]?.trim();
-  if (!configured) continue;
-  const whole = {label: `this build's ${envName} (value not printed)`, needle: configured};
+  if (!configured || configured.startsWith("/")) continue;
+  const whole = {label: `this build's ${envName} (value not printed)`, needle: configured, caseInsensitive: true};
   try {
     const parsed = new URL(configured);
     const secrets = [];
@@ -101,12 +102,12 @@ for (const envName of [
     }
     for (const segment of parsed.pathname.split("/")) {
       if (segment.length >= 12 && !PUBLIC_NETWORK_SLUGS.has(segment.toLowerCase())) {
-        pushSecret(`a key-length path segment of ${envName} (value not printed)`, segment);
+        pushSecret(`a key-length path segment of ${envName} (value not printed)`, segment, true);
       }
     }
     for (const value of parsed.searchParams.values()) {
       if (value.length >= 12) {
-        pushSecret(`a key-length query value of ${envName} (value not printed)`, value);
+        pushSecret(`a key-length query value of ${envName} (value not printed)`, value, true);
       }
     }
     if (parsed.search.length > 1) {
@@ -114,7 +115,7 @@ for (const envName of [
         const eq = pair.indexOf("=");
         const rawVal = eq >= 0 ? pair.slice(eq + 1) : pair;
         if (rawVal.length >= 12) {
-          pushSecret(`a raw query value of ${envName} (value not printed)`, rawVal);
+          pushSecret(`a raw query value of ${envName} (value not printed)`, rawVal, true);
         }
       }
     }
@@ -145,22 +146,51 @@ for (const secretEnv of [
   }
 }
 
-/** Keyed URLs of common RPC providers, searched in what the browser can fetch (static + server HTML/RSC). */
+/** Keyed URLs of common RPC providers, searched in what the browser can fetch (static + server HTML/RSC/body/JSON). */
 export const KEYED_PROVIDER_URLS = [
-  {label: "an Alchemy key", pattern: /alchemy\.com\/v[23]\/[A-Za-z0-9_-]{16,}/},
-  {label: "an Infura key", pattern: /infura\.io\/(?:ws\/)?v3\/[0-9a-fA-F]{32}/},
-  {label: "a QuickNode token", pattern: /(?:quiknode\.pro|quicknode\.com)\/[A-Za-z0-9_-]{20,}/},
+  {label: "an Alchemy key", pattern: /alchemy\.com\/v[23]\/[A-Za-z0-9_-]{16,}/i},
+  {label: "an Infura key", pattern: /infura\.io\/(?:ws\/)?v3\/[0-9a-fA-F]{32}/i},
+  {label: "a QuickNode token", pattern: /(?:quiknode\.pro|quicknode\.com)\/[A-Za-z0-9_-]{20,}/i},
   {label: "a Helius or other api-key query", pattern: /[?&]api[-_]?key=[A-Za-z0-9_-]{16,}/i},
-  {label: "an Ankr key", pattern: /rpc\.ankr\.com\/[a-z0-9_-]+\/[0-9a-fA-F]{32,}/},
-  {label: "a Chainstack key", pattern: /p2pify\.com\/[0-9a-fA-F]{32}/},
-  {label: "a GetBlock key", pattern: /getblock\.io\/[0-9a-fA-F-]{20,}/},
-  {label: "a Blast key", pattern: /blastapi\.io\/[0-9a-fA-F-]{36}/},
-  {label: "a NodeReal key", pattern: /nodereal\.io\/v1\/[0-9a-fA-F]{32}/},
-  {label: "a dRPC key", pattern: /[?&]dkey=[A-Za-z0-9_-]{16,}/},
-  {label: "a Triton token", pattern: /rpcpool\.com\/[A-Za-z0-9-]{16,}/},
-  {label: "a Syndica key", pattern: /syndica\.io\/api-key\/[A-Za-z0-9_-]{16,}/},
-  {label: "a Tenderly key", pattern: /gateway\.tenderly\.co\/(?!public\/)[A-Za-z0-9_-]{16,}/},
+  {label: "an Ankr key", pattern: /rpc\.ankr\.com\/[a-z0-9_-]+\/[0-9a-fA-F]{32,}/i},
+  {label: "a Chainstack key", pattern: /p2pify\.com\/[0-9a-fA-F]{32}/i},
+  {label: "a GetBlock key", pattern: /getblock\.io\/[0-9a-fA-F-]{20,}/i},
+  {label: "a Blast key", pattern: /blastapi\.io\/[0-9a-fA-F-]{36}/i},
+  {label: "a NodeReal key", pattern: /nodereal\.io\/v1\/[0-9a-fA-F]{32}/i},
+  {label: "a dRPC key", pattern: /[?&]dkey=[A-Za-z0-9_-]{16,}/i},
+  {label: "a Triton token", pattern: /rpcpool\.com\/[A-Za-z0-9-]{16,}/i},
+  {label: "a Syndica key", pattern: /syndica\.io\/api-key\/[A-Za-z0-9_-]{16,}/i},
+  {label: "a Tenderly key", pattern: /gateway\.tenderly\.co\/(?!public\/)[A-Za-z0-9_-]{16,}/i},
 ];
+
+function decodeEscapedText(raw) {
+  let out = raw;
+  if (out.includes("\\")) {
+    out = out
+      .replace(/\\\//g, "/")
+      .replace(/\\u002f/gi, "/")
+      .replace(/\\u0026/gi, "&")
+      .replace(/\\u003f/gi, "?")
+      .replace(/\\u003d/gi, "=")
+      .replace(/\\x2f/gi, "/")
+      .replace(/\\x26/gi, "&")
+      .replace(/\\x3f/gi, "?")
+      .replace(/\\x3d/gi, "=");
+  }
+  if (out.includes("&")) {
+    out = out
+      .replace(/&amp;/gi, "&")
+      .replace(/&#0*38;/g, "&")
+      .replace(/&#x0*26;/gi, "&")
+      .replace(/&#0*47;/g, "/")
+      .replace(/&#x0*2f;/gi, "/")
+      .replace(/&#0*61;/g, "=")
+      .replace(/&#x0*3d;/gi, "=")
+      .replace(/&#0*63;/g, "?")
+      .replace(/&#x0*3f;/gi, "?");
+  }
+  return out;
+}
 
 function walk(directory, skip = () => false) {
   const files = [];
@@ -181,8 +211,8 @@ function scan(files, {keyedUrls}) {
     const content = fs.readFileSync(file);
     bytes += content.length;
     const rawText = content.toString("latin1");
-    // Normalize JSON-escaped forward slashes (`\/`) so escaped URLs cannot evade literal or regex scans (`CRV-WEB-10`).
-    const text = rawText.includes("\\/") ? rawText.replace(/\\\//g, "/") : rawText;
+    // Normalize JSON/JS Unicode/hex and HTML entity escapes so encoded URLs cannot evade scans (`CRV-WEB-10`, `CRV-FC-12`).
+    const text = decodeEscapedText(rawText);
     const textLower = text.toLowerCase();
     for (const {label, needle, caseInsensitive} of literals) {
       const matched = caseInsensitive ? textLower.includes(needle.toLowerCase()) : text.includes(needle);
@@ -211,7 +241,7 @@ if (staticScripts.length === 0) {
 const browser = scan(staticFiles, {keyedUrls: true});
 const serverAppDir = path.join(nextDir, "server", "app");
 const isBrowserServerPayload = (full) =>
-  full.startsWith(serverAppDir + path.sep) && /\.(?:html|rsc)$/i.test(full);
+  full.startsWith(serverAppDir + path.sep) && /\.(?:html|rsc|body|json)$/i.test(full);
 const nonStaticFiles = walk(nextDir, (full) => full === staticDir || full === path.join(nextDir, "cache"));
 const browserServedPayloads = nonStaticFiles.filter(isBrowserServerPayload);
 const serverInternalFiles = nonStaticFiles.filter((full) => !isBrowserServerPayload(full));

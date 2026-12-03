@@ -203,6 +203,35 @@ export function assertCurveSwapQuote(
   );
   const recomputedMin = curveMinOut(q.expectedOut, input.slippageBps);
   requireThat(q.minOut === recomputedMin, "The Curve swap slippage bound changed.");
+  // CRV-FC-04: Locally recompute & verify Curve liquidity/impact/depth risk metrics instead of trusting wire display fields.
+  requireThat(
+    q.poolOutBalance > 0n && q.expectedOut < q.poolOutBalance,
+    "The Curve quote pool output balance is insufficient for this swap.",
+  );
+  requireThat(
+    typeof q.poolFeeBps === "number" && Number.isFinite(q.poolFeeBps) && q.poolFeeBps >= 0 && q.poolFeeBps <= 100,
+    "The Curve pool fee is outside valid bounds.",
+  );
+  const fairUsd18 =
+    input.direction === "buy"
+      ? normalizeTo18(input.amountIn, meta.stableDecimals)
+      : sharesToUsd18(input.amountIn, q.oracleRate18);
+  const actualUsd18 =
+    input.direction === "buy"
+      ? sharesToUsd18(q.expectedOut, q.oracleRate18)
+      : normalizeTo18(q.expectedOut, meta.stableDecimals);
+  const expectedPoolOutLiquidityUsd18 =
+    input.direction === "buy"
+      ? sharesToUsd18(q.poolOutBalance, q.oracleRate18)
+      : normalizeTo18(q.poolOutBalance, meta.stableDecimals);
+  const expectedPriceImpactBps = computePriceImpactBps(actualUsd18, fairUsd18);
+  const expectedDepthUtilizationBps = computeDepthUtilizationBps(q.expectedOut, q.poolOutBalance);
+  requireThat(
+    q.poolOutLiquidityUsd18 === expectedPoolOutLiquidityUsd18 &&
+      q.priceImpactBps === expectedPriceImpactBps &&
+      q.depthUtilizationBps === expectedDepthUtilizationBps,
+    "The Curve swap quote risk metrics do not match verified pool balances and oracle rate.",
+  );
   const rebuilt = buildCurveSwapCalldata({
     pool: expected.pool,
     i: expectedI,
@@ -409,6 +438,10 @@ export function parseCurveSwapQuote(
   const blk = v.block as Record<string, unknown> | undefined;
   requireThat(blk && typeof blk === "object" && typeof blk.hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(blk.hash), "Invalid Curve quote block.");
 
+  requireThat(
+    typeof v.poolFeeBps === "number" && Number.isFinite(v.poolFeeBps) && v.poolFeeBps >= 0 && v.poolFeeBps <= 100,
+    "Invalid Curve pool fee.",
+  );
   const quote: CurveSwapQuote = {
     version: 1,
     chainId: v.chainId,
@@ -432,7 +465,7 @@ export function parseCurveSwapQuote(
     poolInBalance: baseUint(v.poolInBalance, "poolInBalance"),
     poolOutBalance: baseUint(v.poolOutBalance, "poolOutBalance"),
     poolOutLiquidityUsd18: baseUint(v.poolOutLiquidityUsd18, "poolOutLiquidityUsd18"),
-    poolFeeBps: typeof v.poolFeeBps === "number" && Number.isFinite(v.poolFeeBps) ? v.poolFeeBps : 4,
+    poolFeeBps: v.poolFeeBps,
     priceImpactBps: typeof v.priceImpactBps === "number" && Number.isFinite(v.priceImpactBps) ? v.priceImpactBps : null,
     depthUtilizationBps: typeof v.depthUtilizationBps === "number" && Number.isFinite(v.depthUtilizationBps) ? v.depthUtilizationBps : null,
     calldata: v.calldata as Hex,

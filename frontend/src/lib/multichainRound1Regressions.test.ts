@@ -10,7 +10,7 @@ import {
 } from "./multichainFlags";
 import {walletConnectStoragePrefix} from "./wagmi";
 import {BASE_RPC_MIN_HISTORY_BLOCK, validateBaseReadRequest} from "./baseWalletRpc.server";
-import {BASE_BRIDGE, baseRecipientWord} from "./baseBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, baseRecipientWord} from "./baseBridge";
 import {prepareBaseCctpBuyQuote, type BaseCctpBuyInput} from "./baseQuotes";
 import {resetBaseRedeemStatusRateLimits} from "./baseFeatures.server";
 import {assertErc20ApproveResult, switchToBase, waitBaseReceipt, type BaseProvider} from "./baseWallet";
@@ -49,17 +49,8 @@ import {fixtureBindings} from "@/test/fixtures/bscBridge";
 const A1 = getAddress("0x1000000000000000000000000000000000000001");
 const A2 = getAddress("0x2000000000000000000000000000000000000002");
 const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
 const A7 = getAddress("0x7000000000000000000000000000000000000007");
 const H1 = `0x${"71".repeat(32)}` as const;
-const H2 = `0x${"72".repeat(32)}` as const;
-const H3 = `0x${"73".repeat(32)}` as const;
-const H4 = `0x${"74".repeat(32)}` as const;
-const H5 = `0x${"75".repeat(32)}` as const;
-const H6 = `0x${"76".repeat(32)}` as const;
-const H7 = `0x${"77".repeat(32)}` as const;
 const VALID_ATT: Hex = `0x${"aa".repeat(130)}`;
 
 function testSolKey(seed: number): string {
@@ -111,26 +102,33 @@ function buildCctpV2Message(
 
 function baseBuyDeploymentJson(): string {
   return JSON.stringify({
-    adapter: BASE_BRIDGE.ethereumShareAdapter,
-    oft: A2,
-    buyComposer: A3,
-    depositComposer: A4,
-    curvePool: A5,
-    curveAdapter: A6,
-    usdcIndex: 0,
-    susdfrIndex: 1,
-    stakeRouteId: "2",
-    ethereumStartBlock: "26497733",
-    baseStartBlock: "63983892",
-    codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
+    adapter: BASE_MAINNET_PIN.adapter,
+    oft: BASE_MAINNET_PIN.oft,
+    buyComposer: BASE_MAINNET_PIN.buyComposer,
+    depositComposer: BASE_MAINNET_PIN.depositComposer,
+    curvePool: BASE_MAINNET_PIN.curvePool,
+    curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+    usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+    susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+    stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+    ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+    baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+    codeHashes: {
+      adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+      oft: BASE_MAINNET_PIN.codeHashes.oft,
+      buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+      curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+    },
   });
 }
 
 function baseRedeemDeploymentJson(): string {
   return JSON.stringify({
-    composer: A7,
-    composerCodeHash: H7,
-    ethereumStartBlock: "26497733",
+    composer: BASE_MAINNET_PIN.redeemComposer,
+    composerCodeHash: BASE_MAINNET_PIN.codeHashes.redeemComposer,
+    ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
   });
 }
 
@@ -238,7 +236,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
         headers: {"content-type": "application/json"},
         body: JSON.stringify({
           method: "eth_call",
-          params: [{to: A2, data: `0x70a08231${"00".repeat(32)}`}, "latest"],
+          params: [{to: BASE_MAINNET_PIN.oft, data: `0x70a08231${"00".repeat(32)}`}, "latest"],
         }),
       }),
     );
@@ -268,13 +266,17 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
     vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth-redeem-status-test.invalid");
 
     // Fast Transfer with past expirationBlock=100 but ALREADY minted on Base (usedNonces == 1): MUST return complete + baseMinted: true!
-    const deliveredFast = buildCctpV2Message(0, 6, A1, A7, {finalityExecuted: 1000, expirationBlock: 100n});
+    // CRV-FC-11: eth_blockNumber is read BEFORE usedNonces to prevent TOCTOU false expiry.
+    const deliveredFast = buildCctpV2Message(0, 6, A1, BASE_MAINNET_PIN.redeemComposer, {finalityExecuted: 1000, expirationBlock: 100n});
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(JSON.stringify({messages: [{status: "complete", message: deliveredFast, attestation: VALID_ATT}]}), {status: 200}),
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x2105"}), {status: 200}),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x3e8"}), {status: 200}),
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${"00".repeat(31)}01`}), {status: 200}),
@@ -290,15 +292,15 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
     expect(await res1.json()).toMatchObject({ok: true, iris: {status: "complete", baseMinted: true}});
 
     // Unminted Fast Transfer (usedNonces == 0) when Base RPC head check errors -> fails CLOSED to "pending", never blindly "complete"!
-    // (ensureBaseRpcChainId already cached this URL from res1, so only usedNonces + eth_blockNumber run here.)
+    // (ensureBaseRpcChainId already cached this URL from res1, so eth_blockNumber runs first then usedNonces.)
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(JSON.stringify({messages: [{status: "complete", message: deliveredFast, attestation: VALID_ATT}]}), {status: 200}),
       )
+      .mockRejectedValueOnce(new Error("Base RPC down"))
       .mockResolvedValueOnce(
         new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${"00".repeat(32)}`}), {status: 200}),
-      )
-      .mockRejectedValueOnce(new Error("Base RPC down"));
+      );
     const res2 = await postBaseRedeemStatus(
       new Request("https://app.example.invalid/api/base/redeem/status", {
         method: "POST",
@@ -325,18 +327,19 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
       toHex(900_000_000_000_000_000_000n, {size: 32}),
       toHex(1_900_000_000n, {size: 32}),
     ]) as Hex;
-    const buyMsg = buildCctpV2Message(6, 0, A3, A1, {
+    const buyMsg = buildCctpV2Message(6, 0, BASE_MAINNET_PIN.buyComposer, A1, {
       finalityExecuted: 1000,
       expirationBlock: 500n,
-      destinationCaller: A3,
+      destinationCaller: BASE_MAINNET_PIN.buyComposer,
       hookData: validBuyHook,
     });
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(JSON.stringify({messages: [{status: "complete", message: buyMsg, attestation: VALID_ATT}]}), {status: 200}),
       )
-      // ETH RPC chainId verification + MessageTransmitterV2.usedNonces -> 1 (already executed!)
+      // ETH RPC chainId verification + eth_blockNumber (before usedNonces, CRV-FC-11) + MessageTransmitterV2.usedNonces -> 1 (already executed!)
       .mockResolvedValueOnce(new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x1"}), {status: 200}))
+      .mockResolvedValueOnce(new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x1000"}), {status: 200}))
       .mockResolvedValueOnce(new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${"00".repeat(31)}01`}), {status: 200}));
 
     const res = await postBaseBuyStatus(
@@ -349,7 +352,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       ok: true,
-      iris: {status: "complete", composer: A3, ethereumExecuted: true},
+      iris: {status: "complete", composer: BASE_MAINNET_PIN.buyComposer, ethereumExecuted: true},
     });
   });
 
@@ -376,7 +379,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
           if (name === "isJurisdictionBlocked") return false as unknown as T;
           if (name === "isAllowed") {
             const who = (args[0] as Address).toLowerCase();
-            if (who === A4.toLowerCase()) return (overrides.composerKyc ?? true) as unknown as T;
+            if (who === BASE_MAINNET_PIN.depositComposer.toLowerCase()) return (overrides.composerKyc ?? true) as unknown as T;
             return true as unknown as T;
           }
           if (name === "senderAllowed") return true as unknown as T;
@@ -387,7 +390,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
             if (overrides.staleAccrual) throw new Error("stale");
             return undefined as unknown as T;
           }
-          if (name === "peers") return baseRecipientWord(A2) as unknown as T;
+          if (name === "peers") return baseRecipientWord(BASE_MAINNET_PIN.oft) as unknown as T;
           if (name === "token") return BASE_BRIDGE.vault as unknown as T;
           if (name === "decimals") return 24 as unknown as T;
           if (name === "sharedDecimals") return 6 as unknown as T;
@@ -408,7 +411,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
           return {number: num ?? 64_000_000n, hash: `0x${"bb".repeat(32)}`, timestamp: nowSec - 2n};
         },
         async code(addr: Address) {
-          return addr.toLowerCase() === A2.toLowerCase() ? fakeCode : "0x";
+          return addr.toLowerCase() === BASE_MAINNET_PIN.oft.toLowerCase() ? fakeCode : "0x";
         },
         async read<T>(_at: Address, _abi: Abi, name: string): Promise<T> {
           if (name === "paused" || name === "isBlocked") return false as unknown as T;
