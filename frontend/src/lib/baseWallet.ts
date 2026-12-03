@@ -224,7 +224,11 @@ export async function simulateBaseCall(
     method: "eth_call",
     params: [{from: account, to: call.to, data: call.data, value: toHex(call.value)}, "latest"],
   });
-  return typeof raw === "string" && /^0x[0-9a-fA-F]*$/.test(raw) ? (raw as Hex) : "0x";
+  // CRV-FC3-09: Fail closed on null/malformed/odd-length/non-hex eth_call outputs instead of coercing to "0x".
+  if (typeof raw !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(raw)) {
+    throw new Error("Base transaction simulation returned an invalid response.");
+  }
+  return raw as Hex;
 }
 
 export async function sendBaseCall(
@@ -329,11 +333,15 @@ export async function waitBaseReceipt(
               await abortableSleep(pollMs);
               continue;
             }
+            if (signal?.aborted) throw new Error("Receipt polling aborted.");
             if (!canon || typeof canon.hash !== "string" || canon.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
               await abortableSleep(pollMs);
               continue;
             }
-            return receipt.status === "0x1" || receipt.status === "0x01" ? "success" : "reverted";
+            // CRV-FC3-09: Only return "reverted" on explicit EIP-658 failure status ("0x0"/"0x00");
+            // retry on missing or malformed status rather than falsely reporting a confirmed revert.
+            if (receipt.status === "0x1" || receipt.status === "0x01") return "success";
+            if (receipt.status === "0x0" || receipt.status === "0x00") return "reverted";
           }
         }
       }

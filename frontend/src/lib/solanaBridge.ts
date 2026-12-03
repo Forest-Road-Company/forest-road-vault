@@ -152,6 +152,11 @@ export function assertSafePlainOftRecipient(
   const lower = checked.toLowerCase();
   const forbidden = new Set<string>([
     ...CANONICAL_ETH_RESERVED_ADDRS,
+    // CRV-FC3-06: Unconditionally deny all deployed mainnet composers/senders even when optional runtime bindings omit them.
+    SOLANA_MAINNET_PIN.ethereumDepositComposer.toLowerCase(),
+    SOLANA_MAINNET_PIN.ethereumBuyComposer.toLowerCase(),
+    SOLANA_MAINNET_PIN.ethereumRedeemComposer.toLowerCase(),
+    SOLANA_MAINNET_PIN.ethereumRateSender.toLowerCase(),
     bindings.ethereumDepositComposer.toLowerCase(),
     ...(bindings.ethereumBuyComposer ? [bindings.ethereumBuyComposer.toLowerCase()] : []),
     bindings.ethereumRedeemComposer.toLowerCase(),

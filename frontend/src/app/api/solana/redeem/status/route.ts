@@ -91,9 +91,13 @@ async function checkSolanaUsedNoncesBatch(
         undefined,
         signal,
       );
-      if (minSlot !== undefined && res && typeof res === "object") {
-        const ctxSlot = (res as {context?: {slot?: unknown}}).context?.slot;
-        if (typeof ctxSlot === "number" && Number.isSafeInteger(ctxSlot) && BigInt(ctxSlot) < minSlot) {
+      if (minSlot !== undefined) {
+        const ctxSlot =
+          res && typeof res === "object"
+            ? (res as {context?: {slot?: unknown}}).context?.slot
+            : undefined;
+        // CRV-FC3-06: Fail closed whenever minSlot is set and RPC omits, corrupts, or lags `context.slot`.
+        if (typeof ctxSlot !== "number" || !Number.isSafeInteger(ctxSlot) || BigInt(ctxSlot) < minSlot) {
           return new Map();
         }
       }
@@ -255,7 +259,7 @@ export async function GET(request: Request) {
       request.signal,
     );
 
-    const verified: VerifiedSolanaIrisEntry[] = [];
+    const rawVerified: VerifiedSolanaIrisEntry[] = [];
     for (const pair of prelimPairs) {
       const delivered = deliveredMap.has(pair.entry.eventNonce)
         ? deliveredMap.get(pair.entry.eventNonce)
@@ -268,11 +272,37 @@ export async function GET(request: Request) {
           delivered,
         );
         if (finalized) {
-          verified.push(finalized);
+          rawVerified.push(finalized);
           continue;
         }
       }
-      verified.push(pair.entry);
+      rawVerified.push(pair.entry);
+    }
+
+    // CRV-FC3-06: Deduplicate Circle Iris rows sharing the same non-zero `eventNonce` (e.g. an
+    // expired Fast Transfer row alongside a complete/pending Standard re-attestation for the same
+    // burn nonce), preferring complete > pending > expired and delivered/Standard over Fast.
+    const irisPriority = (entry: VerifiedSolanaIrisEntry): number => {
+      const statusRank = entry.status === "complete" ? 300 : entry.status === "pending" ? 200 : 100;
+      const deliveredBonus = entry.solanaDelivered === true ? 50 : 0;
+      const standardBonus = entry.finalityThresholdExecuted >= SOLANA_BRIDGE.cctpStandardFinality ? 10 : 0;
+      return statusRank + deliveredBonus + standardBonus;
+    };
+    const verified: VerifiedSolanaIrisEntry[] = [];
+    const seenNonceIdx = new Map<string, number>();
+    for (const entry of rawVerified) {
+      if (ZERO_HASH_RE.test(entry.eventNonce)) {
+        verified.push(entry);
+        continue;
+      }
+      const nKey = entry.eventNonce.toLowerCase();
+      const prevIdx = seenNonceIdx.get(nKey);
+      if (prevIdx === undefined) {
+        seenNonceIdx.set(nKey, verified.length);
+        verified.push(entry);
+      } else if (irisPriority(entry) > irisPriority(verified[prevIdx]!)) {
+        verified[prevIdx] = entry;
+      }
     }
 
     const rpcVerified =

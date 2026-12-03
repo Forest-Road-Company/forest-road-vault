@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {lazy, Suspense, useState} from "react";
 import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,7 +14,17 @@ import {BaseBuyTracker} from "@/components/app/BaseCctpTrackers";
 import {useBaseWriteFlow} from "@/components/app/useBaseWriteFlow";
 import {useBscWriteFlow} from "@/components/app/useBscWriteFlow";
 import {BASE_BRIDGE, BASE_MAINNET_PIN, baseBuyHookData} from "@/lib/baseBridge";
+import {loadBaseBuyRecords, saveBaseBuyRecord, type BaseBuyJournalRecord} from "@/lib/baseJournal";
 import {SOLANA_RATE_STATE_BYTE_LEN, SOLANA_RATE_STATE_DISCRIMINATOR} from "@/lib/solanaBridge";
+
+vi.mock("viem", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("viem")>();
+  return {
+    ...actual,
+    http: (url?: string, config?: Parameters<typeof actual.http>[1]) =>
+      actual.http(url?.startsWith("/") ? `https://forestroadvault.com${url}` : url, config),
+  };
+});
 
 const NOW = 1_800_000_000;
 let mockReads: Record<string, unknown> = {};
@@ -574,5 +586,317 @@ describe("Corrovera UI Remediation Regressions (CRV-WEB-16, 24, 28)", () => {
     expect(screen.getByTestId("sol-pk").textContent).toBe("none");
     expect(screen.getByTestId("sol-conn").textContent).toBe("false");
     unreg?.();
+  });
+
+  it("CRV-FC3-02 [MEDIUM, POC-FC3-02]: BaseBuyTracker preserves pendingEthTxHash when forged ethereumExecuted:true accompanies an unverified CCTP message", async () => {
+    const owner = getAddress("0x3333333333333333333333333333333333333333");
+    const burnTx = (`0x${"33".repeat(32)}`) as Hex;
+    const pendingRefundTx = (`0x${"bb".repeat(32)}`) as Hex;
+    const rec: BaseBuyJournalRecord = {
+      txHash: burnTx,
+      account: owner,
+      route: "stake",
+      amountUsdc: "50000000",
+      expectedBaseShares18: "49000000000000000000",
+      returnNativeFeeWei: "1000000000000000",
+      deadline: "1790000000",
+      finality: "standard",
+      createdAt: Date.now() - 60_000,
+      pendingEthTxHash: pendingRefundTx,
+      pendingEthAction: "refundToBase",
+    };
+    saveBaseBuyRecord(rec);
+
+    let statusFetched = false;
+    let rpcReceiptFetched = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/rpc")) {
+        rpcReceiptFetched = true;
+        const rawBody = init?.body ? String(init.body) : input instanceof Request ? await input.clone().text() : "{}";
+        const reqBody = JSON.parse(rawBody || "{}") as {id?: unknown};
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: reqBody.id ?? 1, result: null}), {
+          status: 200,
+          headers: {"content-type": "application/json"},
+        });
+      }
+      statusFetched = true;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          iris: {
+            status: "complete",
+            message: "0xdeadbeef",
+            attestation: "0x1234",
+            ethereumExecuted: true,
+          },
+        }),
+        {status: 200, headers: {"content-type": "application/json"}},
+      );
+    });
+
+    const onRecordsChange = vi.fn();
+    render(<BaseBuyTracker owner={owner} records={loadBaseBuyRecords(owner)} onRecordsChange={onRecordsChange} />);
+
+    await waitFor(() => {
+      expect(statusFetched).toBe(true);
+      expect(rpcReceiptFetched).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    // Forged ethereumExecuted:true on malformed 0xdeadbeef CCTP bytes MUST NOT wipe pendingEthTxHash/pendingEthAction!
+    const saved = loadBaseBuyRecords(owner)[0];
+    expect(saved?.pendingEthTxHash).toBe(pendingRefundTx);
+    expect(saved?.pendingEthAction).toBe("refundToBase");
+    expect(onRecordsChange).not.toHaveBeenCalled();
+    window.localStorage.clear();
+  });
+
+  it("CRV-FC3-04 [MEDIUM, POC-FC3-04]: BscMorphoMarketSurface wires chainId into useBscWriteFlow and clears busy on same-owner chain switch", async () => {
+    const surfaceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/app/BscMorphoMarketSurface.tsx"),
+      "utf8",
+    );
+    expect(surfaceSrc).toContain("useBscWriteFlow(wallet, chainId)");
+    expect(surfaceSrc).not.toContain("useBscWriteFlow(wallet)");
+
+    const owner = getAddress("0x4444444444444444444444444444444444444444");
+    const fakeRead = {
+      request: async ({method}: {method: string}) => {
+        if (method === "eth_getCode") return "0x";
+        if (method === "eth_chainId") return "0x38";
+        if (method === "eth_blockNumber") return "0x100";
+        if (method === "eth_getBlockByNumber") return {number: "0x100", hash: `0x${"aa".repeat(32)}`};
+        return "0x";
+      },
+      call: async () => ({data: "0x" as Hex}),
+      getChainId: async () => 56,
+      getTransactionReceipt: async () => null,
+      getBlockNumber: async () => 256n,
+      getBlock: async () => ({hash: `0x${"aa".repeat(32)}`}),
+    };
+    const fakeProvider = {
+      request: async ({method}: {method: string}) => {
+        if (method === "eth_chainId") return "0x38";
+        if (method === "eth_accounts") return [owner];
+        if (method === "eth_blockNumber") return "0x100";
+        if (method === "eth_getBlockByNumber") return {number: "0x100", hash: `0x${"aa".repeat(32)}`};
+        if (method === "eth_sendTransaction") return new Promise<Hex>(() => {});
+        return "0x";
+      },
+    };
+    function Harness({chainId}: {chainId: number}) {
+      const flow = useBscWriteFlow(owner, chainId);
+      return (
+        <div>
+          <span data-testid="bsc-chain">{chainId}</span>
+          <span data-testid="bsc-busy">{String(flow.busy)}</span>
+          <span data-testid="bsc-phase">{flow.status.phase}</span>
+          <button
+            type="button"
+            onClick={() =>
+              void flow.run({
+                provider: fakeProvider,
+                account: owner,
+                call: {to: owner, data: "0x" as Hex, value: 0n},
+                read: fakeRead as never,
+                describeError: (e) => String(e),
+              })
+            }
+          >
+            GoBsc
+          </button>
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    const {rerender} = render(<Harness chainId={56} />);
+    await user.click(screen.getByText("GoBsc"));
+    await waitFor(() => expect(screen.getByTestId("bsc-phase").textContent).toBe("signing"));
+    expect(screen.getByTestId("bsc-busy").textContent).toBe("true");
+
+    // Switching chainId 56 -> 1 for the same owner MUST clear busy immediately
+    rerender(<Harness chainId={1} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("bsc-busy").textContent).toBe("false");
+      expect(screen.getByTestId("bsc-phase").textContent).toBe("idle");
+    });
+  });
+
+  it("CRV-FC3-08 [LOW, POC-FC3-08]: GetUsdfrCard uses 6 distinct createRetryableDynamic slots AND SolanaWalletProvider hanging disconnect never absorbs solana:devnet chain switch", async () => {
+    // Part A: 6 distinct createRetryableDynamic instances & separate Buy/Mint reset callbacks
+    const cardSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/app/GetUsdfrCard.tsx"), "utf8");
+    expect(cardSrc.match(/createRetryableDynamic\(/g)?.length).toBe(6);
+    expect(cardSrc).toContain("onRetry={resetBaseBuyTabPanel}");
+    expect(cardSrc).toContain("onRetry={resetBaseMintTabPanel}");
+    expect(cardSrc).toContain("onRetry={resetBscBuyTabPanel}");
+    expect(cardSrc).toContain("onRetry={resetBscMintTabPanel}");
+    expect(cardSrc).toContain("onRetry={resetSolanaBuyTabPanel}");
+    expect(cardSrc).toContain("onRetry={resetSolanaMintTabPanel}");
+
+    // Part B: Hanging extension disconnect() MUST NOT absorb a subsequent solana:devnet switch after reconnect
+    const kp = Keypair.generate();
+    const listeners = new Set<(ev: {accounts?: unknown[]; chains?: string[]}) => void>();
+    const hangingDisconnect = new Promise<void>(() => {});
+    const fakeStdWallet = {
+      name: "PhantomFc4",
+      version: "1.0.0",
+      chains: ["solana:mainnet"],
+      accounts: [{address: kp.publicKey.toBase58(), chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          connect: async () => ({accounts: [{address: kp.publicKey.toBase58(), chains: ["solana:mainnet"]}]}),
+        },
+        "standard:disconnect": {
+          disconnect: () => hangingDisconnect,
+        },
+        "standard:events": {
+          on: (_event: string, fn: (ev: {accounts?: unknown[]; chains?: string[]}) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+        },
+      },
+    };
+
+    function Probe() {
+      const w = useSolanaWallet();
+      return (
+        <div>
+          <span data-testid="fc4-wallets">{w.availableWallets.join(",")}</span>
+          <span data-testid="fc4-addr">{w.walletPubkey ?? "none"}</span>
+          <button type="button" onClick={() => void w.connect("PhantomFc4")}>Connect4</button>
+          <button type="button" onClick={() => void w.disconnect()}>Disconnect4</button>
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(
+      <SolanaWalletProvider>
+        <Probe />
+      </SolanaWalletProvider>,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    let unreg: (() => void) | undefined;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("wallet-standard:register-wallet", {
+          detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+            unreg = register(fakeStdWallet);
+          },
+        }),
+      );
+    });
+    await waitFor(() => expect(screen.getByTestId("fc4-wallets").textContent).toContain("PhantomFc4"));
+    await user.click(screen.getByText("Connect4"));
+    await waitFor(() => expect(screen.getByTestId("fc4-addr").textContent).toBe(kp.publicKey.toBase58()));
+
+    // Hanging disconnect, then immediate reconnect
+    await user.click(screen.getByText("Disconnect4"));
+    await waitFor(() => expect(screen.getByTestId("fc4-addr").textContent).toBe("none"));
+    await user.click(screen.getByText("Connect4"));
+    await waitFor(() => expect(screen.getByTestId("fc4-addr").textContent).toBe(kp.publicKey.toBase58()));
+
+    // Switch extension to solana:devnet -> MUST immediately clear active session (addr === "none")!
+    await act(async () => {
+      for (const fn of listeners) {
+        fn({
+          chains: ["solana:devnet"],
+          accounts: [{address: kp.publicKey.toBase58(), chains: ["solana:devnet"]}],
+        });
+      }
+    });
+    expect(screen.getByTestId("fc4-addr").textContent).toBe("none");
+    unreg?.();
+  });
+
+  it("CRV-FC3-09 [MEDIUM, POC-FC3-09-UI]: useBaseWriteFlow suppresses stale onReverted after wallet scope invalidation", async () => {
+    const ownerA = getAddress("0x7777777777777777777777777777777777777777");
+    const ownerB = getAddress("0x8888888888888888888888888888888888888888");
+    const txHash = (`0x${"ef".repeat(32)}`) as Hex;
+    const blockHash = (`0x${"55".repeat(32)}`) as Hex;
+    const onReverted = vi.fn();
+
+    let resolveReceiptFetch!: (res: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string};
+      if (url.includes("/api/base/read")) {
+        if (body.method === "eth_call") {
+          return new Response(JSON.stringify({ok: true, result: "0x"}), {status: 200});
+        }
+        if (body.method === "eth_getTransactionReceipt") {
+          return new Promise<Response>((resolve) => {
+            resolveReceiptFetch = resolve;
+          });
+        }
+        if (body.method === "eth_blockNumber") {
+          return new Response(JSON.stringify({ok: true, result: "0x12"}), {status: 200});
+        }
+        if (body.method === "eth_getBlockByNumber") {
+          return new Response(JSON.stringify({ok: true, result: {hash: blockHash}}), {status: 200});
+        }
+      }
+      return new Response(JSON.stringify({ok: true, result: "0x"}), {status: 200});
+    });
+
+    const fakeProvider = {
+      request: async ({method}: {method: string}) => {
+        if (method === "eth_chainId") return "0x2105";
+        if (method === "eth_accounts") return [ownerA];
+        if (method === "eth_sendTransaction") return txHash;
+        return "0x";
+      },
+    };
+
+    function Harness({owner, chainId}: {owner: Address; chainId: number}) {
+      const flow = useBaseWriteFlow(owner, chainId);
+      return (
+        <div>
+          <span data-testid="fc4-base-phase">{flow.status.phase}</span>
+          <button
+            type="button"
+            onClick={() =>
+              void flow.run({
+                label: "Approve",
+                provider: fakeProvider,
+                account: owner,
+                call: {to: owner, data: "0x" as Hex, value: 0n},
+                skipAlignmentCheck: true,
+                onReverted,
+              })
+            }
+          >
+            RunBaseFc4
+          </button>
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    const {rerender} = render(<Harness owner={ownerA} chainId={8453} />);
+    await user.click(screen.getByText("RunBaseFc4"));
+    await waitFor(() => expect(screen.getByTestId("fc4-base-phase").textContent).toBe("pending"));
+
+    // Switch wallet scope to ownerB BEFORE the reverted receipt resolves
+    rerender(<Harness owner={ownerB} chainId={8453} />);
+    expect(screen.getByTestId("fc4-base-phase").textContent).toBe("idle");
+
+    await act(async () => {
+      resolveReceiptFetch?.(
+        new Response(
+          JSON.stringify({ok: true, result: {transactionHash: txHash, blockNumber: "0x10", blockHash, status: "0x0"}}),
+          {status: 200},
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    // onReverted MUST NOT fire after wallet scope changed!
+    expect(onReverted).not.toHaveBeenCalled();
   });
 });

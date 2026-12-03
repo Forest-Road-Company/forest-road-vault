@@ -134,17 +134,16 @@ export function useBaseWriteFlow(owner?: Address, chainId?: number) {
       if (!isCurrent()) return null;
       set({phase: "pending", hash: submitted, label: p.label});
       const outcome = await waitBaseReceipt(p.provider, submitted, {signal: abortController.signal});
+      // CRV-FC3-09: Suppress stale post-scope-switch callbacks (`onReverted` as well as `onSuccess`).
+      if (!isCurrent()) return null;
       if (outcome !== "success") {
         set({phase: "error", message: "The transaction reverted on Base.", hash: submitted});
         p.onReverted?.(submitted);
         return null;
       }
       set({phase: "success", hash: submitted, label: p.label});
-      if (isCurrent()) {
-        p.onSuccess?.(submitted);
-        return submitted;
-      }
-      return null;
+      p.onSuccess?.(submitted);
+      return submitted;
     } catch (error) {
       if (!isCurrent()) return null;
       if (submitted) {

@@ -44,6 +44,7 @@ import {
   normalizeTo18,
   parseSmartRouteRanking,
   reconcileSmartRouteRanking,
+  sharePricesConsistent,
   sharesToUsd18,
   type SmartRouteRanking,
   type SmartRouteVenue,
@@ -280,6 +281,7 @@ export function BaseBuyPanel({
   const current = requestKey !== null && result?.key === requestKey ? result : null;
   const bindings = current?.status === "ready" ? current.bindings : null;
   const curveEnabled = current?.status === "ready" ? current.curveEnabled : false;
+  const primaryMintEnabled = current?.status === "ready" ? current.primaryMintEnabled : false;
   const ownRecords = owner ? records.filter((r) => r.account.toLowerCase() === owner.toLowerCase()) : [];
 
   let amountUsdc: bigint | null = null;
@@ -368,15 +370,17 @@ export function BaseBuyPanel({
         stableSymbol: "USDC",
       };
       const checkedAt = Date.now();
-      const curve = quotesRaw.curve
-        ? parseCurveSwapQuote(
-            quotesRaw.curve,
-            expectedCurve,
-            {account: owner, direction: "buy", amountIn: reqAmount, slippageBps: reqSlippage},
-            requestedAt,
-            checkedAt,
-          )
-        : null;
+      // CRV-FC3-05: ignore unsolicited wire quotes for disabled or unrequested venues.
+      const curve =
+        curveEnabled && quotesRaw.curve
+          ? parseCurveSwapQuote(
+              quotesRaw.curve,
+              expectedCurve,
+              {account: owner, direction: "buy", amountIn: reqAmount, slippageBps: reqSlippage},
+              requestedAt,
+              checkedAt,
+            )
+          : null;
       const stakeInput: BaseCctpBuyInput = {
         account: owner,
         route: "stake",
@@ -394,11 +398,16 @@ export function BaseBuyPanel({
         slippageBps: reqSlippage,
         finality: reqFinality,
       };
-      const mint = quotesRaw.mint
-        ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
-        : null;
+      const mint =
+        mode === "mint" && primaryMintEnabled && quotesRaw.mint
+          ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
+          : null;
 
-      const refSharePrice18 = curve?.oracleRate18 ?? stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? 10n ** 18n;
+      const cctpRefPrice18 = stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? null;
+      if (curve && cctpRefPrice18 !== null && !sharePricesConsistent(curve.oracleRate18, cctpRefPrice18, 2_500n)) {
+        throw new Error("Base route oracle prices disagreed. Refresh the quote.");
+      }
+      const refSharePrice18 = cctpRefPrice18 ?? curve?.oracleRate18 ?? 10n ** 18n;
       const cctpFact = (q: BaseCctpBuyQuote | null) => {
         if (!q) return null;
         const maxFeeUsd18 = normalizeTo18(q.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);

@@ -25,7 +25,7 @@ const BASE_READ_KNOWN_ERROR_ABI = [
     "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
     "error EnforcedPause()",
     "error SlippageExceeded(uint256 amountLD, uint256 minAmountLD)",
-    "error RateLimitExceeded()",
+    "error RateLimitExceeded(uint32 eid, bool inbound, uint256 amountSD, uint256 availableSD)",
     "error AddressBlocked(address account)",
     "error InvalidAmount()",
   ]),

@@ -162,7 +162,8 @@ export function evaluateRpcProxyBuild(
     env.NEXT_PUBLIC_BASE_BUY === "true" ||
     env.NEXT_PUBLIC_BASE_PRIMARY_MINT === "true" ||
     env.NEXT_PUBLIC_BASE_REDEEM === "true" ||
-    env.NEXT_PUBLIC_BASE_MORPHO === "true";
+    env.NEXT_PUBLIC_BASE_MORPHO === "true" ||
+    env.BASE_CURVE_ENABLED === "true";
   if (baseEnabled) {
     const p1 = requireHttpsEnv(env, "BASE_RPC_URL", "enabled Base routes would answer 503");
     if (p1) return {enforced, problem: p1};
@@ -277,10 +278,10 @@ export function buildContentSecurityPolicy(
     "https://vitals.vercel-insights.com",
     ...extraConnectOrigins(env),
   ];
-  // CRV-FC2-13: apply Solana devnet exclusion after merging configured RPC origins so non-curator routes
-  // cannot inherit api.devnet.solana.com from NEXT_PUBLIC_RPC_URL on non-Vercel builds.
+  // CRV-FC2-13 / CRV-FC3-07: apply Solana devnet exclusion after merging configured RPC origins
+  // (including trailing-dot DNS aliases & optional ports) so non-curator routes cannot inherit devnet.
   const connectSources = mergedConnectSources
-    .filter((origin) => solanaDevnetEnabled || !/^https?:\/\/api\.devnet\.solana\.com$|^wss:\/\/api\.devnet\.solana\.com$/i.test(origin))
+    .filter((origin) => solanaDevnetEnabled || !/^(?:https?|wss?):\/\/api\.devnet\.solana\.com\.?(?::\d+)?(?:\/|$)/i.test(origin))
     .join(" ");
 
   return [

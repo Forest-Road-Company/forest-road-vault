@@ -34,11 +34,14 @@ import {
   type BaseOftSendParam,
   type BaseRedeemTerms,
 } from "./baseRedeem";
-import {BRIDGE, BRIDGE_VIEW_ABI, STARGATE_ABI} from "./bscBridge";
+import {BRIDGE, BRIDGE_VIEW_ABI, MAINNET_VAULT_PROXY_CODE_HASH, STARGATE_ABI} from "./bscBridge";
 import {BRIDGE_V4_QUOTER_ABI, type BridgeHead, type BridgeReader} from "./bscBuyQuote";
 import {OFT_OPTIONS_ABI, REDEEM_QUEUE_ABI} from "./bscRedeem";
 import {CAPACITY_ABI, clearsQueueMinimum, queueMinimumRefusal} from "./bscRedeemQuote";
 import {assertSettlement, parseSettlement, readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
+import {isValidSharePriceUsd18, sharePricesConsistent} from "./chainSmartRouter";
+
+const ZERO_BLOCK_HASH_RE = /^0x0{64}$/;
 
 type OftQuote = readonly [
   {minAmountLD: bigint; maxAmountLD: bigint},
@@ -158,8 +161,10 @@ export function assertBaseCctpBuyQuote(
   );
   requireThat(
     q.ethereumBlock.number >= BigInt(bindings.ethereumStartBlock) &&
-      q.baseBlock.number >= BigInt(bindings.baseStartBlock),
-    "Base bridge quote block precedes the verified deployment start block.",
+      q.baseBlock.number >= BigInt(bindings.baseStartBlock) &&
+      !ZERO_BLOCK_HASH_RE.test(q.ethereumBlock.hash) &&
+      !ZERO_BLOCK_HASH_RE.test(q.baseBlock.hash),
+    "Base bridge quote block precedes the verified deployment start block or has an invalid hash.",
   );
   const anchorFromValidUntil =
     typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
@@ -198,10 +203,16 @@ export function assertBaseCctpBuyQuote(
       q.slippageBps === input.slippageBps &&
       q.expectedShares24 > 0n &&
       q.expectedBaseShares18 === baseSharesFromEthereum(q.expectedShares24) &&
-      q.sharePriceUsd18 > 0n &&
-      q.sharePriceUsd18 <= 1_000_000n * 10n ** 18n,
+      isValidSharePriceUsd18(q.sharePriceUsd18),
     "The Base quote no longer matches the selected wallet, deployment, or amount.",
   );
+  if (q.netUsdc >= 10_000_000n && q.expectedBaseShares18 > 0n) {
+    const impliedSharePrice18 = (q.netUsdc * 10n ** 30n) / q.expectedBaseShares18;
+    requireThat(
+      sharePricesConsistent(q.sharePriceUsd18, impliedSharePrice18, 3_500n),
+      "The Base quote share price disagrees with the quoted USDC-to-sUSDfr conversion rate.",
+    );
+  }
   const recomputedMin = baseMinimumShares(q.expectedShares24, input.slippageBps);
   requireThat(
     q.minimumShares24 === recomputedMin && q.minimumBaseShares18 === baseSharesFromEthereum(recomputedMin),
@@ -502,7 +513,10 @@ export function parseBaseCctpBuyQuote(
   const parseHead = (h: unknown): BridgeHead => {
     requireThat(h && typeof h === "object" && !Array.isArray(h), "Invalid quote block.");
     const r = h as Record<string, unknown>;
-    requireThat(typeof r.hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.hash), "Invalid quote block hash.");
+    requireThat(
+      typeof r.hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.hash) && !ZERO_BLOCK_HASH_RE.test(r.hash),
+      "Invalid quote block hash.",
+    );
     return {number: baseUint(r.number, "block", 64), timestamp: baseUint(r.timestamp, "timestamp", 64), hash: r.hash as Hex};
   };
   const quote: BaseCctpBuyQuote = {
@@ -601,11 +615,13 @@ export function assertBaseRedeemQuote(
       q.expiresAt - q.createdAt === BASE_REDEEM.quoteLifetimeMs,
     "The Base redemption quote expired. Refresh and review it again.",
   );
-  // CRV-FC-10: Enforce deployment start-block floors and real-time block-timestamp freshness bounds matching assertBaseCctpBuyQuote.
+  // CRV-FC-10 / CRV-FC3-07: Enforce deployment start-block floors, non-zero block hashes, and real-time block-timestamp freshness bounds matching assertBaseCctpBuyQuote.
   requireThat(
     q.ethereumBlock.number >= BigInt(BASE_MAINNET_PIN.ethereumStartBlock) &&
-      q.baseBlock.number >= BigInt(BASE_MAINNET_PIN.baseStartBlock),
-    "Base redemption quote block precedes the verified deployment start block.",
+      q.baseBlock.number >= BigInt(BASE_MAINNET_PIN.baseStartBlock) &&
+      !ZERO_BLOCK_HASH_RE.test(q.ethereumBlock.hash) &&
+      !ZERO_BLOCK_HASH_RE.test(q.baseBlock.hash),
+    "Base redemption quote block precedes the verified deployment start block or has an invalid hash.",
   );
   const anchorFromValidUntil =
     typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
@@ -719,16 +735,19 @@ export async function prepareBaseRedeemQuote(
   requireThat(!blockedEth && !blockedBase, "This wallet is subject to a compliance hold.");
   requireThat(kycOwner, "This wallet is not KYC-verified on Ethereum. Only KYC-verified wallets can redeem through the Ethereum 1:1 queue (use the local Curve pool for instant non-KYC swaps).");
 
-  const [composerCode, adapterCode, oftCode, baseAccountCode, ethAccountCode] = await Promise.all([
+  const [composerCode, adapterCode, oftCode, vaultCode, baseAccountCode, ethAccountCode] = await Promise.all([
     eth.code(composer, e.number),
     eth.code(bindings.adapter, e.number),
     base.code(bindings.oft, b.number),
+    eth.code(BASE_BRIDGE.vault, e.number),
     base.code(input.account, b.number),
     eth.code(input.account, e.number),
   ]);
   requireThat(composerCode && composerCode !== "0x" && same(keccak256(composerCode), redeem.composerCodeHash), "BaseRedeemComposer code changed.");
   requireThat(adapterCode && adapterCode !== "0x" && same(keccak256(adapterCode), bindings.codeHashes.adapter), "Share adapter code changed.");
   requireThat(oftCode && oftCode !== "0x" && same(keccak256(oftCode), bindings.codeHashes.oft), "Base OFT code changed.");
+  // CRV-FC3-07: Enforce pinned mainnet vault proxy codehash parity with /api/base/position and bscRedeemQuote.ts.
+  requireThat(vaultCode && vaultCode !== "0x" && same(keccak256(vaultCode), MAINNET_VAULT_PROXY_CODE_HASH), "Ethereum vault proxy code changed.");
   requireThat(
     (!baseAccountCode || baseAccountCode === "0x") && (!ethAccountCode || ethAccountCode === "0x"),
     "Queue redemption supports standard wallets only (EOA).",
@@ -870,7 +889,10 @@ export function parseBaseRedeemQuote(
   const parseHead = (h: unknown): BridgeHead => {
     requireThat(h && typeof h === "object" && !Array.isArray(h), "Invalid quote block.");
     const r = h as Record<string, unknown>;
-    requireThat(typeof r.hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.hash), "Invalid quote block hash.");
+    requireThat(
+      typeof r.hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.hash) && !ZERO_BLOCK_HASH_RE.test(r.hash),
+      "Invalid quote block hash.",
+    );
     return {number: baseUint(r.number, "block", 64), timestamp: baseUint(r.timestamp, "timestamp", 64), hash: r.hash as Hex};
   };
   const p = v.send as Record<string, unknown> | undefined;

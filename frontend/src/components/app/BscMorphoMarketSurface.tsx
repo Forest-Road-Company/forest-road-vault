@@ -84,9 +84,12 @@ export function BscMorphoMarketSurface({
   const locked = useRef(false);
   const submitGenRef = useRef(0);
   const walletRef = useRef(wallet);
+  const chainIdRef = useRef(chainId);
   const [preparing, setPreparing] = useState(false);
-  const flow = useBscWriteFlow(wallet);
-  const walletScope = wallet?.toLowerCase() ?? "";
+  // CRV-FC3-04: pass chainId into useBscWriteFlow and walletScope so same-owner chain switches
+  // clear busy cleanly and abort in-flight receipt polling (matching BaseMorphoMarketSurface).
+  const flow = useBscWriteFlow(wallet, chainId);
+  const walletScope = `${wallet?.toLowerCase() ?? ""}:${chainId ?? ""}`;
   const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
   if (prevWalletScope !== walletScope) {
     setPrevWalletScope(walletScope);
@@ -99,9 +102,10 @@ export function BscMorphoMarketSurface({
   }
   useEffect(() => {
     walletRef.current = wallet;
+    chainIdRef.current = chainId;
     submitGenRef.current += 1;
     locked.current = false;
-  }, [wallet]);
+  }, [wallet, chainId]);
   useEffect(() => () => { submitGenRef.current += 1; }, []);
   const now = useNowSeconds(1_000, active);
   const configQuery = useQuery({
@@ -158,9 +162,11 @@ export function BscMorphoMarketSurface({
     if (disabledReason || busy || locked.current || !wallet || !loaded) return;
     const submitGen = ++submitGenRef.current;
     const submitWallet = wallet;
+    const submitChainId = chainId;
     const isCurrentSubmit = () =>
       submitGenRef.current === submitGen &&
-      walletRef.current?.toLowerCase() === submitWallet.toLowerCase();
+      walletRef.current?.toLowerCase() === submitWallet.toLowerCase() &&
+      chainIdRef.current === submitChainId;
     locked.current = true; setPreparing(true); setError(null);
     try {
       const fresh = await loadBscMarket();
