@@ -2469,7 +2469,7 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
     expect(revJson.error).not.toContain("SECRET_EXFIL");
   });
 
-  it("CRV-FC2-04 [MEDIUM, POC-FC2-02]: 56-bsc-curve-mainnet.json susdfr matches live OFT, Solana manifest pins primaryPolicyHash & codeHashes, and build gate closes all 6 bypasses", () => {
+  it("CRV-FC2-04 [MEDIUM, POC-FC2-02]: 56-bsc-curve-mainnet.json susdfr matches live OFT, Solana manifest pins primaryPolicyHash & codeHashes, and build gate closes all 6 bypasses", async () => {
     // 1. Committed manifests match live addresses and updated SHA-256 pins (skip only in curated public mirror where withheld)
     const bscCurvePath = path.join(REPO_ROOT, "contracts", "deployments", "56-bsc-curve-mainnet.json");
     const solPath = path.join(REPO_ROOT, "contracts", "deployments", "solana-mainnet.json");
@@ -2507,20 +2507,34 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
       // BASE_CURVE_ENABLED=true without Base RPC/JSON fails closed
       expect(runGate({BASE_CURVE_ENABLED: "true"}).status).not.toBe(0);
 
-      // BSC_CURVE_POOL_JSON without BSC_CURVE_APPROVED_MANIFEST_SHA256 fails closed
-      expect(
-        runGate({
-          BSC_CURVE_POOL_JSON: JSON.stringify({
-            pool: BSC_CURVE_MAINNET.pool,
-            poolCodeHash: BSC_CURVE_MAINNET.poolCodeHash,
-            adapter: BSC_CURVE_MAINNET.adapter,
-            adapterCodeHash: BSC_CURVE_MAINNET.adapterCodeHash,
-            stableAsset: "USDT",
-            stableIndex: 0,
-            susdfrIndex: 1,
-          }),
-        }).status,
-      ).not.toBe(0);
+      // BSC_CURVE_POOL_JSON with BSC enabled without BSC_CURVE_APPROVED_MANIFEST_SHA256 fails closed
+      const bscManifestPath = path.join(REPO_ROOT, "bsc-bridge", "deployments", "bsc-mainnet.json");
+      const bscBytes = fs.readFileSync(bscManifestPath);
+      const bscManifestSha = crypto.createHash("sha256").update(bscBytes).digest("hex");
+      const bscLib = (await import(path.join(REPO_ROOT, "tools", "lib", "bsc-deployment-manifest-lib.mjs"))) as {
+        parseManifestBytes: (b: Buffer) => unknown;
+        deriveBscServerEnv: (m: unknown) => {BSC_BUY_DEPLOYMENT_JSON: string};
+      };
+      const bscBuyJson = bscLib.deriveBscServerEnv(bscLib.parseManifestBytes(bscBytes)).BSC_BUY_DEPLOYMENT_JSON;
+      const bscCurveMissingPin = runGate({
+        NEXT_PUBLIC_CROSS_CHAIN_BUY: "true",
+        NEXT_PUBLIC_BSC_BRIDGE_PROFILE: "ethereum-bsc-mainnet",
+        BSC_APPROVED_MANIFEST_SHA256: bscManifestSha,
+        BSC_BUY_BSC_RPC_URL: "https://bsc-mainnet.g.alchemy.com/v2/demo",
+        BSC_BUY_ETHEREUM_RPC_URL: "https://eth-mainnet.g.alchemy.com/v2/demo",
+        BSC_BUY_DEPLOYMENT_JSON: bscBuyJson,
+        BSC_CURVE_POOL_JSON: JSON.stringify({
+          pool: BSC_CURVE_MAINNET.pool,
+          poolCodeHash: BSC_CURVE_MAINNET.poolCodeHash,
+          adapter: BSC_CURVE_MAINNET.adapter,
+          adapterCodeHash: BSC_CURVE_MAINNET.adapterCodeHash,
+          stableAsset: "USDT",
+          stableIndex: 0,
+          susdfrIndex: 1,
+        }),
+      });
+      expect(bscCurveMissingPin.status).not.toBe(0);
+      expect(bscCurveMissingPin.stderr).toMatch(/BSC_CURVE_APPROVED_MANIFEST_SHA256 is required/i);
 
       // Off-Vercel NEXT_PUBLIC_SOLANA_PRIMARY_MINT=true without SOLANA_APPROVED_MANIFEST_SHA256 fails closed
       expect(
