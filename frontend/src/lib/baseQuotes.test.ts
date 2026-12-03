@@ -173,7 +173,7 @@ function makeReaders(opts: {
   const base: BridgeReader = {
     chainId: 8453,
     async block(num?: bigint): Promise<BridgeHead> {
-      return {number: num ?? 35_000_000n, hash: `0x${"bb".repeat(32)}`, timestamp: NOW_SEC - 2n};
+      return {number: num ?? 64_000_000n, hash: `0x${"bb".repeat(32)}`, timestamp: NOW_SEC - 2n};
     },
     async code(addr: Address) {
       if (addr.toLowerCase() === ALICE.toLowerCase()) return opts.aliceCode ?? "0x";

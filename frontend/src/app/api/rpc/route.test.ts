@@ -25,12 +25,12 @@ const UPSTREAM_HOST = "upstream-rpc.test.invalid";
 const UPSTREAM = `https://${UPSTREAM_HOST}/v2/${KEY}`;
 const SEPOLIA = "0xaa36a7";
 const SITE = "https://forestroadvault.com";
-const ADDRESS = "0x4761995f4f6daddf7886acd9d16e119ef2fb4132";
+const ADDRESS = CONTRACTS.sUSDfr!;
 const VAULT = CONTRACTS.sUSDfr!;
 /** A log filter as the site sends it: one contract, numeric bounds 9,000 blocks apart. */
 const LOGS = {address: ADDRESS, fromBlock: "0x18cd630", toBlock: "0x18cf937"};
-/** An eth_call transaction as the site sends it. */
-const TX = {to: ADDRESS, data: "0x"};
+/** An eth_call transaction as the site sends it (`sUSDfr.totalSupply()`). */
+const TX = {to: ADDRESS, data: "0x18160ddd"};
 const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
 
 type Upstream = {
@@ -239,9 +239,9 @@ describe("the host the origin check compares with (review F7)", () => {
     expect(internal.status).toBe(403);
   });
 
-  it("uses the first x-forwarded-host entry, the one the edge set", async () => {
+  it("uses the rightmost x-forwarded-host entry, the one the trusted edge appended (CRV-FC-06)", async () => {
     vi.stubEnv("VERCEL", "1");
-    const forwarded = {"x-forwarded-host": "forestroadvault.com, attacker.invalid"};
+    const forwarded = {"x-forwarded-host": "attacker.invalid, forestroadvault.com"};
     expect((await POST(behindTheEdge({...forwarded, origin: SITE}))).status).toBe(200);
     expect((await POST(behindTheEdge({...forwarded, origin: "https://attacker.invalid"}))).status).toBe(403);
   });
@@ -396,7 +396,7 @@ describe("method allowlist", () => {
         rpcRequest([
           call("eth_blockNumber", [], 10),
           call("eth_sendRawTransaction", ["0x02"], 11),
-          call("eth_call", [{to: ADDRESS, data: "0x"}, "latest"], 12),
+          call("eth_call", [TX, "latest"], 12),
         ]),
       ),
     );
@@ -406,11 +406,11 @@ describe("method allowlist", () => {
       {jsonrpc: "2.0", id: 11, error: {code: -32601, message: "Method not available through this proxy"}},
       {jsonrpc: "2.0", id: 12, result: "ok:eth_call:2"},
     ]);
-    // Only the two admitted entries went upstream, under the proxy's own ids.
+    // Only the two admitted entries went upstream, under the proxy's own ids (with 5M gas ceiling injected).
     expect(forwardedPayloads()).toEqual([
       [
         {jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: []},
-        {jsonrpc: "2.0", id: 2, method: "eth_call", params: [{to: ADDRESS, data: "0x"}, "latest"]},
+        {jsonrpc: "2.0", id: 2, method: "eth_call", params: [{...TX, gas: "0x4c4b40"}, "latest"]},
       ],
     ]);
   });
@@ -1022,7 +1022,7 @@ describe("pass-through", () => {
   it("passes upstream JSON-RPC errors through, revert data included", async () => {
     const revert = {code: 3, message: "execution reverted", data: "0x08c379a0"};
     upstream.forward = () => jsonResponse({jsonrpc: "2.0", id: 1, error: revert});
-    const answer = await read(await POST(rpcRequest(call("eth_call", [{to: ADDRESS, data: "0x"}, "latest"], 5))));
+    const answer = await read(await POST(rpcRequest(call("eth_call", [TX, "latest"], 5))));
     expect(answer.status).toBe(200);
     expect(answer.body).toEqual({jsonrpc: "2.0", id: 5, error: revert});
   });

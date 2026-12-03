@@ -1,10 +1,15 @@
+import {useState} from "react";
 import {render, screen, waitFor} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import {getAddress, type Address, type Hex} from "viem";
 import {Keypair} from "@solana/web3.js";
 import {RemotePanelBoundary} from "@/components/app/RemotePanelBoundary";
 import {SolanaRateStateBanner} from "@/components/app/SolanaLiveStatus";
 import {RedeemCard} from "@/components/app/RedeemCard";
+import {BaseBuyTracker} from "@/components/app/BaseCctpTrackers";
+import {useBaseWriteFlow} from "@/components/app/useBaseWriteFlow";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, baseBuyHookData} from "@/lib/baseBridge";
 import {SOLANA_RATE_STATE_BYTE_LEN, SOLANA_RATE_STATE_DISCRIMINATOR} from "@/lib/solanaBridge";
 
 const NOW = 1_800_000_000;
@@ -16,7 +21,8 @@ vi.mock("@/config/contracts", async (importOriginal) => {
 });
 
 vi.mock("wagmi", () => ({
-  useAccount: () => ({address: "0x1111111111111111111111111111111111111111"}),
+  useAccount: () => ({address: "0x1111111111111111111111111111111111111111", chainId: 1, connector: undefined}),
+  useSwitchChain: () => ({switchChainAsync: vi.fn(), isPending: false}),
   usePublicClient: () => ({
     getBlock: vi.fn(async () => ({timestamp: BigInt(NOW)})),
     getBlockNumber: vi.fn(async () => 100n),
@@ -122,5 +128,162 @@ describe("Corrovera UI Remediation Regressions (CRV-WEB-16, 24, 28)", () => {
     expect(screen.getByText(/Settlement availability is being checked/)).toBeInTheDocument();
     expect(screen.queryByText(/Settlement heartbeat:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/settling now/)).not.toBeInTheDocument();
+  });
+
+  it("CRV-FC-03 [HIGH]: BaseBuyTracker refuses attacker composer and ignores spoofed top-level poll.amountUsdc/poll.hookData", async () => {
+    const owner = getAddress("0x1111111111111111111111111111111111111111");
+    const attacker = getAddress("0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF");
+    const deadline = BigInt(NOW + 3600);
+    const buildMsg = (composer: Address, recipient: Address, amountUsdc: bigint): Hex => {
+      const buf = new Uint8Array(376);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, 1, false);
+      dv.setUint32(4, 6, false);
+      dv.setUint32(8, 0, false);
+      buf.fill(0xab, 12, 44);
+      buf.set(Buffer.from(BASE_BRIDGE.tokenMessengerV2.slice(2), "hex"), 44 + 12);
+      buf.set(Buffer.from(BASE_BRIDGE.tokenMessengerV2.slice(2), "hex"), 76 + 12);
+      buf.set(Buffer.from(composer.slice(2), "hex"), 108 + 12);
+      dv.setUint32(140, 2000, false);
+      dv.setUint32(144, 2000, false);
+      dv.setUint32(148, 1, false);
+      buf.set(Buffer.from(BASE_BRIDGE.baseUsdc.slice(2), "hex"), 152 + 12);
+      buf.set(Buffer.from(composer.slice(2), "hex"), 184 + 12);
+      dv.setBigUint64(240, amountUsdc, false);
+      buf.set(Buffer.from(owner.slice(2), "hex"), 248 + 12);
+      dv.setBigUint64(304, 100_000n, false);
+      dv.setBigUint64(336, 50_000n, false);
+      dv.setBigUint64(368, 0n, false);
+      const hook = baseBuyHookData(2n, recipient, 100n * BASE_BRIDGE.ethereumShareDust, deadline);
+      return `0x${Buffer.from(buf).toString("hex")}${hook.slice(2)}` as Hex;
+    };
+
+    // Server tries to spoof poll.composer to attacker and poll.amountUsdc to 999999 USDC,
+    // while message encodes recipient = attacker (mismatching connected owner!).
+    const forgedMsg = buildMsg(BASE_MAINNET_PIN.buyComposer, attacker, 100_000_000n);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          iris: {
+            status: "complete",
+            message: forgedMsg,
+            attestation: `0x${"cc".repeat(130)}`,
+            composer: attacker,
+            amountUsdc: "999999000000",
+            hookData: baseBuyHookData(2n, owner, 100n * BASE_BRIDGE.ethereumShareDust, deadline),
+            ethereumExecuted: false,
+            returnNativeFeeWei: "1000000000000000",
+          },
+        }),
+        {status: 200, headers: {"content-type": "application/json"}},
+      ),
+    );
+
+    render(
+      <BaseBuyTracker
+        owner={owner}
+        allowedComposers={[BASE_MAINNET_PIN.buyComposer, attacker]}
+        records={[
+          {
+            txHash: `0x${"44".repeat(32)}` as Hex,
+            account: owner,
+            route: "stake",
+            composer: BASE_MAINNET_PIN.buyComposer,
+            amountUsdc: "100000000",
+            expectedBaseShares18: "100000000000000000000",
+            returnNativeFeeWei: "1000000000000000",
+            deadline: deadline.toString(),
+            finality: "standard",
+            createdAt: NOW * 1000,
+          },
+        ]}
+        onRecordsChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/mismatch|pinned|failed/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", {name: /Complete on Ethereum/i})).not.toBeInTheDocument();
+    expect(screen.queryByText(/999,999/)).not.toBeInTheDocument();
+  });
+
+  it("CRV-FC-09 [MEDIUM]: useBaseWriteFlow ignores stale completion callbacks after wallet change or unmount", async () => {
+    const ownerA = getAddress("0x1111111111111111111111111111111111111111");
+    const ownerB = getAddress("0x2222222222222222222222222222222222222222");
+    let releasePreflight!: () => void;
+    const preflightGate = new Promise<void>((r) => {
+      releasePreflight = r;
+    });
+    const onSubmitted = vi.fn();
+    const onSuccess = vi.fn();
+    const providerReq = vi.fn(async () => "0x2105");
+
+    function Harness({owner}: {owner: Address}) {
+      const flow = useBaseWriteFlow(owner);
+      return (
+        <div>
+          <span data-testid="phase">{flow.status.phase}</span>
+          <button
+            type="button"
+            onClick={() =>
+              void flow.run({
+                account: owner,
+                provider: {request: providerReq},
+                call: {to: BASE_MAINNET_PIN.oft, data: "0x12345678", value: 0n},
+                preflight: () => preflightGate,
+                onSubmitted,
+                onSuccess,
+              })
+            }
+          >
+            Start
+          </button>
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    const {rerender, unmount} = render(<Harness owner={ownerA} />);
+    await user.click(screen.getByRole("button", {name: "Start"}));
+    expect(screen.getByTestId("phase").textContent).toBe("simulating");
+
+    // Switch connected wallet before preflight resolves -> must invalidate generation and reset to idle
+    rerender(<Harness owner={ownerB} />);
+    expect(screen.getByTestId("phase").textContent).toBe("idle");
+    releasePreflight();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(providerReq).not.toHaveBeenCalled();
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("CRV-FC-14 [LOW]: RemotePanelBoundary Retry remounts subtree via retryKey and invokes onRetry", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const onRetry = vi.fn();
+    let mounts = 0;
+    let shouldCrash = true;
+
+    function FlakyChild() {
+      const [id] = useState(() => ++mounts);
+      if (shouldCrash) throw new Error("Simulated first-render crash");
+      return <div data-testid="recovered">Mounted #{id}</div>;
+    }
+
+    const user = userEvent.setup();
+    render(
+      <RemotePanelBoundary label="Base panel" onRetry={onRetry}>
+        <FlakyChild />
+      </RemotePanelBoundary>,
+    );
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    shouldCrash = false;
+    await user.click(screen.getByRole("button", {name: "Retry"}));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("recovered").textContent).toMatch(/^Mounted #\d+$/);
+    expect(mounts).toBeGreaterThanOrEqual(2);
+    consoleSpy.mockRestore();
   });
 });

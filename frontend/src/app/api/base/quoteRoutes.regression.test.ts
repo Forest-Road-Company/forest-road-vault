@@ -1,16 +1,16 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import type {Address} from "viem";
-import {BASE_BRIDGE} from "@/lib/baseBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN} from "@/lib/baseBridge";
 import type {BaseCctpBuyQuote} from "@/lib/baseQuotes";
 import type {CurveSwapQuote} from "@/lib/curvePoolQuote";
 
 const ACCOUNT = "0x1111111111111111111111111111111111111111" as Address;
-const A2 = "0x3333333333333333333333333333333333333333" as Address;
-const A3 = "0x4444444444444444444444444444444444444444" as Address;
-const A4 = "0x5555555555555555555555555555555555555555" as Address;
-const A5 = "0x6666666666666666666666666666666666666666" as Address;
-const A6 = "0x7777777777777777777777777777777777777777" as Address;
-const A8 = "0x9999999999999999999999999999999999999999" as Address;
+const A2 = BASE_MAINNET_PIN.oft;
+const A3 = BASE_MAINNET_PIN.curvePool;
+const A4 = BASE_MAINNET_PIN.curveAdapter;
+const A5 = BASE_MAINNET_PIN.depositComposer;
+const A6 = BASE_MAINNET_PIN.buyComposer;
+const A8 = BASE_MAINNET_PIN.redeemComposer;
 
 const mocks = vi.hoisted(() => ({
   prepareCurveSwapQuote: vi.fn(),
@@ -38,13 +38,13 @@ vi.mock("@/lib/baseQuotes", async (importOriginal) => {
 import {POST as postBaseBuyQuote} from "./buy/quote/route";
 import {POST as postBaseRedeemQuote} from "./redeem/quote/route";
 
-const H1 = `0x${"11".repeat(32)}`;
-const H2 = `0x${"22".repeat(32)}`;
-const H3 = `0x${"33".repeat(32)}`;
-const H4 = `0x${"44".repeat(32)}`;
-const H5 = `0x${"55".repeat(32)}`;
-const H6 = `0x${"66".repeat(32)}`;
-const H7 = `0x${"77".repeat(32)}`;
+const H1 = BASE_MAINNET_PIN.codeHashes.adapter;
+const H2 = BASE_MAINNET_PIN.codeHashes.oft;
+const H3 = BASE_MAINNET_PIN.codeHashes.buyComposer;
+const H4 = BASE_MAINNET_PIN.codeHashes.depositComposer;
+const H5 = BASE_MAINNET_PIN.codeHashes.curvePool;
+const H6 = BASE_MAINNET_PIN.codeHashes.curveAdapter;
+const H7 = BASE_MAINNET_PIN.codeHashes.redeemComposer;
 
 const BUY_BINDINGS_JSON = JSON.stringify({
   adapter: BASE_BRIDGE.ethereumShareAdapter,
@@ -53,11 +53,11 @@ const BUY_BINDINGS_JSON = JSON.stringify({
   curveAdapter: A4,
   depositComposer: A5,
   buyComposer: A6,
-  usdcIndex: 1,
-  susdfrIndex: 0,
-  stakeRouteId: "1",
-  baseStartBlock: "20000000",
-  ethereumStartBlock: "20000000",
+  usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+  susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+  stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+  baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
   codeHashes: {
     adapter: H1,
     oft: H2,
@@ -71,7 +71,7 @@ const BUY_BINDINGS_JSON = JSON.stringify({
 const REDEEM_BINDINGS_JSON = JSON.stringify({
   composer: A8,
   composerCodeHash: H7,
-  ethereumStartBlock: "20000000",
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
 });
 
 function postReq(url: string, body: unknown): Request {

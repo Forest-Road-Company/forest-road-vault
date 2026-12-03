@@ -516,13 +516,27 @@ export function validateSolanaWalletRpc(
     }
     return {id, method: b.method, params: [account, {commitment: "confirmed"}]};
   }
-  // getSignatureStatuses: strictly 1..4 Base58 signatures, searchTransactionHistory: false (OPS-R1-H05)
+  // getSignatureStatuses: strictly 1..4 Base58 signatures decoding to exact 64 Ed25519 bytes, searchTransactionHistory: false (OPS-R1-H05, CRV-FC-14)
+  const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const isValidSolanaSignature64 = (s: unknown): s is string => {
+    if (typeof s !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(s)) return false;
+    let leadingOnes = 0;
+    while (leadingOnes < s.length && s[leadingOnes] === "1") leadingOnes += 1;
+    let value = 0n;
+    for (let i = leadingOnes; i < s.length; i += 1) {
+      const digit = BASE58_ALPHABET.indexOf(s[i]!);
+      if (digit < 0) return false;
+      value = value * 58n + BigInt(digit);
+    }
+    const valueBytes = value === 0n ? 0 : Math.ceil(value.toString(16).length / 2);
+    return leadingOnes + valueBytes === 64;
+  };
   const sigs = rawParams[0];
   if (
     !Array.isArray(sigs) ||
     sigs.length === 0 ||
     sigs.length > 4 ||
-    sigs.some((s) => typeof s !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(s))
+    sigs.some((s) => !isValidSolanaSignature64(s))
   ) {
     return {id, error: {code: -32602, message: "Invalid Solana signature list."}};
   }
@@ -656,7 +670,10 @@ export type VerifiedSolanaIrisEntry = {
   status: "complete" | "pending" | "expired";
   eventNonce: string;
   mintRecipient: string;
+  /** Net USDC payout after subtracting Circle CCTP `feeExecuted` (`CRV-FC-14`). */
   amountUsdc6: string;
+  grossAmountUsdc6?: string;
+  feeExecuted6?: string;
   finalityThresholdExecuted: number;
   expirationBlock: string;
   solanaDelivered?: boolean;
@@ -757,6 +774,11 @@ export function parseAndVerifySolanaIrisMessage(
   if (amountUsdc6 <= 0n || maxFee6 >= amountUsdc6 || feeExecuted6 > maxFee6 || feeExecuted6 >= amountUsdc6) {
     return null;
   }
+  const netAmountUsdc6 = amountUsdc6 - feeExecuted6;
+  const feeFields =
+    feeExecuted6 > 0n
+      ? {grossAmountUsdc6: amountUsdc6.toString(), feeExecuted6: feeExecuted6.toString()}
+      : {};
 
   const nonceZero = nonceBuf.every((b) => b === 0);
   const nonceHex = `0x${nonceBuf.toString("hex")}`;
@@ -775,7 +797,8 @@ export function parseAndVerifySolanaIrisMessage(
       status: deliveredOnSolana === true && !nonceZero ? "complete" : "pending",
       eventNonce: nonceHex,
       mintRecipient,
-      amountUsdc6: amountUsdc6.toString(),
+      amountUsdc6: netAmountUsdc6.toString(),
+      ...feeFields,
       finalityThresholdExecuted,
       expirationBlock: expirationBlock.toString(),
       ...(deliveredOnSolana !== undefined ? {solanaDelivered: deliveredOnSolana} : {}),
@@ -833,7 +856,8 @@ export function parseAndVerifySolanaIrisMessage(
     status,
     eventNonce: nonceHex,
     mintRecipient,
-    amountUsdc6: amountUsdc6.toString(),
+    amountUsdc6: netAmountUsdc6.toString(),
+    ...feeFields,
     finalityThresholdExecuted,
     expirationBlock: expirationBlock.toString(),
     ...(deliveredOnSolana !== undefined ? {solanaDelivered: deliveredOnSolana} : {}),

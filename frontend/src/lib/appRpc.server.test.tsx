@@ -4,6 +4,7 @@ import {createElement, type ReactNode} from "react";
 import {renderToString} from "react-dom/server";
 import {createPublicClient, http, type Abi} from "viem";
 import {sepolia} from "viem/chains";
+import {CONTRACTS} from "@/config/contracts";
 import {createAppTransport, RPC_PROXY_BATCH, SERVER_RENDER_RPC_MESSAGE, ServerRenderRpcError} from "@/lib/appRpc";
 import {resetRpcProxyStateForTests} from "@/lib/rpcProxy.server";
 import {BROWSER_HISTORY_CONCURRENCY, DEFAULT_BLOCK_CHUNK, readBlockRangeChunked} from "@/lib/logs";
@@ -205,7 +206,11 @@ describe("browser batching through the route", () => {
         DEFAULT_BLOCK_CHUNK,
         BROWSER_HISTORY_CONCURRENCY,
       );
-    await Promise.all([stream(addressFor(1)), stream(addressFor(2)), stream(addressFor(3))]);
+    await Promise.all([
+      stream(CONTRACTS.sUSDfr!),
+      stream(CONTRACTS.USDfr!),
+      stream(CONTRACTS.RedemptionQueue!),
+    ]);
     const logRequests = seen.route.filter((body) => Array.isArray(body) && body.every((entry) => entry.method === "eth_getLogs"));
     const sizes = logRequests.map((body) => (body as unknown[]).length);
     expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(117);

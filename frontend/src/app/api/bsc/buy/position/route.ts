@@ -1,6 +1,6 @@
 import {keccak256} from "viem";
 import {baseGetMethodNotAllowed,checkBridgeRouteRateLimit} from "@/lib/baseFeatures.server";
-import {bridgeContext,BRIDGE_VIEW_ABI,address} from "@/lib/bscBridge";
+import {bridgeContext,BRIDGE_VIEW_ABI,MAINNET_VAULT_PROXY_CODE_HASH,address} from "@/lib/bscBridge";
 import {BRIDGE_RESPONSE_HEADERS,bridgeClients,bridgeReader,type loadBscBridgeBase} from "@/lib/bscBuy.server";
 import {loadBscReadAccess} from "@/lib/bscFeatures.server";
 import {bridgeJson} from "@/lib/bscBuyQuote";
@@ -21,10 +21,12 @@ export async function GET(request:Request){
     const bridge=bridgeContext(config.bindings);
     const clients=bridgeClients(config,signal);const e=bridgeReader(clients.ethereum);const s=bridgeReader(clients.bsc);
     const [eh,sh]=await Promise.all([e.block(),s.block()]);
-    const code=await s.code(config.bindings.oft,sh.number);if(!code || keccak256(code)!==config.bindings.codeHashes.oft)throw new Error("OFT identity changed");
+    const expectedVaultHash=config.bindings.profile?config.bindings.protocolCodeHashes?.vault:MAINNET_VAULT_PROXY_CODE_HASH;
+    const [oftCode,vaultCode]=await Promise.all([s.code(config.bindings.oft,sh.number),e.code(bridge.vault,eh.number)]);
+    if(!oftCode || oftCode==="0x" || keccak256(oftCode).toLowerCase()!==config.bindings.codeHashes.oft.toLowerCase())throw new Error("OFT identity changed");
+    if(!vaultCode || vaultCode==="0x" || !expectedVaultHash || keccak256(vaultCode).toLowerCase()!==expectedVaultHash.toLowerCase())throw new Error("Vault identity changed");
     const balance=await s.read<bigint>(config.bindings.oft,BRIDGE_VIEW_ABI,"balanceOf",[owner],sh.number);
-    if(config.bindings.profile){const code=await e.code(bridge.vault,eh.number);if(!code || keccak256(code)!==config.bindings.protocolCodeHashes?.vault)throw new Error("Vault identity changed");}
-    const value=await e.read<bigint>(bridge.vault,BRIDGE_VIEW_ABI,"convertToAssets",[balance*10n**6n],eh.number);
+    const value=await e.read<bigint>(bridge.vault,BRIDGE_VIEW_ABI,"previewRedeem",[balance*10n**6n],eh.number);
     const [ea,sa]=await Promise.all([e.block(eh.number),s.block(sh.number)]);if(ea.hash!==eh.hash || sa.hash!==sh.hash)throw new Error("Position block changed");
     const now=BigInt(Date.now());for(const h of [eh,sh])if(h.timestamp*1000n<now-90_000n || h.timestamp*1000n>now+15_000n)throw new Error("Stale position head");
     return new Response(bridgeJson({ok:true,account:owner,balance,value,ethereumBlock:eh,bscBlock:sh}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});

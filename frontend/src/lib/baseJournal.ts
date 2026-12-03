@@ -225,13 +225,48 @@ export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent
   }
 }
 
+function mergeBuyRecords(prev: BaseBuyJournalRecord | undefined, incoming: BaseBuyJournalRecord): BaseBuyJournalRecord {
+  if (!prev) return incoming;
+  return {
+    ...incoming,
+    ...(incoming.composer ?? prev.composer ? {composer: incoming.composer ?? prev.composer} : {}),
+    ...(incoming.executedEthTxHash ?? prev.executedEthTxHash
+      ? {executedEthTxHash: incoming.executedEthTxHash ?? prev.executedEthTxHash}
+      : {}),
+    ...(incoming.recoveredEthTxHash ?? prev.recoveredEthTxHash
+      ? {recoveredEthTxHash: incoming.recoveredEthTxHash ?? prev.recoveredEthTxHash}
+      : {}),
+    ...(incoming.recoveryMode ?? prev.recoveryMode
+      ? {recoveryMode: incoming.recoveryMode ?? prev.recoveryMode}
+      : {}),
+    ...(incoming.refundBaseClaimTxHash ?? prev.refundBaseClaimTxHash
+      ? {refundBaseClaimTxHash: incoming.refundBaseClaimTxHash ?? prev.refundBaseClaimTxHash}
+      : {}),
+  };
+}
+
+function mergeRedeemRecords(prev: BaseRedeemJournalRecord | undefined, incoming: BaseRedeemJournalRecord): BaseRedeemJournalRecord {
+  if (!prev) return incoming;
+  return {
+    ...incoming,
+    ...(incoming.ethSettleTxHash ?? prev.ethSettleTxHash
+      ? {ethSettleTxHash: incoming.ethSettleTxHash ?? prev.ethSettleTxHash}
+      : {}),
+    ...(incoming.baseClaimTxHash ?? prev.baseClaimTxHash
+      ? {baseClaimTxHash: incoming.baseClaimTxHash ?? prev.baseClaimTxHash}
+      : {}),
+  };
+}
+
 export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalRecord[] {
   const key = record.account.toLowerCase();
-  const existing = loadBaseBuyRecords(record.account).filter(
-    (item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase(),
-  );
-  const next = trimRecords([record, ...existing], isBuyRecordTerminal);
   const storage = safeStorage();
+  // CRV-FC-14: Re-read latest cross-tab localStorage snapshot before merging so concurrent tabs cannot clobber each other.
+  const latest = storage ? loadBaseBuyRecords(record.account, {fromStorageEvent: true}) : loadBaseBuyRecords(record.account);
+  const prior = latest.find((item) => item.txHash.toLowerCase() === record.txHash.toLowerCase());
+  const existing = latest.filter((item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase());
+  const merged = mergeBuyRecords(prior, record);
+  const next = trimRecords([merged, ...existing], isBuyRecordTerminal);
   if (storage) {
     try {
       storage.setItem(baseBuyStorageKey(record.account), JSON.stringify(next));
@@ -247,8 +282,9 @@ export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalR
 
 export function removeBaseBuyRecord(account: Address, txHash: Hex): BaseBuyJournalRecord[] {
   const key = account.toLowerCase();
-  const next = loadBaseBuyRecords(account).filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   const storage = safeStorage();
+  const latest = storage ? loadBaseBuyRecords(account, {fromStorageEvent: true}) : loadBaseBuyRecords(account);
+  const next = latest.filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   if (storage) {
     try {
       storage.setItem(baseBuyStorageKey(account), JSON.stringify(next));
@@ -288,11 +324,12 @@ export function loadBaseRedeemRecords(account: Address, options?: {fromStorageEv
 
 export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedeemJournalRecord[] {
   const key = record.account.toLowerCase();
-  const existing = loadBaseRedeemRecords(record.account).filter(
-    (item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase(),
-  );
-  const next = trimRecords([record, ...existing], isRedeemRecordTerminal);
   const storage = safeStorage();
+  const latest = storage ? loadBaseRedeemRecords(record.account, {fromStorageEvent: true}) : loadBaseRedeemRecords(record.account);
+  const prior = latest.find((item) => item.txHash.toLowerCase() === record.txHash.toLowerCase());
+  const existing = latest.filter((item) => item.txHash.toLowerCase() !== record.txHash.toLowerCase());
+  const merged = mergeRedeemRecords(prior, record);
+  const next = trimRecords([merged, ...existing], isRedeemRecordTerminal);
   if (storage) {
     try {
       storage.setItem(baseRedeemStorageKey(record.account), JSON.stringify(next));
@@ -308,8 +345,9 @@ export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedee
 
 export function removeBaseRedeemRecord(account: Address, txHash: Hex): BaseRedeemJournalRecord[] {
   const key = account.toLowerCase();
-  const next = loadBaseRedeemRecords(account).filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   const storage = safeStorage();
+  const latest = storage ? loadBaseRedeemRecords(account, {fromStorageEvent: true}) : loadBaseRedeemRecords(account);
+  const next = latest.filter((item) => item.txHash.toLowerCase() !== txHash.toLowerCase());
   if (storage) {
     try {
       storage.setItem(baseRedeemStorageKey(account), JSON.stringify(next));

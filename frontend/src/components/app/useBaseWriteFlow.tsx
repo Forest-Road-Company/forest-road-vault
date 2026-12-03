@@ -50,11 +50,16 @@ export function useBaseWriteFlow(owner?: Address) {
   const [status, setStatus] = useState<BaseWriteStatus>({phase: "idle"});
   const generation = useRef(0);
   const busyRef = useRef(false);
+  const unmountedRef = useRef(false);
   const lastOwner = useRef<Address | undefined>(owner);
 
-  useEffect(() => () => {
-    generation.current += 1;
-    busyRef.current = false;
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      generation.current += 1;
+      busyRef.current = false;
+    };
   }, []);
 
   // Invalidate any stale in-flight flow state when the connected wallet account changes.
@@ -68,17 +73,18 @@ export function useBaseWriteFlow(owner?: Address) {
   }, [owner]);
 
   const run = useCallback(async (p: BaseRunParams): Promise<Hex | null> => {
-    if (busyRef.current) return null;
+    if (busyRef.current || unmountedRef.current) return null;
     busyRef.current = true;
     const mine = ++generation.current;
+    const isCurrent = () => generation.current === mine && !unmountedRef.current;
     const set = (next: BaseWriteStatus) => {
-      if (generation.current === mine) setStatus(next);
+      if (isCurrent()) setStatus(next);
     };
     let submitted: Hex | undefined;
     try {
       set({phase: "simulating", label: p.label});
       await p.preflight?.();
-      if (generation.current !== mine) return null;
+      if (!isCurrent()) return null;
       await assertBaseWallet(p.provider, p.account, {requireEoa: p.requireEoa});
       if (!p.skipAlignmentCheck) {
         const alignment = await probeRpcAlignment(baseReadRpc, p.provider.request.bind(p.provider), {
@@ -98,28 +104,28 @@ export function useBaseWriteFlow(owner?: Address) {
       }
       const data = await simulateBaseCall(p.account, p.call);
       p.checkResult?.(data);
-      if (generation.current !== mine) return null;
+      if (!isCurrent()) return null;
       set({phase: "signing", label: p.label});
       submitted = await sendBaseCall(
         p.provider,
         p.account,
         p.call,
         () => {
-          if (generation.current !== mine) throw new Error("Connected wallet changed before signing.");
+          if (!isCurrent()) throw new Error("Connected wallet changed before signing.");
           p.assertBeforeWallet?.();
         },
         {requireEoa: p.requireEoa},
       );
-      p.onSubmitted?.(submitted);
+      if (isCurrent()) p.onSubmitted?.(submitted);
       set({phase: "pending", hash: submitted, label: p.label});
       const outcome = await waitBaseReceipt(p.provider, submitted);
       if (outcome !== "success") {
         set({phase: "error", message: "The transaction reverted on Base.", hash: submitted});
-        p.onReverted?.(submitted);
+        if (isCurrent()) p.onReverted?.(submitted);
         return null;
       }
       set({phase: "success", hash: submitted, label: p.label});
-      if (generation.current === mine) {
+      if (isCurrent()) {
         p.onSuccess?.(submitted);
         return submitted;
       }

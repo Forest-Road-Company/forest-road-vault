@@ -18,7 +18,7 @@ import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, 
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
 import {parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
-import {parseSmartRouteRanking, reconcileSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {DEFAULT_NATIVE_USD_18, nativeFeeToUsd18, normalizeTo18, parseSmartRouteRanking, reconcileSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult, assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {isWalletRefusal} from "@/lib/walletRefusal";
 import type {BscProvider} from "@/lib/bscWrite";
@@ -151,7 +151,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     ownerRef.current = owner;
     submitGenRef.current++;
     submittingRef.current = false;
-  }, [owner]);
+  }, [owner, chainId]);
   useEffect(() => {
     if (!active) {
       quoteGeneration.current++;
@@ -164,7 +164,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     quoteAbortRef.current?.abort();
     trackAbortRef.current?.abort();
   }, [owner, chainId]);
-  useEffect(() => () => { quoteAbortRef.current?.abort(); trackAbortRef.current?.abort(); }, []);
+  useEffect(() => () => { submitGenRef.current++; quoteAbortRef.current?.abort(); trackAbortRef.current?.abort(); }, []);
   const deploymentLoadedRef = useRef(false);
   useEffect(() => {
     if (!active || deploymentLoadedRef.current) return;
@@ -284,7 +284,19 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
           wireRanking,
           {
             curve: curveQuote
-              ? {expectedOut: curveQuote.expectedOut, minOut: curveQuote.minOut, outputDecimals: curveQuote.tokenOutDecimals, outputSymbol: curveQuote.tokenOutSymbol, nativeFeeWei: 0n}
+              ? {
+                  expectedOut: curveQuote.expectedOut,
+                  minOut: curveQuote.minOut,
+                  outputDecimals: curveQuote.tokenOutDecimals,
+                  outputSymbol: curveQuote.tokenOutSymbol,
+                  nativeFeeWei: 0n,
+                  nativeSymbol: "BNB",
+                  grossOutUsd18: normalizeTo18(curveQuote.expectedOut, curveQuote.tokenOutDecimals),
+                  feeUsd18: 0n,
+                  priceImpactBps: curveQuote.priceImpactBps,
+                  poolLiquidityUsd18: curveQuote.poolOutLiquidityUsd18,
+                  depthUtilizationBps: curveQuote.depthUtilizationBps,
+                }
               : null,
             redeem: redeemQuote
               ? {
@@ -293,6 +305,9 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
                   outputDecimals: 18,
                   outputSymbol: "USDT",
                   nativeFeeWei: redeemQuote.nativeFee,
+                  nativeSymbol: "BNB",
+                  grossOutUsd18: bscUsdt(redeemQuote.parReceipt),
+                  feeUsd18: nativeFeeToUsd18(redeemQuote.nativeFee, DEFAULT_NATIVE_USD_18.BNB),
                   degraded: redeemQuote.settlement.state !== "open" || !redeemQuote.parMeetsFloor,
                   requiredWarning: redeemWarnings.length > 0 ? redeemWarnings.join(" ") : null,
                 }

@@ -1,24 +1,24 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
-import {getAddress, keccak256} from "viem";
-import {BASE_BRIDGE, buildCurveSwapCalldata, curveMinOut} from "@/lib/baseBridge";
+import {getAddress} from "viem";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, buildCurveSwapCalldata, curveMinOut} from "@/lib/baseBridge";
 import {BASE_REDEEM} from "@/lib/baseRedeem";
 import {BaseQuoteUnavailable} from "@/lib/baseQuotes";
 import {CurveQuoteUnavailable, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 
 const ALICE = getAddress("0x9999999999999999999999999999999999999999");
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
-const A7 = getAddress("0x7000000000000000000000000000000000000007");
-const H1 = keccak256("0x01");
-const H2 = keccak256("0x02");
-const H3 = keccak256("0x03");
-const H4 = keccak256("0x04");
-const H5 = keccak256("0x05");
-const H6 = keccak256("0x06");
-const H7 = keccak256("0x07");
+const A2 = BASE_MAINNET_PIN.oft;
+const A3 = BASE_MAINNET_PIN.buyComposer;
+const A4 = BASE_MAINNET_PIN.depositComposer;
+const A5 = BASE_MAINNET_PIN.curvePool;
+const A6 = BASE_MAINNET_PIN.curveAdapter;
+const A7 = BASE_MAINNET_PIN.redeemComposer;
+const H1 = BASE_MAINNET_PIN.codeHashes.adapter;
+const H2 = BASE_MAINNET_PIN.codeHashes.oft;
+const H3 = BASE_MAINNET_PIN.codeHashes.buyComposer;
+const H4 = BASE_MAINNET_PIN.codeHashes.depositComposer;
+const H5 = BASE_MAINNET_PIN.codeHashes.curvePool;
+const H6 = BASE_MAINNET_PIN.codeHashes.curveAdapter;
+const H7 = BASE_MAINNET_PIN.codeHashes.redeemComposer;
 
 const mocks = vi.hoisted(() => ({
   prepareCurveSwapQuote: vi.fn(),
@@ -44,10 +44,11 @@ import {GET as getRedeemQuote, POST as postRedeemQuote, DELETE as deleteRedeemQu
 
 const DEPLOYMENT_JSON = JSON.stringify({
   adapter: BASE_BRIDGE.ethereumShareAdapter, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
-  usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
+  usdcIndex: 0, susdfrIndex: 1, stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock, baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
   codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
 });
-const REDEEM_JSON = JSON.stringify({composer: A7, composerCodeHash: H7, ethereumStartBlock: "24000000"});
+const REDEEM_JSON = JSON.stringify({composer: A7, composerCodeHash: H7, ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock});
 
 function stubBaseEnv() {
   vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");

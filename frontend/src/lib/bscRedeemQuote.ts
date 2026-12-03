@@ -159,11 +159,36 @@ export function assertQuoteLive(validUntil: number | undefined, now: number) {
     "The redemption quote expired. Refresh and review it again.");
 }
 
-/** Refuse an altered quote before every wallet handoff: its shape, its bindings and the transaction it names. Liveness is
+/** Refuse an altered quote before every wallet handoff: its shape, its bindings, real-time block freshness, and the transaction it names. Liveness is
  *  separate: the server checks its own clock against `createdAt`/`expiresAt`, the browser `assertQuoteLive`. */
-export function assertRedeemQuote(q: RedeemQuote, composer: Address, input: RedeemInput) {
+export function assertRedeemQuote(
+  q: RedeemQuote,
+  composer: Address,
+  input: RedeemInput,
+  timing?: {requestedAt?: number; now?: number},
+) {
   requireThat(Number.isSafeInteger(q.createdAt) && Number.isSafeInteger(q.expiresAt) && q.expiresAt - q.createdAt === REDEEM.quoteLifetimeMs,
     "The redemption quote expired. Refresh and review it again.");
+  // CRV-FC-10: enforce positive block numbers and real-time block-timestamp freshness bounds matching Base quotes.
+  requireThat(q.ethereumBlock.number > 0n && q.bscBlock.number > 0n, "The redemption quote block numbers are invalid.");
+  const anchorFromValidUntil =
+    typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
+      ? q.validUntil - REDEEM.quoteLifetimeMs
+      : undefined;
+  const minAnchorMs = timing?.requestedAt ?? anchorFromValidUntil ?? q.createdAt;
+  const maxAnchorMs = timing?.now ?? (anchorFromValidUntil !== undefined ? q.validUntil! : q.createdAt);
+  requireThat(
+    Number.isSafeInteger(minAnchorMs) && Number.isSafeInteger(maxAnchorMs) && maxAnchorMs >= minAnchorMs,
+    "The redemption quote clock bounds are invalid.",
+  );
+  const minBlockSec = BigInt(Math.floor(minAnchorMs / 1000) - 180);
+  const maxBlockSec = BigInt(Math.floor(maxAnchorMs / 1000) + 60);
+  for (const h of [q.ethereumBlock, q.bscBlock]) {
+    requireThat(
+      h.timestamp >= minBlockSec && h.timestamp <= maxBlockSec,
+      "The redemption quote block timestamp is outside acceptable real-time bounds.",
+    );
+  }
   requireThat(same(q.account, input.account) && same(q.composer, composer) && q.amountRequested === input.amount && q.swapBps === input.swapBps
     && q.bridgeBps === input.bridgeBps && q.floor === input.floor, "The wallet, amount or terms changed. Review a new quote.");
   try {assertComposerRecipient(q.send, composer); assertMinReturnCredit(q.minReturnCredit);}
@@ -204,9 +229,18 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
   requireThat(!jurisdictionBlocked && !blockedBsc, "This wallet is subject to a compliance hold. Nothing was prepared.");
   requireThat(kycOwner, "This wallet is not KYC-verified on Ethereum. The redemption contract admits only KYC-verified owners to the queue, so it would hold your sUSDfr instead. Complete KYC before redeeming this way.");
   const {minReturnCredit} = await verifyComposer(eth, composer, config.redeem.composerCodeHash, b, e.number);
-  const [adapterCode, oftCode, accountCode] = await Promise.all([eth.code(b.adapter, e.number), bsc.code(b.oft, s.number), bsc.code(input.account, s.number)]);
+  // CRV-FC-08: Verify EOA bytecode on BOTH BNB Chain and Ethereum (closing EIP-7702 parity with Base CRV-WEB-20).
+  const [adapterCode, oftCode, bscAccountCode, ethAccountCode] = await Promise.all([
+    eth.code(b.adapter, e.number),
+    bsc.code(b.oft, s.number),
+    bsc.code(input.account, s.number),
+    eth.code(input.account, e.number),
+  ]);
   requireThat(adapterCode && oftCode && same(keccak256(adapterCode), b.codeHashes.adapter) && same(keccak256(oftCode), b.codeHashes.oft), "The share bridge's code changed.");
-  requireThat(!accountCode || accountCode === "0x", "This flow supports standard wallets only. A smart-contract wallet on BNB Chain could not act for itself on Ethereum.");
+  requireThat(
+    (!bscAccountCode || bscAccountCode === "0x") && (!ethAccountCode || ethAccountCode === "0x"),
+    "This flow supports standard wallets only. A smart-contract wallet on BNB Chain or Ethereum could not act for itself across chains.",
+  );
   // BP-RC-01: the queue's minimum admission value, read with the rest; BA-E1-04: the settlement freeze. A failed freeze
   // read refuses the quote.
   const [kycComposer, oftPeer, adapterPeer, outbound, inbound, balance, queueMinimum] = await Promise.all([
@@ -224,7 +258,8 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
   const shared = amount / BRIDGE.sourceDust;
   requireThat(shared <= outbound[1] && shared <= inbound[1], "The bridge's hourly limit does not have room for this amount right now.");
   const ethShares = ethereumShares(amount);
-  const claim = await ev<bigint>(B.vault, "convertToAssets", [ethShares]);
+  // CRV-FC-08: Use conservative fee-net previewRedeem instead of gross convertToAssets (ADR-0022 Option Y parity with Base).
+  const claim = await ev<bigint>(B.vault, "previewRedeem", [ethShares]);
   requireThat(claim > 0n, "This amount has no redemption value.");
   requireThat(clearsQueueMinimum(claim, queueMinimum), queueMinimumRefusal(queueMinimum, claim));
   let settlement: SettlementFreeze;
@@ -264,7 +299,7 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
 
 /** Untrusted HTTP data to a quote; the browser then rebuilds the exact transaction itself and compares. `requestedAt` is
  *  the browser's clock just before it asked: the quote is live for the lifetime from then, by the browser's clock. */
-export function parseRedeemQuote(value: unknown, composer: Address, input: RedeemInput, requestedAt: number, now: number = requestedAt): RedeemQuote {
+export function parseRedeemQuote(value: unknown, composer: Address, input: RedeemInput, requestedAt: number, now: number = Date.now()): RedeemQuote {
   requireThat(value && typeof value === "object" && !Array.isArray(value), "Invalid redemption quote.");
   const v = value as Record<string, unknown>;
   requireThat(v.version === 3 && typeof v.parMeetsFloor === "boolean" && Number.isSafeInteger(v.createdAt) && Number.isSafeInteger(v.expiresAt), "Invalid redemption quote.");
@@ -289,7 +324,7 @@ export function parseRedeemQuote(value: unknown, composer: Address, input: Redee
     enforcedOptions: v.enforcedOptions as Hex, optionsMode: "enforced", settlement,
     send, ethereumBlock: head(v.ethereumBlock), bscBlock: head(v.bscBlock), createdAt: v.createdAt as number, expiresAt: v.expiresAt as number,
     validUntil: requestedAt + REDEEM.quoteLifetimeMs};
-  assertRedeemQuote(q, composer, input);
+  assertRedeemQuote(q, composer, input, {requestedAt, now});
   assertQuoteLive(q.validUntil, now);
   return q;
 }

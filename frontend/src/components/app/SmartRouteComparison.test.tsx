@@ -1,26 +1,26 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
-import {encodeAbiParameters, getAddress, keccak256} from "viem";
-import {BASE_BRIDGE, buildCurveSwapCalldata, curveMinOut} from "@/lib/baseBridge";
+import {encodeAbiParameters, getAddress} from "viem";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, buildCurveSwapCalldata, curveMinOut} from "@/lib/baseBridge";
 import {bridgeJson} from "@/lib/bscBuyQuote";
-import {rankSmartRoutes, type SmartRouteCandidate} from "@/lib/chainSmartRouter";
+import {computeDepthUtilizationBps, computePriceImpactBps, normalizeTo18, rankSmartRoutes, sharesToUsd18, type SmartRouteCandidate} from "@/lib/chainSmartRouter";
 import {SmartRouteComparison} from "./SmartRouteComparison";
 import {BaseBuyPanel} from "./BaseBuyPanel";
 import {BaseRedeemPanel} from "./BaseRedeemPanel";
 
 const ALICE = getAddress("0x9999999999999999999999999999999999999999");
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
-const A7 = getAddress("0x7000000000000000000000000000000000000007");
-const H1 = keccak256("0x01");
-const H2 = keccak256("0x02");
-const H3 = keccak256("0x03");
-const H4 = keccak256("0x04");
-const H5 = keccak256("0x05");
-const H6 = keccak256("0x06");
+const A2 = BASE_MAINNET_PIN.oft;
+const A3 = BASE_MAINNET_PIN.buyComposer;
+const A4 = BASE_MAINNET_PIN.depositComposer;
+const A5 = BASE_MAINNET_PIN.curvePool;
+const A6 = BASE_MAINNET_PIN.curveAdapter;
+const A7 = BASE_MAINNET_PIN.redeemComposer;
+const H1 = BASE_MAINNET_PIN.codeHashes.adapter;
+const H2 = BASE_MAINNET_PIN.codeHashes.oft;
+const H3 = BASE_MAINNET_PIN.codeHashes.buyComposer;
+const H4 = BASE_MAINNET_PIN.codeHashes.depositComposer;
+const H5 = BASE_MAINNET_PIN.codeHashes.curvePool;
+const H6 = BASE_MAINNET_PIN.codeHashes.curveAdapter;
 const TX = `0x${"ab".repeat(32)}` as const;
 
 const wallet = vi.hoisted(() => ({
@@ -45,7 +45,8 @@ vi.mock("./useWriteFlow", () => ({
 
 const BINDINGS = {
   adapter: BASE_BRIDGE.ethereumShareAdapter, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
-  usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
+  usdcIndex: 0, susdfrIndex: 1, stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+  ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock, baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
   codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
 };
 
@@ -123,17 +124,20 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
     const expectedOut = 47_750_000_000_000_000_000n;
     const minOut = curveMinOut(expectedOut, 50n);
     const curveCall = buildCurveSwapCalldata({pool: A5, i: 0, j: 1, dx: 50_000_000n, minDy: minOut, receiver: ALICE});
+    const buyOracleRate18 = 1_046_955_000_000_000_000n;
+    const buyPoolOutBal = 955n * 10n ** 18n;
     const curveQuote = {
       version: 1, chainId: 8453, direction: "buy", account: ALICE, pool: A5, adapter: A6,
       tokenIn: BASE_BRIDGE.baseUsdc, tokenOut: A2, tokenInDecimals: 6, tokenOutDecimals: 18,
       tokenInSymbol: "USDC", tokenOutSymbol: "sUSDfr", i: 0, j: 1,
       amountIn: 50_000_000n, expectedOut, minOut, slippageBps: 50n,
-      oracleRate18: 1_046_955_000_000_000_000n,
-      poolInBalance: 1_000_000_000n, poolOutBalance: 955n * 10n ** 18n,
-      poolOutLiquidityUsd18: 1_000n * 10n ** 18n, poolFeeBps: 4,
-      priceImpactBps: -4, depthUtilizationBps: 500,
+      oracleRate18: buyOracleRate18,
+      poolInBalance: 1_000_000_000n, poolOutBalance: buyPoolOutBal,
+      poolOutLiquidityUsd18: sharesToUsd18(buyPoolOutBal, buyOracleRate18), poolFeeBps: 4,
+      priceImpactBps: computePriceImpactBps(sharesToUsd18(expectedOut, buyOracleRate18), normalizeTo18(50_000_000n, 6)),
+      depthUtilizationBps: computeDepthUtilizationBps(expectedOut, buyPoolOutBal),
       calldata: curveCall.data,
-      block: {number: 35_000_000n, hash: `0x${"11".repeat(32)}`, timestamp: BigInt(Math.floor(now / 1000))},
+      block: {number: 64_000_000n, hash: `0x${"11".repeat(32)}`, timestamp: BigInt(Math.floor(now / 1000))},
       createdAt: now, expiresAt: now + 30_000,
     };
     const ranking = rankSmartRoutes(
@@ -246,17 +250,20 @@ describe("SmartRouteComparison & interactive Base Buy / Base Redeem panels", () 
     const expectedOut = 52_300_000n;
     const minOut = curveMinOut(expectedOut, 50n);
     const curveCall = buildCurveSwapCalldata({pool: A5, i: 1, j: 0, dx: 50n * 10n ** 18n, minDy: minOut, receiver: ALICE});
+    const sellOracleRate18 = 1_046_955_000_000_000_000n;
+    const sellPoolOutBal = 1_000_000_000n;
     const curveQuote = {
       version: 1, chainId: 8453, direction: "sell", account: ALICE, pool: A5, adapter: A6,
       tokenIn: A2, tokenOut: BASE_BRIDGE.baseUsdc, tokenInDecimals: 18, tokenOutDecimals: 6,
       tokenInSymbol: "sUSDfr", tokenOutSymbol: "USDC", i: 1, j: 0,
       amountIn: 50n * 10n ** 18n, expectedOut, minOut, slippageBps: 50n,
-      oracleRate18: 1_046_955_000_000_000_000n,
-      poolInBalance: 955n * 10n ** 18n, poolOutBalance: 1_000_000_000n,
-      poolOutLiquidityUsd18: 1_000n * 10n ** 18n, poolFeeBps: 4,
-      priceImpactBps: -4, depthUtilizationBps: 523,
+      oracleRate18: sellOracleRate18,
+      poolInBalance: 955n * 10n ** 18n, poolOutBalance: sellPoolOutBal,
+      poolOutLiquidityUsd18: normalizeTo18(sellPoolOutBal, 6), poolFeeBps: 4,
+      priceImpactBps: computePriceImpactBps(normalizeTo18(expectedOut, 6), sharesToUsd18(50n * 10n ** 18n, sellOracleRate18)),
+      depthUtilizationBps: computeDepthUtilizationBps(expectedOut, sellPoolOutBal),
       calldata: curveCall.data,
-      block: {number: 35_000_000n, hash: `0x${"11".repeat(32)}`, timestamp: BigInt(Math.floor(now / 1000))},
+      block: {number: 64_000_000n, hash: `0x${"11".repeat(32)}`, timestamp: BigInt(Math.floor(now / 1000))},
       createdAt: now, expiresAt: now + 30_000,
     };
     const ranking = rankSmartRoutes(

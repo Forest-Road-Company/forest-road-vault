@@ -6,6 +6,7 @@ import {BaseRedeemPanel} from "./BaseRedeemPanel";
 import {BaseMorphoMarketSurface} from "./BaseMorphoMarketSurface";
 import {BasePositionPanel} from "./BasePositionPanel";
 import {NetworkBanner} from "./NetworkBanner";
+import {BASE_MAINNET_PIN} from "@/lib/baseBridge";
 import {baseMorphoMarketId} from "@/lib/baseMorphoMarket";
 
 const wagmiState = vi.hoisted(() => ({chainId: 8453, connected: true, switchFn: vi.fn()}));
@@ -19,23 +20,23 @@ vi.mock("./useWriteFlow", () => ({
   useWriteFlow: () => ({status: {phase: "idle"}, busy: false, run: vi.fn(), reset: vi.fn(), stopWaiting: vi.fn(), unlockStopped: vi.fn()}),
 }));
 
-const A2 = getAddress("0x2000000000000000000000000000000000000002");
-const A3 = getAddress("0x3000000000000000000000000000000000000003");
-const A4 = getAddress("0x4000000000000000000000000000000000000004");
-const A5 = getAddress("0x5000000000000000000000000000000000000005");
-const A6 = getAddress("0x6000000000000000000000000000000000000006");
-const A7 = getAddress("0x7000000000000000000000000000000000000007");
-const A8 = getAddress("0x8000000000000000000000000000000000000008");
-const A9 = getAddress("0x9000000000000000000000000000000000000009");
-const PINNED_ADAPTER = getAddress("0x9022D706D15273865DbF3deAa34d0DdC465524aB");
-const H1 = `0x${"71".repeat(32)}` as const;
-const H2 = `0x${"72".repeat(32)}` as const;
-const H3 = `0x${"73".repeat(32)}` as const;
-const H4 = `0x${"74".repeat(32)}` as const;
-const H5 = `0x${"75".repeat(32)}` as const;
-const H6 = `0x${"76".repeat(32)}` as const;
-const H8 = `0x${"78".repeat(32)}` as const;
-const H9 = `0x${"79".repeat(32)}` as const;
+const A2 = BASE_MAINNET_PIN.oft;
+const A3 = BASE_MAINNET_PIN.buyComposer;
+const A4 = BASE_MAINNET_PIN.depositComposer;
+const A5 = BASE_MAINNET_PIN.curvePool;
+const A6 = BASE_MAINNET_PIN.curveAdapter;
+const A7 = BASE_MAINNET_PIN.redeemComposer;
+const A8 = getAddress("0x69Ea1f34C145dF1a09A928b9B0dBb40cd67aCe78");
+const A9 = getAddress("0xAbDf9914F0Df50829aBDb0704ca99A9413F14044");
+const PINNED_ADAPTER = BASE_MAINNET_PIN.adapter;
+const H1 = BASE_MAINNET_PIN.codeHashes.adapter;
+const H2 = BASE_MAINNET_PIN.codeHashes.oft;
+const H3 = BASE_MAINNET_PIN.codeHashes.buyComposer;
+const H4 = BASE_MAINNET_PIN.codeHashes.depositComposer;
+const H5 = BASE_MAINNET_PIN.codeHashes.curvePool;
+const H6 = BASE_MAINNET_PIN.codeHashes.curveAdapter;
+const H8 = "0xe9db7e03bea3ada1a153790c6739ebb2f92e6a5e97e4d19a61b55fa043b0be45" as const;
+const H9 = "0x340f13696ffa800f5a38d6476abc613908192ed45e509773e3029f998eecefe7" as const;
 
 const ENV_KEYS = [
   "NEXT_PUBLIC_CHAIN_ID",
@@ -90,7 +91,8 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
 
     const bindings = {
       adapter: PINNED_ADAPTER, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
-      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
+      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock, baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
       codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
     };
     const market = {
@@ -179,7 +181,8 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
 
     const bindings = {
       adapter: PINNED_ADAPTER, oft: A2, buyComposer: A3, depositComposer: A4, curvePool: A5, curveAdapter: A6,
-      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: "2", ethereumStartBlock: "24000000", baseStartBlock: "25000000",
+      usdcIndex: 0, susdfrIndex: 1, stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock, baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
       codeHashes: {adapter: H1, oft: H2, buyComposer: H3, depositComposer: H4, curvePool: H5, curveAdapter: H6},
     };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

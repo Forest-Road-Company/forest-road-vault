@@ -87,6 +87,7 @@ export function healthyChains() {
   const config = redeemConfig(), b = config.bindings;
   const eth = new FakeChain(1, 1_000n), bsc = new FakeChain(56, 2_000n);
   eth.codes.set(COMPOSER.toLowerCase(), COMPOSER_CODE);
+  eth.codes.set(OWNER.toLowerCase(), undefined);
   bsc.codes.set(OWNER.toLowerCase(), undefined);
   const composerViews: Record<string, unknown> = {endpoint: B.endpoint, shareAdapter: B.shareAdapter, shares: B.vault, usdfr: B.usdfr, usdc: B.usdc, usdt: B.usdt,
     controller: B.controller, queue: B.queue, usdtPool: B.usdtPool, router: B.router, quoter: B.quoter, compliance: B.compliance, bscEid: B.bscEid, swapFee: B.swapFee,
@@ -97,6 +98,7 @@ export function healthyChains() {
   eth.set(B.compliance, "isAllowed", () => true).set(B.compliance, "isJurisdictionBlocked", false);
   // 1 sUSDfr is worth 1.04 USDfr; USDC to USDT at 1.0007; Stargate keeps 20 bps.
   eth.set(B.vault, "convertToAssets", (a: readonly unknown[]) => (a[0] as bigint) * 104n / 100n / 10n ** 6n);
+  eth.set(B.vault, "previewRedeem", (a: readonly unknown[]) => (a[0] as bigint) * 104n / 100n / 10n ** 6n);
   eth.set(B.quoter, "quoteExactInputSingle", (a: readonly unknown[]) => [(a[0] as {amountIn: bigint}).amountIn * 10_007n / 10_000n, 0n, 0, 0n]);
   eth.set(B.usdtPool, "quoteOFT", (a: readonly unknown[]) => {const p = a[0] as {amountLD: bigint}; return [{minAmountLD: 0n, maxAmountLD: 10n ** 15n}, [], {amountSentLD: p.amountLD, amountReceivedLD: p.amountLD * 9_980n / 10_000n}];});
   eth.set(B.usdtPool, "quoteSend", {nativeFee: 4n * 10n ** 14n, lzTokenFee: 0n});

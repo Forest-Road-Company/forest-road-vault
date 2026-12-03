@@ -92,7 +92,15 @@ async function checkSolanaUsedNoncesBatch(
         return new Map();
       }
       for (let j = 0; j < slice.length; j += 1) {
-        deliveredMap.set(slice[j]!, isValidSolanaUsedNonceAccount(values[j]));
+        const acct = values[j];
+        if (acct === null) {
+          // Explicit null means the finalized used_nonce PDA does not exist (confirmed undelivered).
+          deliveredMap.set(slice[j]!, false);
+        } else if (isValidSolanaUsedNonceAccount(acct)) {
+          deliveredMap.set(slice[j]!, true);
+        }
+        // CRV-FC-11: Leave malformed non-null RPC account objects unset (undefined) so unfinalized
+        // Fast Transfers fail CLOSED to "pending" instead of falsely reporting "expired".
       }
     }
   } catch {
@@ -188,8 +196,16 @@ export async function GET(request: Request) {
         prelimPairs.push({raw: item, entry: prelim});
       } else if (item && typeof item === "object") {
         const rec = item as Record<string, unknown>;
-        const msgMissing = rec.message === null || rec.message === undefined || rec.message === "";
-        if (rec.status !== "complete" && msgMissing) pendingUnindexed = true;
+        const msgStr = typeof rec.message === "string" ? rec.message.trim().toLowerCase() : "";
+        // CRV-FC-11: Treat missing, empty, placeholder "0x", or unparseable/truncated message payloads
+        // on non-complete Iris rows as pendingUnindexed so partial multi-chunk settlements stay pending.
+        const msgUnindexed =
+          rec.message === null ||
+          rec.message === undefined ||
+          msgStr === "" ||
+          msgStr === "0x" ||
+          !/^0x([0-9a-f]{2}){188,}$/.test(msgStr);
+        if (rec.status !== "complete" && msgUnindexed) pendingUnindexed = true;
       }
     }
 
@@ -218,7 +234,9 @@ export async function GET(request: Request) {
       verified.push(pair.entry);
     }
 
-    const rpcVerified = currentSolanaSlot !== undefined && (noncesToCheck.every((n) => ZERO_HASH_RE.test(n)) || deliveredMap.size > 0);
+    const rpcVerified =
+      currentSolanaSlot !== undefined &&
+      noncesToCheck.every((n) => ZERO_HASH_RE.test(n) || deliveredMap.has(n));
     // R2-H05: require ALL verified burn chunks complete (and neither truncated nor pending unindexed) before reporting "complete".
     const overall =
       verified.length > 0 && !truncated && !pendingUnindexed && verified.every((m) => m.status === "complete")

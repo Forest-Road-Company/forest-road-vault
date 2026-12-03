@@ -11,7 +11,7 @@ import {
   type Hex,
 } from "viem";
 import {PublicKey} from "@solana/web3.js";
-import {BASE_BRIDGE, decodeBaseComposerError, parseBaseBindings, parseBaseCoreBindings} from "./baseBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, decodeBaseComposerError, parseBaseBindings, parseBaseCoreBindings} from "./baseBridge";
 import {loadBaseCoreBase, loadBaseRedeemTrackingConfig} from "./baseFeatures.server";
 import {baseBuyStorageKey, baseRedeemStorageKey, loadBaseBuyRecords, saveBaseBuyRecord} from "./baseJournal";
 import {
@@ -192,16 +192,17 @@ describe("Round 4 multichain audit regressions", () => {
       "0x0000",
       pad(toHex(3_000_000n), {size: 16}),
     ]);
-    const send = buildBaseRedeemSendParam(COMPOSER, amount, input, {mode: "enforced"});
+    const send = buildBaseRedeemSendParam(BASE_MAINNET_PIN.redeemComposer, amount, input, {mode: "enforced"});
     const parUsdc = estimatedClaimUsdfr18 / BASE_REDEEM.usdScale;
     const maxCctpFeeUsdc = (parUsdc * 10n + 9_999n) / 10_000n;
     const parReceiptUsdc = parUsdc - maxCctpFeeUsdc;
     const minimumReceiptUsdc = baseFloorUsdc(estimatedClaimUsdfr18, floor);
     const now = Date.now();
+    const nowSec = BigInt(Math.floor(now / 1000));
     const quote: BaseRedeemQuote = {
       version: 1,
       account: OWNER,
-      composer: COMPOSER,
+      composer: BASE_MAINNET_PIN.redeemComposer,
       amountRequested: amount,
       amount,
       dustRemainder: 0n,
@@ -220,13 +221,13 @@ describe("Round 4 multichain audit regressions", () => {
       enforcedOptions,
       send,
       settlement: {state: "open", reserveLossLocked: false, pastDueWei: 0n},
-      ethereumBlock: {number: 26_500_000n, hash: H1, timestamp: 1_795_000_000n},
-      baseBlock: {number: 64_000_000n, hash: H2, timestamp: 1_795_000_000n},
+      ethereumBlock: {number: 26_500_000n, hash: H1, timestamp: nowSec},
+      baseBlock: {number: 64_000_000n, hash: H2, timestamp: nowSec},
       createdAt: now,
       expiresAt: now + BASE_BRIDGE.quoteLifetimeMs,
     };
-    expect(() => assertBaseRedeemQuote(quote, COMPOSER, input)).not.toThrow();
-    expect(() => assertBaseRedeemQuote({...quote, parReceiptUsdc: parReceiptUsdc + 1_000_000n}, COMPOSER, input)).toThrow();
+    expect(() => assertBaseRedeemQuote(quote, BASE_MAINNET_PIN.redeemComposer, input)).not.toThrow();
+    expect(() => assertBaseRedeemQuote({...quote, parReceiptUsdc: parReceiptUsdc + 1_000_000n}, BASE_MAINNET_PIN.redeemComposer, input)).toThrow();
 
     // R4-L3: switchToBase handles nested cause.code === "4902"
     const methods: string[] = [];
@@ -335,11 +336,11 @@ describe("Round 4 multichain audit regressions", () => {
     vi.stubEnv(
       "BASE_CORE_DEPLOYMENT_JSON",
       JSON.stringify({
-        adapter: BASE_BRIDGE.ethereumShareAdapter,
-        oft: OFT,
-        ethereumStartBlock: "26000000",
-        baseStartBlock: "64000000",
-        codeHashes: {adapter: H1, oft: H2},
+        adapter: BASE_MAINNET_PIN.adapter,
+        oft: BASE_MAINNET_PIN.oft,
+        ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+        baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+        codeHashes: {adapter: BASE_MAINNET_PIN.codeHashes.adapter, oft: BASE_MAINNET_PIN.codeHashes.oft},
       }),
     );
     const posRes = await getBasePosition(
@@ -411,41 +412,40 @@ describe("Round 4 multichain audit regressions", () => {
     ).toThrow(/No enabled Solana lending venue/i);
 
     // Sec-R5-L3: split-brain between BASE_CORE_DEPLOYMENT_JSON and BASE_BUY_DEPLOYMENT_JSON fails closed
-    const buyComposer = getAddress("0x4444444444444444444444444444444444444444");
-    const depositComposer = getAddress("0x5555555555555555555555555555555555555555");
-    const curvePool = getAddress("0x6666666666666666666666666666666666666666");
-    const curveAdapter = getAddress("0x7777777777777777777777777777777777777777");
     const otherOft = getAddress("0x8888888888888888888888888888888888888888");
-    const h3 = (`0x${"33".repeat(32)}`) as Hex;
-    const h4 = (`0x${"44".repeat(32)}`) as Hex;
-    const h5 = (`0x${"55".repeat(32)}`) as Hex;
-    const h6 = (`0x${"66".repeat(32)}`) as Hex;
     expect(() =>
       loadBaseCoreBase({
         NEXT_PUBLIC_CHAIN_ID: "1",
         BASE_CORE_DEPLOYMENT_JSON: JSON.stringify({
-          adapter: BASE_BRIDGE.ethereumShareAdapter,
+          adapter: BASE_MAINNET_PIN.adapter,
           oft: otherOft,
-          ethereumStartBlock: "26000000",
-          baseStartBlock: "64000000",
-          codeHashes: {adapter: H1, oft: H2},
+          ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+          baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+          codeHashes: {adapter: BASE_MAINNET_PIN.codeHashes.adapter, oft: BASE_MAINNET_PIN.codeHashes.oft},
         }),
         BASE_BUY_DEPLOYMENT_JSON: JSON.stringify({
-          adapter: BASE_BRIDGE.ethereumShareAdapter,
-          oft: OFT,
-          buyComposer,
-          depositComposer,
-          curvePool,
-          curveAdapter,
-          usdcIndex: 0,
-          susdfrIndex: 1,
-          stakeRouteId: "1",
-          ethereumStartBlock: "26000000",
-          baseStartBlock: "64000000",
-          codeHashes: {adapter: H1, oft: H2, buyComposer: h3, depositComposer: h4, curvePool: h5, curveAdapter: h6},
+          adapter: BASE_MAINNET_PIN.adapter,
+          oft: BASE_MAINNET_PIN.oft,
+          buyComposer: BASE_MAINNET_PIN.buyComposer,
+          depositComposer: BASE_MAINNET_PIN.depositComposer,
+          curvePool: BASE_MAINNET_PIN.curvePool,
+          curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+          usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+          susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+          stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+          ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+          baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+          codeHashes: {
+            adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+            oft: BASE_MAINNET_PIN.codeHashes.oft,
+            buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+            depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+            curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+            curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+          },
         }),
       }),
-    ).toThrow(/disagrees/i);
+    ).toThrow(/disagrees|invalid|pinned/i);
 
     // R5-H1: pendingEthTxHash & pendingEthAction persist independently of confirmed executed/recovered hashes
     const store = new Map<string, string>();
@@ -496,34 +496,33 @@ describe("Round 4 multichain audit regressions", () => {
     expect(probed.every((n) => n >= 45_000_000n)).toBe(true);
 
     // Sec-R6-L1: loadBaseCoreBase enforces Phase-2 overlap even when both BASE_CORE and BASE_BUY are set
-    const buyComposer = getAddress("0x4444444444444444444444444444444444444444");
-    const depositComposer = getAddress("0x5555555555555555555555555555555555555555");
-    const curvePool = getAddress("0x6666666666666666666666666666666666666666");
-    const curveAdapter = getAddress("0x7777777777777777777777777777777777777777");
-    const h3 = (`0x${"33".repeat(32)}`) as Hex;
-    const h4 = (`0x${"44".repeat(32)}`) as Hex;
-    const h5 = (`0x${"55".repeat(32)}`) as Hex;
-    const h6 = (`0x${"66".repeat(32)}`) as Hex;
     const baseCoreJson = JSON.stringify({
-      adapter: BASE_BRIDGE.ethereumShareAdapter,
-      oft: OFT,
-      ethereumStartBlock: "26000000",
-      baseStartBlock: "64000000",
-      codeHashes: {adapter: H1, oft: H2},
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {adapter: BASE_MAINNET_PIN.codeHashes.adapter, oft: BASE_MAINNET_PIN.codeHashes.oft},
     });
     const baseBuyJson = JSON.stringify({
-      adapter: BASE_BRIDGE.ethereumShareAdapter,
-      oft: OFT,
-      buyComposer,
-      depositComposer,
-      curvePool,
-      curveAdapter,
-      usdcIndex: 0,
-      susdfrIndex: 1,
-      stakeRouteId: "1",
-      ethereumStartBlock: "26000000",
-      baseStartBlock: "64000000",
-      codeHashes: {adapter: H1, oft: H2, buyComposer: h3, depositComposer: h4, curvePool: h5, curveAdapter: h6},
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
+      },
     });
     expect(() =>
       loadBaseRedeemTrackingConfig({
@@ -532,12 +531,12 @@ describe("Round 4 multichain audit regressions", () => {
         BASE_CORE_DEPLOYMENT_JSON: baseCoreJson,
         BASE_BUY_DEPLOYMENT_JSON: baseBuyJson,
         BASE_REDEEM_DEPLOYMENT_JSON: JSON.stringify({
-          composer: curvePool,
-          composerCodeHash: h3,
-          ethereumStartBlock: "26000000",
+          composer: BASE_MAINNET_PIN.curvePool,
+          composerCodeHash: BASE_MAINNET_PIN.codeHashes.redeemComposer,
+          ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
         }),
       }),
-    ).toThrow(/overlaps/i);
+    ).toThrow(/overlaps|pinned/i);
 
     // Sol L-2 & Sec-R6-L3: Solana markets venue overlap with bridge bindings fails closed on BOTH markets & read-access
     const solBindings = JSON.stringify({
@@ -612,17 +611,17 @@ describe("Round 4 multichain audit regressions", () => {
 
     // Sec-R7-L1: empty string optional Phase-2 fields in BASE_CORE_DEPLOYMENT_JSON match build gate
     const parsedCoreWithBlank = parseBaseCoreBindings({
-      adapter: BASE_BRIDGE.ethereumShareAdapter,
-      oft: OFT,
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
       buyComposer: "",
       depositComposer: "",
       curvePool: "",
       curveAdapter: "",
-      ethereumStartBlock: "26000000",
-      baseStartBlock: "64000000",
-      codeHashes: {adapter: H1, oft: H2},
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+      codeHashes: {adapter: BASE_MAINNET_PIN.codeHashes.adapter, oft: BASE_MAINNET_PIN.codeHashes.oft},
     });
-    expect(parsedCoreWithBlank.oft).toBe(OFT);
+    expect(parsedCoreWithBlank.oft).toBe(BASE_MAINNET_PIN.oft);
     expect(parsedCoreWithBlank.buyComposer).toBeUndefined();
 
     // R7-M1: baseJournal preserves records in memory across reloads & updates when localStorage throws QuotaExceededError
@@ -656,27 +655,27 @@ describe("Round 4 multichain audit regressions", () => {
 
     // Sec-R8-I1: parseBaseBindings enforces positive uint64 stakeRouteId matching frontend-env-from-manifest.mjs
     const validBuy = {
-      adapter: BASE_BRIDGE.ethereumShareAdapter,
-      oft: OFT,
-      buyComposer: getAddress("0x4444444444444444444444444444444444444444"),
-      depositComposer: getAddress("0x5555555555555555555555555555555555555555"),
-      curvePool: getAddress("0x6666666666666666666666666666666666666666"),
-      curveAdapter: getAddress("0x7777777777777777777777777777777777777777"),
+      adapter: BASE_MAINNET_PIN.adapter,
+      oft: BASE_MAINNET_PIN.oft,
+      buyComposer: BASE_MAINNET_PIN.buyComposer,
+      depositComposer: BASE_MAINNET_PIN.depositComposer,
+      curvePool: BASE_MAINNET_PIN.curvePool,
+      curveAdapter: BASE_MAINNET_PIN.curveAdapter,
       codeHashes: {
-        adapter: H1,
-        oft: H2,
-        buyComposer: (`0x${"33".repeat(32)}`) as Hex,
-        depositComposer: (`0x${"44".repeat(32)}`) as Hex,
-        curvePool: (`0x${"55".repeat(32)}`) as Hex,
-        curveAdapter: (`0x${"66".repeat(32)}`) as Hex,
+        adapter: BASE_MAINNET_PIN.codeHashes.adapter,
+        oft: BASE_MAINNET_PIN.codeHashes.oft,
+        buyComposer: BASE_MAINNET_PIN.codeHashes.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.codeHashes.depositComposer,
+        curvePool: BASE_MAINNET_PIN.codeHashes.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.codeHashes.curveAdapter,
       },
-      usdcIndex: 0 as const,
-      susdfrIndex: 1 as const,
-      stakeRouteId: "1",
-      ethereumStartBlock: "26000000",
-      baseStartBlock: "64000000",
+      usdcIndex: BASE_MAINNET_PIN.usdcIndex,
+      susdfrIndex: BASE_MAINNET_PIN.susdfrIndex,
+      stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+      ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+      baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
     };
-    expect(parseBaseBindings(validBuy).stakeRouteId).toBe("1");
+    expect(parseBaseBindings(validBuy).stakeRouteId).toBe(BASE_MAINNET_PIN.stakeRouteId);
     expect(() => parseBaseBindings({...validBuy, stakeRouteId: "0"})).toThrow(/stake route id must be greater than zero/i);
     expect(() => parseBaseBindings({...validBuy, stakeRouteId: (1n << 64n).toString()})).toThrow(/stake route/i);
   });

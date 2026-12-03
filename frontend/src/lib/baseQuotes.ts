@@ -7,6 +7,7 @@ import {keccak256, parseAbi, zeroAddress, type Abi, type Address, type Hex} from
 import {
   BASE_BRIDGE,
   BASE_COMPOSER_VIEW_ABI,
+  BASE_MAINNET_PIN,
   baseAddress,
   baseBindingId,
   baseBuyHookData,
@@ -586,13 +587,42 @@ export function parseBaseRedeemInput(raw: unknown): BaseRedeemInput {
   return {account: baseAddress(v.account, "account"), amount, ...terms};
 }
 
-export function assertBaseRedeemQuote(q: BaseRedeemQuote, composer: Address, input: BaseRedeemInput): void {
+export function assertBaseRedeemQuote(
+  q: BaseRedeemQuote,
+  composer: Address,
+  input: BaseRedeemInput,
+  timing?: {requestedAt?: number; now?: number},
+): void {
   requireThat(
     Number.isSafeInteger(q.createdAt) &&
       Number.isSafeInteger(q.expiresAt) &&
       q.expiresAt - q.createdAt === BASE_REDEEM.quoteLifetimeMs,
     "The Base redemption quote expired. Refresh and review it again.",
   );
+  // CRV-FC-10: Enforce deployment start-block floors and real-time block-timestamp freshness bounds matching assertBaseCctpBuyQuote.
+  requireThat(
+    q.ethereumBlock.number >= BigInt(BASE_MAINNET_PIN.ethereumStartBlock) &&
+      q.baseBlock.number >= BigInt(BASE_MAINNET_PIN.baseStartBlock),
+    "Base redemption quote block precedes the verified deployment start block.",
+  );
+  const anchorFromValidUntil =
+    typeof q.validUntil === "number" && Number.isSafeInteger(q.validUntil)
+      ? q.validUntil - BASE_REDEEM.quoteLifetimeMs
+      : undefined;
+  const minAnchorMs = timing?.requestedAt ?? anchorFromValidUntil ?? q.createdAt;
+  const maxAnchorMs = timing?.now ?? (anchorFromValidUntil !== undefined ? q.validUntil! : q.createdAt);
+  requireThat(
+    Number.isSafeInteger(minAnchorMs) && Number.isSafeInteger(maxAnchorMs) && maxAnchorMs >= minAnchorMs,
+    "The Base redemption quote clock bounds are invalid.",
+  );
+  const minBlockSec = BigInt(Math.floor(minAnchorMs / 1000) - 180);
+  const maxBlockSec = BigInt(Math.floor(maxAnchorMs / 1000) + 60);
+  for (const h of [q.ethereumBlock, q.baseBlock]) {
+    requireThat(
+      h.timestamp >= minBlockSec && h.timestamp <= maxBlockSec,
+      "The Base redemption quote block timestamp is outside acceptable real-time bounds.",
+    );
+  }
   requireThat(
     q.version === 1 &&
       same(q.account, input.account) &&
@@ -888,7 +918,7 @@ export function parseBaseRedeemQuote(
     expiresAt: v.expiresAt as number,
     validUntil: requestedAt + BASE_REDEEM.quoteLifetimeMs,
   };
-  assertBaseRedeemQuote(quote, composer, input);
+  assertBaseRedeemQuote(quote, composer, input, {requestedAt, now});
   assertBaseQuoteLive(quote.validUntil, now);
   return quote;
 }

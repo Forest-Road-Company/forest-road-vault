@@ -6,6 +6,7 @@ import {useAccount} from "wagmi";
 import {
   BASE_BRIDGE,
   BASE_CANONICAL_ADDRESSES,
+  BASE_MAINNET_PIN,
   baseAddress,
   baseApiErrorMessage,
   baseRedeemComposerOverlaps,
@@ -110,7 +111,10 @@ function parseRedeemApiResponse(json: unknown): RedeemApiBody {
   try {
     const bindings = parseBaseCoreBindings(body.bindings);
     const composer = baseAddress((redeem as Record<string, unknown>).composer, "composer");
-    if (baseRedeemComposerOverlaps(composer, bindings)) {
+    if (
+      baseRedeemComposerOverlaps(composer, bindings) ||
+      composer.toLowerCase() !== BASE_MAINNET_PIN.redeemComposer.toLowerCase()
+    ) {
       return {status: "unavailable", message: "Base redemption bindings failed validation."};
     }
     let curve: BaseRedeemCurveInfo | null = null;
@@ -132,7 +136,11 @@ function parseRedeemApiResponse(json: unknown): RedeemApiBody {
         if (
           pool.toLowerCase() === adapter.toLowerCase() ||
           taken.has(pool.toLowerCase()) ||
-          taken.has(adapter.toLowerCase())
+          taken.has(adapter.toLowerCase()) ||
+          pool.toLowerCase() !== BASE_MAINNET_PIN.curvePool.toLowerCase() ||
+          adapter.toLowerCase() !== BASE_MAINNET_PIN.curveAdapter.toLowerCase() ||
+          c.stableIndex !== BASE_MAINNET_PIN.usdcIndex ||
+          c.susdfrIndex !== BASE_MAINNET_PIN.susdfrIndex
         ) {
           return {status: "unavailable", message: "Base Curve pool bindings failed validation."};
         }
@@ -222,6 +230,8 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   }, [active]);
   useEffect(() => {
     generation.current++;
+    submitGenRef.current++;
+    submittingRef.current = false;
     quoteAbortRef.current?.abort();
   }, [owner, chainId]);
   useEffect(() => {
@@ -255,7 +265,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       window.removeEventListener("frv-base-redeem-change", onLocalChange);
     };
   }, [owner]);
-  useEffect(() => () => { quoteAbortRef.current?.abort(); }, []);
+  useEffect(() => () => { submitGenRef.current++; quoteAbortRef.current?.abort(); }, []);
 
   useEffect(() => {
     if (!requestKey) return;
@@ -478,8 +488,12 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 outputDecimals: curve.tokenOutDecimals,
                 outputSymbol: curve.tokenOutSymbol,
                 nativeFeeWei: 0n,
+                nativeSymbol: "ETH",
                 grossOutUsd18: normalizeTo18(curve.expectedOut, BASE_BRIDGE.usdcDecimals),
                 feeUsd18: 0n,
+                priceImpactBps: curve.priceImpactBps,
+                poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
+                depthUtilizationBps: curve.depthUtilizationBps,
               }
             : null,
           redeem: redeem
@@ -489,6 +503,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
                 outputDecimals: BASE_BRIDGE.usdcDecimals,
                 outputSymbol: "USDC",
                 nativeFeeWei: redeem.nativeFeeWei,
+                nativeSymbol: "ETH",
                 grossOutUsd18: normalizeTo18(redeem.parReceiptUsdc, BASE_BRIDGE.usdcDecimals),
                 feeUsd18: redeemNativeFeeUsd18 + redeemCctpFeeUsd18,
                 feeAlreadyInGrossUsd18: redeemCctpFeeUsd18,

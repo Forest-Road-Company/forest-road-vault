@@ -19,6 +19,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.dirname(here);
 const repoRoot = path.dirname(frontendDir);
 const manifestPath = path.join(repoRoot, "contracts", "deployments", "1-production-v2.json");
+const baseManifestPath = path.join(repoRoot, "contracts", "deployments", "8453-base-mainnet.json");
 const stubPath = path.join(here, "offline-mainnet-rpc-stub.mjs");
 
 const manifestBytes = fs.readFileSync(manifestPath);
@@ -26,6 +27,10 @@ const manifest = JSON.parse(manifestBytes.toString("utf8"));
 const approvedDeploymentHash = String(manifest.mainnetApprovedDeploymentHash ?? "");
 assert.match(approvedDeploymentHash, /^0x[0-9a-fA-F]{64}$/);
 const approvedManifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
+
+const baseManifestBytes = fs.readFileSync(baseManifestPath);
+const baseManifest = JSON.parse(baseManifestBytes.toString("utf8"));
+const baseApprovedManifestSha256 = createHash("sha256").update(baseManifestBytes).digest("hex");
 
 const exported = execFileSync(
   process.execPath,
@@ -65,6 +70,11 @@ Object.assign(buildEnv, {
   NEXT_PUBLIC_BASE_PRIMARY_MINT: "true",
   NEXT_PUBLIC_BASE_REDEEM: "true",
   NEXT_PUBLIC_BASE_MORPHO: "true",
+  BASE_CURVE_ENABLED: "true",
+  BASE_APPROVED_MANIFEST_SHA256: baseApprovedManifestSha256,
+  BASE_BUY_DEPLOYMENT_JSON: JSON.stringify(baseManifest.buy),
+  BASE_REDEEM_DEPLOYMENT_JSON: JSON.stringify(baseManifest.redeem),
+  BASE_MORPHO_MARKET_JSON: JSON.stringify(baseManifest.morpho),
 });
 
 const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
