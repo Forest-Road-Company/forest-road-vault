@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   }
   const refused = baseRouteGuard(request);
   if (refused) return refused;
-  const curveEnabled = process.env.BASE_CURVE_ENABLED !== "false";
+  const curveEnabled = process.env.BASE_CURVE_ENABLED === "true";
   return new Response(
     bridgeJson({ok: true, bindings: c.bindings, primaryMintEnabled: c.primaryMintEnabled, curveEnabled}),
     {headers: {...BRIDGE_RESPONSE_HEADERS, "content-type": "application/json"}},

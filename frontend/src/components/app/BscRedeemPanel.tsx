@@ -18,8 +18,8 @@ import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, 
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
 import {parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
-import {parseSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
-import {assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
+import {parseSmartRouteRanking, reconcileSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {assertCurveExchangeResult, assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {isWalletRefusal} from "@/lib/walletRefusal";
 import type {BscProvider} from "@/lib/bscWrite";
 import {useQuery} from "@tanstack/react-query";
@@ -264,15 +264,42 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
           : {account: owner, amount: reqShares.toString(), swapBps, bridgeBps, slippageBps: slip.toString()};
         const value = await bridgeRequest("/api/bsc/redeem/smart-quote", payload, controller.signal) as {ranking?: unknown; quotes?: Record<string, unknown>};
         if (gen !== quoteGeneration.current || controller.signal.aborted) return;
-        const ranking = parseSmartRouteRanking(value.ranking);
+        const wireRanking = parseSmartRouteRanking(value.ranking);
         const rawQuotes = value.quotes && typeof value.quotes === "object" ? value.quotes : {};
         const checkedAt = Date.now();
         const curveQuote = rawQuotes.curve
-          ? parseCurveSwapQuote(rawQuotes.curve, {chainId: 56, pool: deployment.curve.pool, adapter: deployment.curve.adapter, stableToken: deployment.curve.stableToken, susdfrToken: deployment.oft, stableIndex: deployment.curve.stableIndex, susdfrIndex: deployment.curve.susdfrIndex}, {account: owner, direction: "sell", amountIn: reqShares, slippageBps: slip}, requestedAt, checkedAt)
+          ? parseCurveSwapQuote(rawQuotes.curve, {chainId: 56, pool: deployment.curve.pool, adapter: deployment.curve.adapter, stableToken: deployment.curve.stableToken, susdfrToken: deployment.oft, stableIndex: deployment.curve.stableIndex, susdfrIndex: deployment.curve.susdfrIndex, stableDecimals: 18, susdfrDecimals: 18, stableSymbol: deployment.curve.stableAsset}, {account: owner, direction: "sell", amountIn: reqShares, slippageBps: slip}, requestedAt, checkedAt)
           : null;
         const redeemQuote = rawQuotes.redeem && reqInput
           ? parseRedeemQuote(rawQuotes.redeem, deployment.composer, reqInput, requestedAt, checkedAt)
           : null;
+        const redeemWarnings: string[] = [];
+        if (redeemQuote && redeemQuote.settlement.state !== "open") {
+          redeemWarnings.push(`Ethereum queue settlement is frozen (${settlementCauses(redeemQuote.settlement)}).`);
+        }
+        if (redeemQuote && !redeemQuote.parMeetsFloor) {
+          redeemWarnings.push("Your chosen minimum price is above today's par return after bridge fees.");
+        }
+        const ranking = reconcileSmartRouteRanking(
+          wireRanking,
+          {
+            curve: curveQuote
+              ? {expectedOut: curveQuote.expectedOut, minOut: curveQuote.minOut, outputDecimals: curveQuote.tokenOutDecimals, outputSymbol: curveQuote.tokenOutSymbol, nativeFeeWei: 0n}
+              : null,
+            redeem: redeemQuote
+              ? {
+                  expectedOut: bscUsdt(redeemQuote.parReceipt),
+                  minOut: bscUsdt(redeemQuote.minimumReceipt),
+                  outputDecimals: 18,
+                  outputSymbol: "USDT",
+                  nativeFeeWei: redeemQuote.nativeFee,
+                  degraded: redeemQuote.settlement.state !== "open" || !redeemQuote.parMeetsFloor,
+                  requiredWarning: redeemWarnings.length > 0 ? redeemWarnings.join(" ") : null,
+                }
+              : null,
+          },
+          "sell",
+        );
         setSmart({account: owner.toLowerCase(), amount: reqShares, input: reqInput, slippageBps: slip, ranking, curve: curveQuote, redeem: redeemQuote});
         const pick = (ranking.recommended === "curve" && curveQuote) || (ranking.recommended === "redeem" && redeemQuote)
           ? ranking.recommended
@@ -291,11 +318,11 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     if (!activeCurveQuote || !deployment?.curve || !owner || !smart || flow.busy || submittingRef.current) return;
     if (smart.account !== owner.toLowerCase()) {setError("Connected wallet changed since quoting. Refresh quote first."); return;}
     const q = activeCurveQuote, c = deployment.curve, oft = deployment.oft, account = owner, amt = smart.amount, slip = smart.slippageBps;
-    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
     const submitGen = ++submitGenRef.current;
+    const isCurrentOwner = () => submitGenRef.current === submitGen && ownerRef.current?.toLowerCase() === account.toLowerCase();
     submittingRef.current = true; setSubmitting(true); setError(null);
     const runSell = async () => {
-      const expectedCurve = {chainId: 56 as const, pool: c.pool, adapter: c.adapter, stableToken: c.stableToken, susdfrToken: oft, stableIndex: c.stableIndex, susdfrIndex: c.susdfrIndex};
+      const expectedCurve = {chainId: 56 as const, pool: c.pool, adapter: c.adapter, stableToken: c.stableToken, susdfrToken: oft, stableIndex: c.stableIndex, susdfrIndex: c.susdfrIndex, stableDecimals: 18, susdfrDecimals: 18 as const, stableSymbol: c.stableAsset};
       assertCurveSwapQuote(q, expectedCurve, {account, direction: "sell", amountIn: amt, slippageBps: slip});
       assertCurveQuoteLive(q.validUntil, Date.now());
       const p = await provider();
@@ -324,6 +351,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       await flow.run({
         call: {to: q.pool, data: q.calldata, value: 0n},
         account, provider: p, read,
+        checkResult: (data) => assertCurveExchangeResult(data, q.minOut),
         describeError: redeemSendErrorMessage,
         assertBeforeWallet: () => {
           assertCurveSwapQuote(q, expectedCurve, {account, direction: "sell", amountIn: amt, slippageBps: slip});
@@ -352,8 +380,8 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     const data = encodeFunctionData({abi: STARGATE_ABI, functionName: "send", args: [q.send, {nativeFee: q.nativeFee, lzTokenFee: 0n}, owner]});
     let rejected = false;
     const account = owner;
-    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
     const submitGen = ++submitGenRef.current;
+    const isCurrentOwner = () => submitGenRef.current === submitGen && ownerRef.current?.toLowerCase() === account.toLowerCase();
     submittingRef.current = true; setSubmitting(true); setError(null);
     const runSend = async () => {
       const p = await provider();
@@ -459,7 +487,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
   return <div className="flex min-w-0 flex-1 flex-col" aria-label="Redeem sUSDfr on BNB Chain">
     <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">{useSmart ? `Exit sUSDfr on BNB Chain to ${deployment!.curve!.stableAsset}. Smart routing compares instant local BNB Chain Curve swaps (no KYC) against the Ethereum 1:1 FIFO redemption queue (KYC-verified wallets).` : "Send sUSDfr from BNB Chain to the Ethereum redemption queue and receive USDT back on BNB Chain. When your request settles it is redeemed 1:1 first. If 1:1 cannot complete, a market sale can complete it instead, never below the minimum price you set. Your wallet must be KYC-verified on Ethereum."}</p>
     <div className="action-card-route action-card-route--buy mt-5" aria-label="BNB Chain sUSDfr to Ethereum redemption queue to BNB Chain USDT">
-      <span><b>sUSDfr</b><small>BNB Chain</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>{activeCurveQuote ? "Curve Pool" : "Queue, then 1:1"}</b><small>{activeCurveQuote ? "BNB Chain" : "Ethereum"}</small></span><i aria-hidden><em/></i><span><b>{deployment?.curve?.stableAsset ?? "USDT"}</b><small>BNB Chain</small></span>
+      <span><b>sUSDfr</b><small>BNB Chain</small></span><i aria-hidden><em/></i><span className="action-card-route__core"><b>{activeCurveQuote ? "Curve Pool" : "Queue, then 1:1"}</b><small>{activeCurveQuote ? "BNB Chain" : "Ethereum"}</small></span><i aria-hidden><em/></i><span><b>{activeCurveQuote ? deployment!.curve!.stableAsset : "USDT"}</b><small>BNB Chain</small></span>
     </div>
     <label htmlFor={`${id}-amount`} className="mt-5 text-[12px] font-semibold">sUSDfr to redeem on BNB Chain</label>
     <div className="mt-1 flex min-w-0 items-center gap-2">

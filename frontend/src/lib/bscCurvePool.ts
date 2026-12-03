@@ -5,13 +5,16 @@
  */
 import {getAddress, type Address, type Hex} from "viem";
 import {BRIDGE, BSC_ASSETS, MAINNET_SHARE_BRIDGE, type BridgeBindings, type BscAsset} from "./bscBridge";
+import {BSC_MORPHO} from "./bscMorphoMarket";
 import {baseAddress, baseHash} from "./baseBridge";
 
-/** Live BNB Chain Curve StableSwap-NG deployment references (1 Dec 2026). */
+/** Live BNB Chain Curve StableSwap-NG deployment references (pinned 1-2 Dec 2026, runtime hashes verified on BSC block 137,065,524). */
 export const BSC_CURVE_MAINNET = {
   factory: getAddress("0xd7E72f3615aa65b92A4DBdC211E296a35512988B"),
   pool: getAddress("0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec"),
+  poolCodeHash: "0x3113dcc2ce1cf9b6fb7b1fd6efde9d083015acfb676dfd39cce9c3cd0b22d0bb" as Hex,
   adapter: getAddress("0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29"),
+  adapterCodeHash: "0x43f120f33618f6dbc6a68240743098c66fff7ce7256b1648d71751b2c1da926d" as Hex,
   rateFeed: getAddress("0x5E89ccd6002c2782498156A34f090a033f12b869"),
   stableAsset: "USDT" as const,
   stableToken: BSC_ASSETS.USDT.token,
@@ -83,6 +86,9 @@ export function parseBscCurvePoolConfig(raw: unknown, bindings?: BridgeBindings)
     MAINNET_SHARE_BRIDGE.oft,
     MAINNET_SHARE_BRIDGE.adapter,
     BSC_CURVE_MAINNET.factory,
+    BSC_CURVE_MAINNET.rateFeed,
+    BSC_MORPHO.address,
+    BSC_MORPHO.irm,
     ...(bindings
       ? [
           bindings.adapter,
@@ -98,6 +104,17 @@ export function parseBscCurvePoolConfig(raw: unknown, bindings?: BridgeBindings)
   ].map((a) => a.toLowerCase()));
   if (forbidden.has(pool.toLowerCase()) || forbidden.has(adapter.toLowerCase())) {
     throw new Error("BSC Curve pool or adapter overlaps another bridge or canonical contract.");
+  }
+  if (
+    pool !== BSC_CURVE_MAINNET.pool ||
+    adapter !== BSC_CURVE_MAINNET.adapter ||
+    poolCodeHash.toLowerCase() !== BSC_CURVE_MAINNET.poolCodeHash.toLowerCase() ||
+    adapterCodeHash.toLowerCase() !== BSC_CURVE_MAINNET.adapterCodeHash.toLowerCase() ||
+    v.stableAsset !== BSC_CURVE_MAINNET.stableAsset ||
+    v.stableIndex !== BSC_CURVE_MAINNET.stableIndex ||
+    v.susdfrIndex !== BSC_CURVE_MAINNET.susdfrIndex
+  ) {
+    throw new Error("BSC Curve pool configuration does not match the pinned BNB Chain mainnet deployment.");
   }
   return {
     pool,
@@ -122,6 +139,31 @@ export function parseBscCurvePoolPublic(raw: unknown): BscCurvePoolPublic | null
   if (v.stableAsset !== "USDT" && v.stableAsset !== "USDC") throw new Error("Unsupported BSC Curve stable asset.");
   if ((v.stableIndex !== 0 && v.stableIndex !== 1) || (v.susdfrIndex !== 0 && v.susdfrIndex !== 1) || v.stableIndex === v.susdfrIndex) {
     throw new Error("Invalid BSC Curve coin indices.");
+  }
+  const forbidden = new Set<string>([
+    BSC_ASSETS.USDT.token,
+    BSC_ASSETS.USDT.pool,
+    BSC_ASSETS.USDC.token,
+    BSC_ASSETS.USDC.pool,
+    BRIDGE.endpoint,
+    MAINNET_SHARE_BRIDGE.oft,
+    MAINNET_SHARE_BRIDGE.adapter,
+    BSC_CURVE_MAINNET.factory,
+    BSC_CURVE_MAINNET.rateFeed,
+    BSC_MORPHO.address,
+    BSC_MORPHO.irm,
+  ].map((a) => a.toLowerCase()));
+  if (forbidden.has(pool.toLowerCase()) || forbidden.has(adapter.toLowerCase())) {
+    throw new Error("BSC Curve pool or adapter overlaps another bridge or canonical contract.");
+  }
+  if (
+    pool !== BSC_CURVE_MAINNET.pool ||
+    adapter !== BSC_CURVE_MAINNET.adapter ||
+    v.stableAsset !== BSC_CURVE_MAINNET.stableAsset ||
+    v.stableIndex !== BSC_CURVE_MAINNET.stableIndex ||
+    v.susdfrIndex !== BSC_CURVE_MAINNET.susdfrIndex
+  ) {
+    throw new Error("BSC Curve pool details do not match the pinned BNB Chain mainnet deployment.");
   }
   return {
     pool,

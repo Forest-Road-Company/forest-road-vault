@@ -5,6 +5,7 @@ import {formatEther, formatUnits, parseUnits} from "viem";
 import {useAccount} from "wagmi";
 import {
   BASE_BRIDGE,
+  BASE_PINNED_BUY_COMPOSERS,
   baseApiErrorMessage,
   parseBaseBindings,
   type BaseBridgeBindings,
@@ -38,11 +39,17 @@ import {
   type BaseProvider,
 } from "@/lib/baseWallet";
 import {
+  DEFAULT_NATIVE_USD_18,
+  nativeFeeToUsd18,
+  normalizeTo18,
   parseSmartRouteRanking,
+  reconcileSmartRouteRanking,
+  sharesToUsd18,
   type SmartRouteRanking,
   type SmartRouteVenue,
 } from "@/lib/chainSmartRouter";
 import {
+  assertCurveExchangeResult,
   assertCurveQuoteLive,
   assertCurveSwapQuote,
   parseCurveSwapQuote,
@@ -95,7 +102,7 @@ function parseBuyApiResponse(json: unknown, mode: "buy" | "mint"): BuyApiBody {
     status: "ready",
     bindings,
     primaryMintEnabled: body.primaryMintEnabled,
-    curveEnabled: body.curveEnabled !== false,
+    curveEnabled: body.curveEnabled === true,
   };
 }
 
@@ -343,7 +350,7 @@ export function BaseBuyPanel({
         return;
       }
       const body = json as {ranking?: unknown; quotes?: Record<string, unknown>};
-      const ranking = parseSmartRouteRanking(body.ranking);
+      const wireRanking = parseSmartRouteRanking(body.ranking);
       const quotesRaw = body.quotes && typeof body.quotes === "object" ? body.quotes : {};
 
       const expectedCurve = {
@@ -354,6 +361,9 @@ export function BaseBuyPanel({
         susdfrToken: bindings.oft,
         stableIndex: bindings.usdcIndex,
         susdfrIndex: bindings.susdfrIndex,
+        stableDecimals: BASE_BRIDGE.usdcDecimals,
+        susdfrDecimals: 18 as const,
+        stableSymbol: "USDC",
       };
       const checkedAt = Date.now();
       const curve = quotesRaw.curve
@@ -385,6 +395,42 @@ export function BaseBuyPanel({
       const mint = quotesRaw.mint
         ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
         : null;
+
+      const refSharePrice18 = curve?.oracleRate18 ?? stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? 10n ** 18n;
+      const cctpFact = (q: BaseCctpBuyQuote | null) => {
+        if (!q) return null;
+        const maxFeeUsd18 = normalizeTo18(q.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
+        const nativeFeeUsd18 = nativeFeeToUsd18(q.returnNativeFeeWei, DEFAULT_NATIVE_USD_18.ETH);
+        return {
+          expectedOut: q.expectedBaseShares18,
+          minOut: q.minimumBaseShares18,
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          nativeFeeWei: q.returnNativeFeeWei,
+          grossOutUsd18: sharesToUsd18(q.expectedBaseShares18, refSharePrice18),
+          feeUsd18: nativeFeeUsd18 + maxFeeUsd18,
+          feeAlreadyInGrossUsd18: maxFeeUsd18,
+        };
+      };
+      const ranking = reconcileSmartRouteRanking(
+        wireRanking,
+        {
+          curve: curve
+            ? {
+                expectedOut: curve.expectedOut,
+                minOut: curve.minOut,
+                outputDecimals: curve.tokenOutDecimals,
+                outputSymbol: curve.tokenOutSymbol,
+                nativeFeeWei: 0n,
+                grossOutUsd18: sharesToUsd18(curve.expectedOut, refSharePrice18),
+                feeUsd18: 0n,
+              }
+            : null,
+          stake: cctpFact(stake),
+          mint: cctpFact(mint),
+        },
+        "buy",
+      );
 
       setSmart({
         account: owner.toLowerCase(),
@@ -448,8 +494,9 @@ export function BaseBuyPanel({
       return;
     }
     const account = owner;
-    const isCurrentOwner = () => ownerRef.current?.toLowerCase() === account.toLowerCase();
     const submitGen = ++submitGenRef.current;
+    const isCurrentOwner = () =>
+      ownerRef.current?.toLowerCase() === account.toLowerCase() && submitGenRef.current === submitGen;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -467,6 +514,9 @@ export function BaseBuyPanel({
             susdfrToken: bindings.oft,
             stableIndex: bindings.usdcIndex,
             susdfrIndex: bindings.susdfrIndex,
+            stableDecimals: BASE_BRIDGE.usdcDecimals,
+            susdfrDecimals: 18 as const,
+            stableSymbol: "USDC",
           };
           // Pre-approve guards: verify quote integrity, liveness, token balance & Base ETH gas BEFORE opening approve().
           assertCurveSwapQuote(q, expectedCurve, {
@@ -500,6 +550,7 @@ export function BaseBuyPanel({
             call: {to: q.pool, data: q.calldata, value: 0n},
             account,
             provider: p,
+            checkResult: (simData) => assertCurveExchangeResult(simData, q.minOut),
             assertBeforeWallet: () => {
               assertCurveSwapQuote(q, expectedCurve, {
                 account,
@@ -709,6 +760,10 @@ export function BaseBuyPanel({
                     <Row label="Minimum sUSDfr" value={`${formatUnits(activeCctp.minimumBaseShares18, 18)} sUSDfr`} />
                     <Row label="Max CCTP transfer fee" value={`${formatUnits(activeCctp.maxFeeUsdc, BASE_BRIDGE.usdcDecimals)} USDC`} />
                     <Row label="Step-2 ETH return message fee" value={`${formatEther(activeCctp.returnNativeFeeWei)} ETH`} />
+                    <Row
+                      label="Execution deadline (UTC)"
+                      value={new Date(Number(activeCctp.deadline) * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC")}
+                    />
                     <Row label="Quote expires" value={`${Math.max(0, Math.ceil((liveValidUntil! - clockMs) / 1000))}s remaining`} />
                   </dl>
                   <p className="rounded-card border border-line bg-surface p-2.5 text-[11.5px] text-ink-muted">
@@ -785,9 +840,10 @@ export function BaseBuyPanel({
         <BaseBuyTracker
           owner={owner}
           active={active}
+          allowedComposers={bindings ? [bindings.buyComposer, bindings.depositComposer] : BASE_PINNED_BUY_COMPOSERS}
           records={ownRecords}
           onRecordsChange={(next) => {
-            setRecords(next);
+            if (ownerRef.current?.toLowerCase() === owner.toLowerCase()) setRecords(next);
             window.dispatchEvent(
               new CustomEvent("frv-base-buy-change", {detail: {account: owner.toLowerCase(), records: next}}),
             );

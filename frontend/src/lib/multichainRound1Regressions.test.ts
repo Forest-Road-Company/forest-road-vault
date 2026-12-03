@@ -236,7 +236,10 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
       new Request("https://app.example.invalid/api/base/read", {
         method: "POST",
         headers: {"content-type": "application/json"},
-        body: JSON.stringify({method: "eth_call", params: [{to: A2, data: "0x12345678"}, "latest"]}),
+        body: JSON.stringify({
+          method: "eth_call",
+          params: [{to: A2, data: `0x70a08231${"00".repeat(32)}`}, "latest"],
+        }),
       }),
     );
     expect(revRes.status).toBe(409);
@@ -478,7 +481,7 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
       readRpc: async ({method}) => {
         if (method === "eth_getTransactionReceipt") {
           pollCount++;
-          return {status: "0x1", blockNumber: "0x2000000", blockHash: pollCount === 1 ? otherBh : bh};
+          return {transactionHash: tx, status: "0x1", blockNumber: "0x2000000", blockHash: pollCount === 1 ? otherBh : bh};
         }
         if (method === "eth_blockNumber") return "0x2000005";
         if (method === "eth_getBlockByNumber") return {hash: bh};
@@ -633,7 +636,8 @@ describe("Round 1 Solana regressions (optional meteoraPool, RateState, recipient
   it("supports 32 KiB Kamino/Jupiter market slice, getMultipleAccounts, strict RPC id, missing-ATA normalization, fail-closed read access, and pending_confirmations Iris chunks", async () => {
     const k1 = testSolKey(11);
     const k2 = testSolKey(12);
-    const allowed = new Set([k1, k2]);
+    const k3 = testSolKey(13);
+    const allowed = new Set([k1, k2, k3]);
     const large = new Set([k2]);
 
     const bigSlice = validateSolanaWalletRpc(
@@ -645,12 +649,20 @@ describe("Round 1 Solana regressions (optional meteoraPool, RateState, recipient
     expect("params" in bigSlice && (bigSlice.params[1] as {dataSlice: {length: number}}).dataSlice.length).toBe(32_768);
 
     const multi = validateSolanaWalletRpc(
-      {jsonrpc: "2.0", id: 2, method: "getMultipleAccounts", params: [[k1, k2]]},
+      {jsonrpc: "2.0", id: 2, method: "getMultipleAccounts", params: [[k1, k3]]},
       allowed,
       new Set(),
       large,
     );
     expect("method" in multi && multi.method).toBe("getMultipleAccounts");
+    // CRV-WEB-18: mixing regular + large accounts in one getMultipleAccounts call is rejected
+    const mixed = validateSolanaWalletRpc(
+      {jsonrpc: "2.0", id: 20, method: "getMultipleAccounts", params: [[k1, k2]]},
+      allowed,
+      new Set(),
+      large,
+    );
+    expect("error" in mixed && mixed.error.code).toBe(-32602);
 
     // Non-integer float id rejected
     const badId = validateSolanaWalletRpc({jsonrpc: "2.0", id: 1.5, method: "getSlot", params: []}, allowed);

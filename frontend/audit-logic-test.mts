@@ -1177,6 +1177,17 @@ check("logs: zero chunk size is rejected", rejectedBadChunk);
       };
     }
     result = [];
+  } else if (request.method === "eth_call") {
+    if (process.env.FRV_TEST_RPC_ARCHIVE_CALL_EMPTY) {
+      result = "0x";
+    } else if (
+      String(request.params?.[0]?.to ?? "").toLowerCase() !==
+      String(${JSON.stringify(manifest.stable)}).toLowerCase()
+    ) {
+      result = "0x";
+    } else {
+      result = "0x" + "0".repeat(64);
+    }
   } else {
     throw new Error("Unexpected mock RPC method " + request.method);
   }
@@ -1335,6 +1346,15 @@ check("logs: zero chunk size is rejected", rejectedBadChunk);
       archiveReadRejected.status !== 0 &&
         archiveReadRejected.stderr.includes("invalid JSON-RPC response"),
       archiveReadRejected.stderr,
+    );
+    const archiveStateRejected = runBuildGuard({
+      FRV_TEST_RPC_ARCHIVE_CALL_EMPTY: "1",
+    });
+    check(
+      "mainnet build: an RPC that fails historical eth_call state at deployedAtBlock is rejected",
+      archiveStateRejected.status !== 0 &&
+        archiveStateRejected.stderr.includes("valid historical state for eth_call"),
+      archiveStateRejected.stderr,
     );
     const insecureRpc = runBuildGuard({
       RPC_PROXY_UPSTREAM_URL: "http://rpc.example.net/eth",

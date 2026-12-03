@@ -47,6 +47,7 @@ const literals = [
   {label: "sentinel key text", needle: "SENTINELKEY"},
   {label: "sentinel host", needle: "sentinel-upstream.invalid"},
   {label: "an Alchemy keyed path", needle: "alchemy.com/v2/"},
+  {label: "an Alchemy v3 keyed path", needle: "alchemy.com/v3/"},
 ];
 // Only QuickNode encodes a tenant identifier in the leftmost subdomain; Alchemy, Infura, and
 // Helius use public network slugs (`eth-mainnet`, `base-mainnet`, `solana-mainnet`, etc.) as
@@ -75,6 +76,7 @@ for (const envName of [
   "BSC_BUY_ETHEREUM_RPC_URL",
   "BSC_BUY_BSC_RPC_URL",
   "SOLANA_RPC_URL",
+  "NEXT_PUBLIC_SOLANA_RPC_URL",
 ]) {
   const configured = process.env[envName]?.trim();
   if (!configured) continue;
@@ -82,31 +84,45 @@ for (const envName of [
   try {
     const parsed = new URL(configured);
     const secrets = [];
+    const seen = new Set();
+    const pushSecret = (label, needle, caseInsensitive = false) => {
+      if (!needle || seen.has(needle)) return;
+      seen.add(needle);
+      secrets.push({label, needle, caseInsensitive});
+    };
     const hostLower = parsed.hostname.toLowerCase();
     for (const suffix of SUBDOMAIN_KEY_SUFFIXES) {
       if (hostLower.endsWith(suffix)) {
         const sub = hostLower.slice(0, -suffix.length).split(".")[0];
         if (sub && sub.length >= 12 && !PUBLIC_NETWORK_SLUGS.has(sub)) {
-          secrets.push({
-            label: `a subdomain token of ${envName} (value not printed)`,
-            needle: sub,
-            caseInsensitive: true,
-          });
+          pushSecret(`a subdomain token of ${envName} (value not printed)`, sub, true);
         }
       }
     }
     for (const segment of parsed.pathname.split("/")) {
       if (segment.length >= 12 && !PUBLIC_NETWORK_SLUGS.has(segment.toLowerCase())) {
-        secrets.push({label: `a key-length path segment of ${envName} (value not printed)`, needle: segment});
+        pushSecret(`a key-length path segment of ${envName} (value not printed)`, segment);
       }
     }
     for (const value of parsed.searchParams.values()) {
       if (value.length >= 12) {
-        secrets.push({label: `a key-length query value of ${envName} (value not printed)`, needle: value});
+        pushSecret(`a key-length query value of ${envName} (value not printed)`, value);
       }
     }
+    if (parsed.search.length > 1) {
+      for (const pair of parsed.search.slice(1).split("&")) {
+        const eq = pair.indexOf("=");
+        const rawVal = eq >= 0 ? pair.slice(eq + 1) : pair;
+        if (rawVal.length >= 12) {
+          pushSecret(`a raw query value of ${envName} (value not printed)`, rawVal);
+        }
+      }
+    }
+    if (parsed.username.length >= 8) {
+      pushSecret(`the URL username of ${envName} (value not printed)`, parsed.username);
+    }
     if (parsed.password.length >= 8) {
-      secrets.push({label: `the URL password of ${envName} (value not printed)`, needle: parsed.password});
+      pushSecret(`the URL password of ${envName} (value not printed)`, parsed.password);
     }
     // A URL with nothing key-shaped in it (a keyless public endpoint) carries no secret, and may well
     // already be in the bundle: viem ships its chains' public RPC URLs. Only a URL that could hold a
@@ -129,19 +145,21 @@ for (const secretEnv of [
   }
 }
 
-/** Keyed URLs of common RPC providers, searched in what the browser can fetch. */
+/** Keyed URLs of common RPC providers, searched in what the browser can fetch (static + server HTML/RSC). */
 export const KEYED_PROVIDER_URLS = [
-  {label: "an Alchemy key", pattern: /alchemy\.com\/v2\/[A-Za-z0-9_-]{16,}/},
-  {label: "an Infura key", pattern: /infura\.io\/v3\/[0-9a-fA-F]{32}/},
+  {label: "an Alchemy key", pattern: /alchemy\.com\/v[23]\/[A-Za-z0-9_-]{16,}/},
+  {label: "an Infura key", pattern: /infura\.io\/(?:ws\/)?v3\/[0-9a-fA-F]{32}/},
   {label: "a QuickNode token", pattern: /(?:quiknode\.pro|quicknode\.com)\/[A-Za-z0-9_-]{20,}/},
   {label: "a Helius or other api-key query", pattern: /[?&]api[-_]?key=[A-Za-z0-9_-]{16,}/i},
-  {label: "an Ankr key", pattern: /rpc\.ankr\.com\/[a-z0-9_]+\/[0-9a-fA-F]{32,}/},
+  {label: "an Ankr key", pattern: /rpc\.ankr\.com\/[a-z0-9_-]+\/[0-9a-fA-F]{32,}/},
   {label: "a Chainstack key", pattern: /p2pify\.com\/[0-9a-fA-F]{32}/},
   {label: "a GetBlock key", pattern: /getblock\.io\/[0-9a-fA-F-]{20,}/},
   {label: "a Blast key", pattern: /blastapi\.io\/[0-9a-fA-F-]{36}/},
   {label: "a NodeReal key", pattern: /nodereal\.io\/v1\/[0-9a-fA-F]{32}/},
   {label: "a dRPC key", pattern: /[?&]dkey=[A-Za-z0-9_-]{16,}/},
   {label: "a Triton token", pattern: /rpcpool\.com\/[A-Za-z0-9-]{16,}/},
+  {label: "a Syndica key", pattern: /syndica\.io\/api-key\/[A-Za-z0-9_-]{16,}/},
+  {label: "a Tenderly key", pattern: /gateway\.tenderly\.co\/(?!public\/)[A-Za-z0-9_-]{16,}/},
 ];
 
 function walk(directory, skip = () => false) {
@@ -162,7 +180,9 @@ function scan(files, {keyedUrls}) {
   for (const file of files) {
     const content = fs.readFileSync(file);
     bytes += content.length;
-    const text = content.toString("latin1");
+    const rawText = content.toString("latin1");
+    // Normalize JSON-escaped forward slashes (`\/`) so escaped URLs cannot evade literal or regex scans (`CRV-WEB-10`).
+    const text = rawText.includes("\\/") ? rawText.replace(/\\\//g, "/") : rawText;
     const textLower = text.toLowerCase();
     for (const {label, needle, caseInsensitive} of literals) {
       const matched = caseInsensitive ? textLower.includes(needle.toLowerCase()) : text.includes(needle);
@@ -173,7 +193,7 @@ function scan(files, {keyedUrls}) {
         if (pattern.test(text)) hits.push({file: path.relative(nextDir, file), label});
       }
     }
-    if (/\.m?js$/.test(file)) proxyMentions += text.split('"/api/rpc"').length - 1;
+    if (/\.m?js$/.test(file)) proxyMentions += rawText.split('"/api/rpc"').length - 1;
   }
   return {hits, bytes, proxyMentions};
 }
@@ -189,14 +209,22 @@ if (staticScripts.length === 0) {
   process.exit(1);
 }
 const browser = scan(staticFiles, {keyedUrls: true});
-const server = scan(walk(nextDir, (full) => full === staticDir || full === path.join(nextDir, "cache")), {keyedUrls: false});
+const serverAppDir = path.join(nextDir, "server", "app");
+const isBrowserServerPayload = (full) =>
+  full.startsWith(serverAppDir + path.sep) && /\.(?:html|rsc)$/i.test(full);
+const nonStaticFiles = walk(nextDir, (full) => full === staticDir || full === path.join(nextDir, "cache"));
+const browserServedPayloads = nonStaticFiles.filter(isBrowserServerPayload);
+const serverInternalFiles = nonStaticFiles.filter((full) => !isBrowserServerPayload(full));
+const renderedBrowser = scan(browserServedPayloads, {keyedUrls: true});
+const server = scan(serverInternalFiles, {keyedUrls: false});
 
 console.log(
   `check-bundle-rpc-secrets: .next/static: ${staticFiles.length} files (${staticScripts.length} scripts), ` +
-    `${browser.bytes} bytes; needles: ${literals.map((needle) => needle.label).join("; ")}; ` +
+    `${browser.bytes} bytes; .next/server/app HTML/RSC: ${browserServedPayloads.length} files (${renderedBrowser.bytes} bytes); ` +
+    `needles: ${literals.map((needle) => needle.label).join("; ")}; ` +
     `${KEYED_PROVIDER_URLS.length} keyed-provider URL patterns.`,
 );
-console.log(`check-bundle-rpc-secrets: .next/static matches: ${browser.hits.length}.`);
+console.log(`check-bundle-rpc-secrets: .next/static matches: ${browser.hits.length}; rendered HTML/RSC matches: ${renderedBrowser.hits.length}.`);
 console.log(`check-bundle-rpc-secrets: rest of .next (cache excluded): ${server.bytes} bytes, matches: ${server.hits.length}.`);
 console.log(
   `check-bundle-rpc-secrets: quoted "/api/rpc" in browser scripts: ${browser.proxyMentions} ` +
@@ -204,7 +232,7 @@ console.log(
 );
 
 let failed = false;
-for (const hit of [...browser.hits, ...server.hits]) {
+for (const hit of [...browser.hits, ...renderedBrowser.hits, ...server.hits]) {
   console.error(`check-bundle-rpc-secrets: FOUND ${hit.label} in ${hit.file}`);
   failed = true;
 }

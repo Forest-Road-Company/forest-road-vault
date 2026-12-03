@@ -32,6 +32,8 @@ export const BASE_BRIDGE = {
   baseShareDust: 10n ** 12n,
   curveRateMaxStaleness: 129_600n,
   cctpDeadlineSeconds: 3_600n,
+  /** Browser-enforced ceiling on LayerZero ETH message fees (`0.05 ETH`, matching BSC W-D2 / BP-W1-02). */
+  maxNativeFeeWei: 50_000_000_000_000_000n,
   quoteLifetimeMs: 30_000,
   ethereumUsdc: getAddress("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
   baseUsdc: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
@@ -606,6 +608,102 @@ export function baseRedeemComposerOverlaps(composer: Address, bindings: BaseCore
     ].map((a) => a.toLowerCase()),
   );
   return taken.has(composer.toLowerCase());
+}
+
+/** Pinned Ethereum mainnet Base CCTP V2 composers (fallback allowlist for Step-2 tracking when `/api/base/buy` is paused). */
+export const BASE_PINNED_BUY_COMPOSERS: readonly Address[] = [
+  getAddress("0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f"),
+  getAddress("0x128F22B3B25D167e6a4712BCAA275d9A62C074F1"),
+];
+
+/** Formats an ETH wei fee with bounded fractional precision without ever truncating integer ETH digits. */
+export function formatEthFeeSafe(wei: bigint, maxFractionDigits = 6): string {
+  if (wei <= 0n) return "0";
+  const whole = wei / 10n ** 18n;
+  const frac = wei % 10n ** 18n;
+  if (frac === 0n) return whole.toString();
+  const trimmed = frac.toString().padStart(18, "0").slice(0, maxFractionDigits).replace(/0+$/, "");
+  if (trimmed) return `${whole.toString()}.${trimmed}`;
+  return whole === 0n ? `<0.${"0".repeat(Math.max(0, maxFractionDigits - 1))}1` : whole.toString();
+}
+
+export type VerifiedBaseBuyCctpMessage = {
+  nonce: Hex;
+  amountUsdc: bigint;
+  finalityThresholdExecuted: number;
+  hookData: Hex;
+  decodedHook: DecodedBaseCctpHookData;
+};
+
+/**
+ * Browser-side validation of a Base (domain 6) -> Ethereum (domain 0) CCTP V2 `MessageV2`/`BurnMessageV2`
+ * payload before executing Step-2 `execute`, `refundToBase`, or `recoverViaCctp` on Ethereum (`CRV-WEB-02`).
+ */
+export function assertBaseBuyCctpMessage(messageHex: Hex, expectedComposer: Address): VerifiedBaseBuyCctpMessage {
+  const composer = baseAddress(expectedComposer, "composer");
+  if (typeof messageHex !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(messageHex)) {
+    throw new Error("Invalid Base CCTP message bytes.");
+  }
+  const minBytes = 376;
+  const byteLen = (messageHex.length - 2) / 2;
+  if (byteLen < minBytes) {
+    throw new Error("Base CCTP message is shorter than MessageV2 BurnMessageV2 header.");
+  }
+  const u32At = (offset: number): number => Number.parseInt(messageHex.slice(2 + offset * 2, 2 + offset * 2 + 8), 16);
+  const wordAt = (offset: number): Hex =>
+    `0x${messageHex.slice(2 + offset * 2, 2 + offset * 2 + 64).toLowerCase()}` as Hex;
+
+  const version = u32At(0);
+  const sourceDomain = u32At(4);
+  const destinationDomain = u32At(8);
+  const nonce = wordAt(12);
+  const sender = wordAt(44);
+  const recipient = wordAt(76);
+  const destinationCaller = wordAt(108);
+  const minFinality = u32At(140);
+  const finalityThresholdExecuted = u32At(144);
+  const burnVersion = u32At(148);
+  const burnToken = wordAt(152);
+  const mintRecipient = wordAt(184);
+  const amountUsdc = BigInt(wordAt(216));
+  const messageSender = wordAt(248);
+  const maxFee = BigInt(wordAt(280));
+  const feeExecuted = BigInt(wordAt(312));
+
+  const messengerWord = baseRecipientWord(BASE_BRIDGE.tokenMessengerV2).toLowerCase();
+  const burnTokenWord = baseRecipientWord(BASE_BRIDGE.baseUsdc).toLowerCase();
+  const composerWord = baseRecipientWord(composer).toLowerCase();
+  const zeroWord = `0x${"0".repeat(64)}`;
+
+  if (
+    version !== 1 ||
+    sourceDomain !== BASE_BRIDGE.baseCctpDomain ||
+    destinationDomain !== BASE_BRIDGE.ethereumCctpDomain ||
+    nonce === zeroWord ||
+    sender !== messengerWord ||
+    recipient !== messengerWord ||
+    destinationCaller !== composerWord ||
+    (minFinality !== BASE_BRIDGE.cctpFastFinality && minFinality !== BASE_BRIDGE.cctpStandardFinality) ||
+    (finalityThresholdExecuted !== BASE_BRIDGE.cctpFastFinality &&
+      finalityThresholdExecuted !== BASE_BRIDGE.cctpStandardFinality) ||
+    finalityThresholdExecuted < minFinality ||
+    burnVersion !== 1 ||
+    burnToken !== burnTokenWord ||
+    mintRecipient !== composerWord ||
+    amountUsdc <= 0n ||
+    messageSender === zeroWord ||
+    maxFee >= amountUsdc ||
+    feeExecuted > maxFee
+  ) {
+    throw new Error("Base CCTP message header does not match the pinned Ethereum composer.");
+  }
+
+  const hookData = `0x${messageHex.slice(2 + minBytes * 2).toLowerCase()}` as Hex;
+  const decodedHook = decodeBaseCctpHookData(hookData);
+  if (!decodedHook || decodedHook.minShares24 <= 0n || decodedHook.deadline <= 0n) {
+    throw new Error("Base CCTP message hookData failed validation.");
+  }
+  return {nonce, amountUsdc, finalityThresholdExecuted, hookData, decodedHook};
 }
 
 /** Extracts a trimmed non-empty error string from a failed JSON response payload. */

@@ -10,14 +10,48 @@
  *   `read(address, abi, name, args, block)` calls by `(address, calldata/slot, blockNumber)` for
  *   the lifetime of that single request; rejected promises are evicted immediately.
  */
-import {encodeFunctionData, type Abi, type Address, type Hex} from "viem";
+import {encodeFunctionData, type Abi, type AbiParameter, type Address, type Hex} from "viem";
 import type {BridgeHead, BridgeReader} from "./bscBuyQuote";
 
+function formatAbiParamType(p: AbiParameter): string {
+  if (p.type.startsWith("tuple") && "components" in p && Array.isArray(p.components)) {
+    const inner = p.components.map(formatAbiParamType).join(",");
+    return `(${inner})${p.type.slice("tuple".length)}`;
+  }
+  return p.type;
+}
+
+function outputAbiSignature(abi: Abi, name: string, argCount: number): string {
+  const fn = abi.find(
+    (item): item is Extract<Abi[number], {type: "function"}> =>
+      item.type === "function" && item.name === name && item.inputs.length === argCount,
+  );
+  if (!fn || !Array.isArray(fn.outputs)) return "unknown";
+  return fn.outputs.map(formatAbiParamType).join(",");
+}
+
 export function deduplicateBridgeReader(inner: BridgeReader): BridgeReader {
-  const inFlightBlocks = new Map<string, Promise<BridgeHead>>();
+  let inFlightHead: Promise<BridgeHead> | null = null;
+  const knownBlockHashes = new Map<string, Hex>();
   const codeCache = new Map<string, Promise<Hex | undefined>>();
   const storageCache = new Map<string, Promise<Hex | undefined>>();
   const readCache = new Map<string, Promise<unknown>>();
+
+  const clearStateCaches = () => {
+    codeCache.clear();
+    storageCache.clear();
+    readCache.clear();
+  };
+
+  const observeBlock = (head: BridgeHead): BridgeHead => {
+    const heightKey = head.number.toString();
+    const prevHash = knownBlockHashes.get(heightKey);
+    if (prevHash !== undefined && prevHash.toLowerCase() !== head.hash.toLowerCase()) {
+      clearStateCaches();
+    }
+    knownBlockHashes.set(heightKey, head.hash);
+    return head;
+  };
 
   const cached = <T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
     const existing = map.get(key);
@@ -33,25 +67,32 @@ export function deduplicateBridgeReader(inner: BridgeReader): BridgeReader {
   return {
     chainId: inner.chainId,
     block(number?: bigint): Promise<BridgeHead> {
-      const key = number === undefined ? "latest" : number.toString();
-      const existing = inFlightBlocks.get(key);
-      if (existing) return existing;
-      const promise = inner.block(number).finally(() => {
-        if (inFlightBlocks.get(key) === promise) inFlightBlocks.delete(key);
-      });
-      inFlightBlocks.set(key, promise);
+      // Never coalesce explicit `block(number)` post-read reorg checks; coalesce only head fetches.
+      if (number !== undefined) {
+        return inner.block(number).then(observeBlock);
+      }
+      if (inFlightHead) return inFlightHead;
+      const promise = inner
+        .block(undefined)
+        .then(observeBlock)
+        .finally(() => {
+          if (inFlightHead === promise) inFlightHead = null;
+        });
+      inFlightHead = promise;
       return promise;
     },
     code(at: Address, block: bigint): Promise<Hex | undefined> {
-      return cached(codeCache, `${at.toLowerCase()}@${block.toString()}`, () => inner.code(at, block));
+      const hashTag = knownBlockHashes.get(block.toString()) ?? "";
+      return cached(codeCache, `${at.toLowerCase()}@${block.toString()}:${hashTag}`, () => inner.code(at, block));
     },
     ...(inner.storage
       ? {
           storage(at: Address, slot: Hex, block: bigint): Promise<Hex | undefined> {
             const readStorage = inner.storage!;
+            const hashTag = knownBlockHashes.get(block.toString()) ?? "";
             return cached(
               storageCache,
-              `${at.toLowerCase()}:${slot.toLowerCase()}@${block.toString()}`,
+              `${at.toLowerCase()}:${slot.toLowerCase()}@${block.toString()}:${hashTag}`,
               () => readStorage(at, slot, block),
             );
           },
@@ -64,9 +105,11 @@ export function deduplicateBridgeReader(inner: BridgeReader): BridgeReader {
       } catch {
         return inner.read<T>(at, abi, name, args, block);
       }
+      const outSig = outputAbiSignature(abi, name, args.length);
+      const hashTag = knownBlockHashes.get(block.toString()) ?? "";
       return cached(
         readCache as Map<string, Promise<T>>,
-        `${at.toLowerCase()}:${calldata}@${block.toString()}`,
+        `${at.toLowerCase()}:${calldata}:out(${outSig})@${block.toString()}:${hashTag}`,
         () => inner.read<T>(at, abi, name, args, block),
       );
     },

@@ -40,6 +40,8 @@ export type SmartRouteCandidate = {
   depthUtilizationBps: number | null;
   /** Optional non-blocking warning (e.g., high pool depth utilization or low Stargate credit). */
   warning?: string | null;
+  /** True when a queue route is frozen or below user floor so it must not be auto-recommended over a healthy route. */
+  degraded?: boolean;
 };
 
 export type SmartRouteRanking = {
@@ -135,9 +137,15 @@ export function curveDepthWarning(
   return null;
 }
 
+function isDegradedQueueCandidate(c: SmartRouteCandidate): boolean {
+  if (c.degraded === true) return true;
+  if (c.speed !== "queue" || !c.warning) return false;
+  return /(frozen|above par|below.*floor|cannot settle|paused)/i.test(c.warning);
+}
+
 /**
- * Ranks available routes by net USD-equivalent efficiency (`netOutUsd18`), preferring instant local Curve
- * within `INSTANT_TIE_BREAK_BPS` (5 bps) of the top async/queue route, and emits a concise human explanation.
+ * Ranks available routes by net USD-equivalent efficiency (`grossOutUsd18 - extraFee`), preferring healthy
+ * routes over frozen/below-floor queues and preferring instant local Curve within exact `INSTANT_TIE_BREAK_BPS` (5 bps).
  */
 export function rankSmartRoutes(
   candidates: readonly SmartRouteCandidate[],
@@ -150,57 +158,66 @@ export function rankSmartRoutes(
           ? c.feeUsd18 - c.feeAlreadyInGrossUsd18
           : 0n
         : c.feeUsd18;
+    const signedNet = c.available ? c.grossOutUsd18 - extraFee : 0n;
     return {
-      ...c,
-      netOutUsd18: c.available ? netOutputUsd18(c.grossOutUsd18, extraFee) : 0n,
+      candidate: {
+        ...c,
+        netOutUsd18: c.available ? netOutputUsd18(c.grossOutUsd18, extraFee) : 0n,
+      },
+      signedNet,
+      degraded: isDegradedQueueCandidate(c),
     };
   });
 
-  const available = withNet.filter((c) => c.available && c.expectedOut > 0n);
+  const available = withNet.filter((x) => x.candidate.available && x.candidate.expectedOut > 0n);
   if (available.length === 0) {
-    const firstReason = withNet.find((c) => c.unavailableReason)?.unavailableReason;
+    const firstReason = withNet.find((x) => x.candidate.unavailableReason)?.candidate.unavailableReason;
     return {
       recommended: null,
       reason: firstReason ?? "No route is currently available for this amount.",
-      routes: withNet,
+      routes: withNet.map((x) => x.candidate),
     };
   }
 
   const sortedAvailable = [...available].sort((a, b) => {
-    if (a.netOutUsd18 !== b.netOutUsd18) {
-      return b.netOutUsd18 > a.netOutUsd18 ? 1 : -1;
+    if (a.degraded !== b.degraded) return a.degraded ? 1 : -1;
+    if (a.signedNet !== b.signedNet) {
+      return b.signedNet > a.signedNet ? 1 : -1;
     }
-    if (a.speed !== b.speed) {
-      if (a.speed === "instant") return -1;
-      if (b.speed === "instant") return 1;
-      if (a.speed === "async") return -1;
-      if (b.speed === "async") return 1;
+    if (a.candidate.speed !== b.candidate.speed) {
+      if (a.candidate.speed === "instant") return -1;
+      if (b.candidate.speed === "instant") return 1;
+      if (a.candidate.speed === "async") return -1;
+      if (b.candidate.speed === "async") return 1;
     }
-    return b.expectedOut > a.expectedOut ? 1 : b.expectedOut < a.expectedOut ? -1 : 0;
+    return b.candidate.expectedOut > a.candidate.expectedOut ? 1 : b.candidate.expectedOut < a.candidate.expectedOut ? -1 : 0;
   });
 
-  // Tie-break rule: if an instant route is within 5 bps of the highest-net non-instant route, promote instant.
-  let winner = sortedAvailable[0]!;
-  if (winner.speed !== "instant") {
-    const bestInstant = sortedAvailable.find((c) => c.speed === "instant");
-    if (bestInstant && winner.netOutUsd18 > 0n) {
-      const gapBps = ((winner.netOutUsd18 - bestInstant.netOutUsd18) * 10_000n) / winner.netOutUsd18;
-      if (gapBps <= INSTANT_TIE_BREAK_BPS) {
-        winner = bestInstant;
+  // Exact cross-multiplied tie-break: promote an instant route within exact 5.00 bps of the top non-instant route.
+  let winnerEntry = sortedAvailable[0]!;
+  if (winnerEntry.candidate.speed !== "instant" && !winnerEntry.degraded) {
+    const bestInstant = sortedAvailable.find((x) => x.candidate.speed === "instant" && !x.degraded);
+    if (bestInstant && winnerEntry.signedNet > 0n && bestInstant.signedNet > 0n) {
+      const gap = winnerEntry.signedNet - bestInstant.signedNet;
+      if (gap <= 0n || gap * 10_000n <= winnerEntry.signedNet * INSTANT_TIE_BREAK_BPS) {
+        winnerEntry = bestInstant;
       }
     }
   }
+  const winner = winnerEntry.candidate;
 
-  const runnerUp = sortedAvailable.find((c) => c.venue !== winner.venue) ?? null;
+  const runnerUp = sortedAvailable.find((x) => x.candidate.venue !== winner.venue)?.candidate ?? null;
   let reason: string;
   if (!runnerUp) {
-    const otherUnavailable = withNet.find((c) => !c.available && c.unavailableReason);
+    const otherUnavailable = withNet.find((x) => !x.candidate.available && x.candidate.unavailableReason)?.candidate;
     reason = otherUnavailable
       ? `${winner.label} is the active route (${otherUnavailable.label} unavailable: ${otherUnavailable.unavailableReason}).`
       : `${winner.label} delivers ${formatOutShort(winner.expectedOut, winner.outputDecimals, winner.outputSymbol)} (${winner.speedLabel}).`;
   } else if (winner.speed === "instant") {
     const advantageUsd = winner.netOutUsd18 > runnerUp.netOutUsd18 ? winner.netOutUsd18 - runnerUp.netOutUsd18 : 0n;
-    if (advantageUsd > 10n ** 16n) {
+    if (isDegradedQueueCandidate(runnerUp)) {
+      reason = `${winner.label} settles instantly while ${runnerUp.label} currently has a settlement or floor warning.`;
+    } else if (advantageUsd > 10n ** 16n) {
       reason = `${winner.label} is best by ~${formatUsdShort(advantageUsd)} net of bridge fees with instant settlement.`;
     } else {
       reason = `${winner.label} matches ${runnerUp.label} within 0.05% net of fees and settles instantly in one transaction.`;
@@ -222,8 +239,8 @@ export function rankSmartRoutes(
   // Place winner first, then remaining available in ranked order, then unavailable routes.
   const ordered: SmartRouteCandidate[] = [
     winner,
-    ...sortedAvailable.filter((c) => c.venue !== winner.venue),
-    ...withNet.filter((c) => !c.available || c.expectedOut <= 0n),
+    ...sortedAvailable.filter((x) => x.candidate.venue !== winner.venue).map((x) => x.candidate),
+    ...withNet.filter((x) => !x.candidate.available || x.candidate.expectedOut <= 0n).map((x) => x.candidate),
   ];
 
   return {
@@ -263,26 +280,39 @@ export function parseSmartRouteRanking(raw: unknown): SmartRouteRanking {
   if (typeof v.reason !== "string" || !v.reason.trim()) throw new Error("Missing route comparison summary.");
   if (!Array.isArray(v.routes)) throw new Error("Invalid smart-route candidates.");
 
+  const seenVenues = new Set<SmartRouteVenue>();
   const routes: SmartRouteCandidate[] = v.routes.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid route candidate.");
     const r = item as Record<string, unknown>;
     if (typeof r.venue !== "string" || !VALID_VENUES.has(r.venue as SmartRouteVenue)) {
       throw new Error("Invalid candidate venue.");
     }
+    const venue = r.venue as SmartRouteVenue;
+    if (seenVenues.has(venue)) {
+      throw new Error("Duplicate candidate venue.");
+    }
+    seenVenues.add(venue);
     if (typeof r.speed !== "string" || !VALID_SPEEDS.has(r.speed as SmartRouteSpeed)) {
       throw new Error("Invalid candidate speed.");
     }
     if (typeof r.label !== "string" || typeof r.speedLabel !== "string" || typeof r.available !== "boolean") {
       throw new Error("Invalid candidate metadata.");
     }
-    if (typeof r.outputDecimals !== "number" || !Number.isInteger(r.outputDecimals) || typeof r.outputSymbol !== "string") {
+    if (
+      typeof r.outputDecimals !== "number" ||
+      !Number.isInteger(r.outputDecimals) ||
+      r.outputDecimals < 0 ||
+      r.outputDecimals > 36 ||
+      typeof r.outputSymbol !== "string" ||
+      !r.outputSymbol.trim()
+    ) {
       throw new Error("Invalid candidate output units.");
     }
     if (r.nativeSymbol !== "ETH" && r.nativeSymbol !== "BNB") {
       throw new Error("Invalid candidate native symbol.");
     }
     return {
-      venue: r.venue as SmartRouteVenue,
+      venue,
       label: r.label,
       speed: r.speed as SmartRouteSpeed,
       speedLabel: r.speedLabel,
@@ -305,10 +335,97 @@ export function parseSmartRouteRanking(raw: unknown): SmartRouteRanking {
       depthUtilizationBps:
         typeof r.depthUtilizationBps === "number" && Number.isFinite(r.depthUtilizationBps) ? r.depthUtilizationBps : null,
       warning: typeof r.warning === "string" ? r.warning.slice(0, 300) : null,
+      ...(typeof r.degraded === "boolean" ? {degraded: r.degraded} : {}),
     };
   });
 
+  if (recommended !== null) {
+    const rec = routes.find((r) => r.venue === recommended);
+    if (!rec || !rec.available || rec.expectedOut <= 0n) {
+      throw new Error("Recommended route is not an available candidate.");
+    }
+  }
+
   return {recommended, reason: v.reason.slice(0, 400), routes};
+}
+
+export type VerifiedRouteFact = {
+  expectedOut: bigint;
+  minOut: bigint;
+  outputDecimals: number;
+  outputSymbol: string;
+  nativeFeeWei: bigint;
+  grossOutUsd18?: bigint;
+  feeUsd18?: bigint;
+  feeAlreadyInGrossUsd18?: bigint;
+  degraded?: boolean;
+  requiredWarning?: string | null;
+};
+
+/**
+ * Browser-side reconciliation of untrusted wire `SmartRouteRanking` against locally verified quote objects.
+ * Re-stamps outputs/units/warnings/USD values from verified quotes and re-runs `rankSmartRoutes` so a tampered
+ * server ranking cannot spoof output amounts, strip freeze/floor warnings, or promote an unavailable/inferior route.
+ */
+export function reconcileSmartRouteRanking(
+  wire: SmartRouteRanking,
+  verified: Partial<Record<SmartRouteVenue, VerifiedRouteFact | null>>,
+  direction: SmartRouteDirection,
+): SmartRouteRanking {
+  const reconciled: SmartRouteCandidate[] = wire.routes.map((r) => {
+    const fact = verified[r.venue];
+    if (!fact) {
+      return {
+        ...r,
+        available: false,
+        expectedOut: 0n,
+        minOut: 0n,
+        grossOutUsd18: 0n,
+        netOutUsd18: 0n,
+        unavailableReason: r.unavailableReason ?? "Verified quote unavailable for this route.",
+      };
+    }
+    const mergedWarning =
+      fact.requiredWarning && (!r.warning || !r.warning.includes(fact.requiredWarning))
+        ? r.warning
+          ? `${fact.requiredWarning} ${r.warning}`
+          : fact.requiredWarning
+        : r.warning;
+    const grossOutUsd18 =
+      fact.grossOutUsd18 !== undefined
+        ? fact.grossOutUsd18
+        : r.outputSymbol === fact.outputSymbol && r.outputDecimals === fact.outputDecimals && r.expectedOut === fact.expectedOut
+          ? r.grossOutUsd18
+          : fact.outputSymbol === "USDC" || fact.outputSymbol === "USDT"
+            ? normalizeTo18(fact.expectedOut, fact.outputDecimals)
+            : r.grossOutUsd18;
+    const feeUsd18 = fact.feeUsd18 !== undefined ? fact.feeUsd18 : r.feeUsd18;
+    const feeAlreadyInGrossUsd18 =
+      fact.feeAlreadyInGrossUsd18 !== undefined ? fact.feeAlreadyInGrossUsd18 : r.feeAlreadyInGrossUsd18;
+    const extraFee =
+      feeAlreadyInGrossUsd18 !== undefined && feeAlreadyInGrossUsd18 > 0n
+        ? feeUsd18 > feeAlreadyInGrossUsd18
+          ? feeUsd18 - feeAlreadyInGrossUsd18
+          : 0n
+        : feeUsd18;
+    const netOutUsd18 = grossOutUsd18 > extraFee ? grossOutUsd18 - extraFee : 0n;
+    return {
+      ...r,
+      available: true,
+      expectedOut: fact.expectedOut,
+      minOut: fact.minOut,
+      outputDecimals: fact.outputDecimals,
+      outputSymbol: fact.outputSymbol,
+      nativeFeeWei: fact.nativeFeeWei,
+      grossOutUsd18,
+      feeUsd18,
+      ...(feeAlreadyInGrossUsd18 !== undefined ? {feeAlreadyInGrossUsd18} : {}),
+      netOutUsd18,
+      degraded: Boolean(fact.degraded || r.degraded),
+      warning: mergedWarning,
+    };
+  });
+  return rankSmartRoutes(reconciled, direction);
 }
 
 /** Sanitizes quote errors for server API responses: exposes only explicit user-facing error classes, never RPC URLs. */

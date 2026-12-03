@@ -230,6 +230,7 @@ describe("the host the origin check compares with (review F7)", () => {
     });
 
   it("uses x-forwarded-host, not the internal URL or Host", async () => {
+    vi.stubEnv("VERCEL", "1");
     const site = await POST(behindTheEdge({"x-forwarded-host": "forestroadvault.com", origin: SITE}));
     expect(site.status).toBe(200);
     const internal = await POST(
@@ -239,6 +240,7 @@ describe("the host the origin check compares with (review F7)", () => {
   });
 
   it("uses the first x-forwarded-host entry, the one the edge set", async () => {
+    vi.stubEnv("VERCEL", "1");
     const forwarded = {"x-forwarded-host": "forestroadvault.com, attacker.invalid"};
     expect((await POST(behindTheEdge({...forwarded, origin: SITE}))).status).toBe(200);
     expect((await POST(behindTheEdge({...forwarded, origin: "https://attacker.invalid"}))).status).toBe(403);

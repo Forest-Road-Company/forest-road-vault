@@ -402,6 +402,7 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       headers: {"x-forwarded-for": "198.51.100.2"},
     }), {VERCEL: "1"})).toBe("198.51.100.2");
     expect(baseStatusClientKey(new Request("https://app.invalid"), {VERCEL: "1"})).toBe("unknown");
+    // CRV-WEB-24: Off-Vercel proxy IP headers are ignored unless TRUST_PROXY_HEADERS === "true".
     expect(baseStatusClientKey(new Request("https://app.invalid", {
       headers: {
         "x-vercel-forwarded-for": "198.51.100.99",
@@ -409,10 +410,18 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
         "x-real-ip": "198.51.100.1",
         "x-forwarded-for": "203.0.113.9, 198.51.100.55",
       },
-    }), {})).toBe("198.51.100.55");
+    }), {})).toBe("local");
+    expect(baseStatusClientKey(new Request("https://app.invalid", {
+      headers: {
+        "x-vercel-forwarded-for": "198.51.100.99",
+        "cf-connecting-ip": "198.51.100.88",
+        "x-real-ip": "198.51.100.1",
+        "x-forwarded-for": "203.0.113.9, 198.51.100.55",
+      },
+    }), {TRUST_PROXY_HEADERS: "true"})).toBe("198.51.100.55");
     expect(baseStatusClientKey(new Request("https://app.invalid", {
       headers: {"x-forwarded-for": "a".repeat(200)},
-    }), {}).length).toBe(128);
+    }), {TRUST_PROXY_HEADERS: "true"}).length).toBe(128);
     expect(baseStatusClientKey(new Request("https://app.invalid"), {})).toBe("local");
 
     resetBaseRedeemStatusRateLimits();

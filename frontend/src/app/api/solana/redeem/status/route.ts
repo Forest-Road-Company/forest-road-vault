@@ -34,16 +34,19 @@ function resolveOptionalSolanaRpcUrl(): string | null {
   }
 }
 
+const OPTIONAL_SOLANA_RPC_TIMEOUT_MS = 5_000;
+
 async function readOptionalSolanaSlot(
   safeUrl: string | null,
-  signal: AbortSignal,
+  clientSignal: AbortSignal,
 ): Promise<bigint | undefined> {
   if (!safeUrl) return undefined;
+  const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(OPTIONAL_SOLANA_RPC_TIMEOUT_MS)]);
   try {
     const slot = await forwardSolanaReadRpc(
       safeUrl,
       "getSlot",
-      [{commitment: "confirmed"}],
+      [{commitment: "finalized"}],
       undefined,
       signal,
     );
@@ -51,25 +54,26 @@ async function readOptionalSolanaSlot(
       return BigInt(slot);
     }
   } catch {
-    // Returns undefined so unfinalized Fast Transfers fail closed to "pending" (CRV-SOL-08).
+    // Returns undefined so unfinalized Fast Transfers fail closed to "pending" (CRV-SOL-08 / CRV-WEB-26).
   }
   return undefined;
 }
 
 /**
  * Batch-checks Circle's Solana `used_nonce` PDAs across all non-zero event nonces via
- * `getMultipleAccounts` (1-2 RPC calls for up to 128 chunks) so both already-delivered
- * Fast Transfers AND Standard Transfers report accurate on-chain `solanaDelivered` state.
+ * `getMultipleAccounts` (`commitment: "finalized"`, independent 5s timeout per CRV-WEB-26)
+ * so already-delivered transfers only report terminal `solanaDelivered` once finalized on Solana.
  */
 async function checkSolanaUsedNoncesBatch(
   safeUrl: string | null,
   eventNonces: readonly string[],
-  signal: AbortSignal,
+  clientSignal: AbortSignal,
 ): Promise<Map<string, boolean>> {
   const deliveredMap = new Map<string, boolean>();
   if (!safeUrl || eventNonces.length === 0) return deliveredMap;
   const uniqueNonces = [...new Set(eventNonces.filter((n) => !ZERO_HASH_RE.test(n)))];
   if (uniqueNonces.length === 0) return deliveredMap;
+  const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(OPTIONAL_SOLANA_RPC_TIMEOUT_MS)]);
   try {
     for (let i = 0; i < uniqueNonces.length; i += MULTI_ACCOUNT_BATCH_SIZE) {
       const slice = uniqueNonces.slice(i, i + MULTI_ACCOUNT_BATCH_SIZE);
@@ -77,7 +81,7 @@ async function checkSolanaUsedNoncesBatch(
       const res = await forwardSolanaReadRpc(
         safeUrl,
         "getMultipleAccounts",
-        [pdas, {encoding: "base64", commitment: "confirmed"}],
+        [pdas, {encoding: "base64", commitment: "finalized"}],
         undefined,
         signal,
       );
@@ -125,9 +129,9 @@ export async function GET(request: Request) {
     );
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  const onClientAbort = () => controller.abort();
+  const irisController = new AbortController();
+  const irisTimer = setTimeout(() => irisController.abort(), 15_000);
+  const onClientAbort = () => irisController.abort();
   request.signal.addEventListener("abort", onClientAbort, {once: true});
   const safeSolanaRpcUrl = resolveOptionalSolanaRpcUrl();
   try {
@@ -138,10 +142,10 @@ export async function GET(request: Request) {
           headers: {accept: "application/json"},
           redirect: "error",
           cache: "no-store",
-          signal: controller.signal,
+          signal: irisController.signal,
         },
       ),
-      readOptionalSolanaSlot(safeSolanaRpcUrl, controller.signal),
+      readOptionalSolanaSlot(safeSolanaRpcUrl, request.signal),
     ]);
     if (res.status === 404) {
       await res.body?.cancel().catch(() => {});
@@ -189,10 +193,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // Second pass: batch-check Solana `used_nonce` PDAs for ALL chunks with non-zero eventNonce
-    // so both `solanaDelivered` and CRV-SOL-08 Fast-Transfer terminal delivery are accurate in 1-2 RPC calls.
+    // Second pass: batch-check Solana `used_nonce` PDAs with an independent 5s timeout (CRV-WEB-26)
+    // so a stalled optional Solana RPC cannot abort a completed Circle Iris lookup into HTTP 502.
     const noncesToCheck = prelimPairs.map((p) => p.entry.eventNonce);
-    const deliveredMap = await checkSolanaUsedNoncesBatch(safeSolanaRpcUrl, noncesToCheck, controller.signal);
+    const deliveredMap = await checkSolanaUsedNoncesBatch(safeSolanaRpcUrl, noncesToCheck, request.signal);
 
     const verified: VerifiedSolanaIrisEntry[] = [];
     for (const pair of prelimPairs) {
@@ -232,8 +236,8 @@ export async function GET(request: Request) {
       {status: 502, headers: SOLANA_RESPONSE_HEADERS},
     );
   } finally {
-    clearTimeout(timer);
-    controller.abort();
+    clearTimeout(irisTimer);
+    irisController.abort();
     request.signal.removeEventListener("abort", onClientAbort);
   }
 }

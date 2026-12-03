@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     ethereum: deduplicateBridgeReader(rawReaders.ethereum),
     base: deduplicateBridgeReader(rawReaders.base),
   };
-  const curvePaused = process.env.BASE_CURVE_ENABLED === "false";
+  const curvePaused = process.env.BASE_CURVE_ENABLED !== "true";
   const curveDesc = curvePaused ? null : baseCurveDescriptorFromBindings(config.bindings);
 
   const [curveRes, stakeRes, mintRes] = await Promise.allSettled([

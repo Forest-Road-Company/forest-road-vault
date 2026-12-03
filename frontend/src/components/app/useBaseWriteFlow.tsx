@@ -104,7 +104,10 @@ export function useBaseWriteFlow(owner?: Address) {
         p.provider,
         p.account,
         p.call,
-        () => p.assertBeforeWallet?.(),
+        () => {
+          if (generation.current !== mine) throw new Error("Connected wallet changed before signing.");
+          p.assertBeforeWallet?.();
+        },
         {requireEoa: p.requireEoa},
       );
       p.onSubmitted?.(submitted);

@@ -161,6 +161,7 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
     (window as unknown as Record<string, unknown>).phantom = {solana: phantomProvider};
     (window as unknown as Record<string, unknown>).solflare = solflareProvider;
 
+    let signBlockedError = "";
     function Harness() {
       const w = useSolanaWallet();
       return (
@@ -175,7 +176,9 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
           <button
             type="button"
             onClick={() => {
-              void w.signAndSendTransaction({} as never);
+              void w.signAndSendTransaction({} as never).catch((e: unknown) => {
+                signBlockedError = e instanceof Error ? e.message : String(e);
+              });
             }}
           >
             Send Tx
@@ -201,8 +204,10 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
       expect(screen.getByTestId("pubkey").textContent).toBe(pk1.toBase58());
     });
 
+    // CRV-WEB-25: Solana transaction signing is hard-disabled in read-only mode.
     fireEvent.click(screen.getByRole("button", {name: "Send Tx"}));
-    await waitFor(() => expect(solflareProvider.signAndSendTransaction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(signBlockedError).toMatch(/disabled in read-only mode/i));
+    expect(solflareProvider.signAndSendTransaction).not.toHaveBeenCalled();
 
     // accountChanged updates pubkey cleanly (including string pubkey)
     act(() => {
@@ -360,6 +365,7 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
             ok: true,
             markets: {
               susdfrMint: pkMint,
+              rateReceiverProgram: makeSolKey(17).toBase58(),
               rateStatePda: pkRate,
               kamino: {
                 lendingMarket: pkMarket,
@@ -578,7 +584,7 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
     });
     fireEvent.click(screen.getByRole("button", {name: "Sign Tx"}));
     await waitFor(() => {
-      expect(signError).toBe("User rejected tx");
+      expect(signError).toMatch(/disabled in read-only mode/i);
     });
     act(() => {
       changeHandler?.({chains: ["solana:devnet"]});

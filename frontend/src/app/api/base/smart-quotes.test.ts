@@ -55,6 +55,7 @@ function stubBaseEnv() {
   vi.stubEnv("BASE_BUY_ENABLED", "true");
   vi.stubEnv("NEXT_PUBLIC_BASE_REDEEM", "true");
   vi.stubEnv("BASE_REDEEM_ENABLED", "true");
+  vi.stubEnv("BASE_CURVE_ENABLED", "true");
   vi.stubEnv("BASE_BUY_DEPLOYMENT_JSON", DEPLOYMENT_JSON);
   vi.stubEnv("BASE_REDEEM_DEPLOYMENT_JSON", REDEEM_JSON);
   vi.stubEnv("BASE_ETHEREUM_RPC_URL", "https://eth.example.invalid/SECRET_ETH_KEY");

@@ -11,8 +11,8 @@ import {parseBuyProgress} from "@/lib/bscBuyStatus";
 import {BscSubmissionError,browserBscJournal,isIntentBlocking,canMoveIntentToHistory,recoverIntentQuote,releasableIntent,releaseAvailableAt,releaseUnsentIntent,submitBscBuy,type BscIntent} from "@/lib/bscBuyWallet";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic,type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {parseSmartRouteRanking,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
-import {assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
+import {parseSmartRouteRanking,reconcileSmartRouteRanking,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {assertCurveExchangeResult,assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {assertErc20ApproveResult} from "@/lib/baseWallet";
 import {BscTransferRecord} from "./BscTransferRecord";
 import {SmartRouteComparison} from "./SmartRouteComparison";
@@ -249,23 +249,32 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
       if(useSmartQuote && curveConfig){
         const value=await bridgeRequest("/api/bsc/buy/smart-quote",{account:i.account,asset:i.asset,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()},controller.signal) as {ranking?:unknown;quotes?:Record<string,unknown>};
         if(gen!==generation.current || controller.signal.aborted)return;
-        const ranking=parseSmartRouteRanking(value.ranking);
+        const wireRanking=parseSmartRouteRanking(value.ranking);
         const rawQuotes=value.quotes && typeof value.quotes==="object"?value.quotes:{};
         const checkedAt=Date.now();
         const curveQuote=rawQuotes.curve && curveConfig.stableAsset===i.asset
-          ? parseCurveSwapQuote(rawQuotes.curve,{chainId:56,pool:curveConfig.pool,adapter:curveConfig.adapter,stableToken:curveConfig.stableToken,susdfrToken:bindings.oft,stableIndex:curveConfig.stableIndex,susdfrIndex:curveConfig.susdfrIndex},{account:i.account,direction:"buy",amountIn:i.amount,slippageBps:i.slippageBps},requestedAt,checkedAt)
+          ? parseCurveSwapQuote(rawQuotes.curve,{chainId:56,pool:curveConfig.pool,adapter:curveConfig.adapter,stableToken:curveConfig.stableToken,susdfrToken:bindings.oft,stableIndex:curveConfig.stableIndex,susdfrIndex:curveConfig.susdfrIndex,stableDecimals:18,susdfrDecimals:18,stableSymbol:curveConfig.stableAsset},{account:i.account,direction:"buy",amountIn:i.amount,slippageBps:i.slippageBps},requestedAt,checkedAt)
           : null;
         const directQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
         const stakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
+        const ranking=reconcileSmartRouteRanking(wireRanking,{
+          curve:curveQuote?{expectedOut:curveQuote.expectedOut,minOut:curveQuote.minOut,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:0n}:null,
+          direct:directQuote?{expectedOut:directQuote.expectedBscShares,minOut:directQuote.minimumBscShares,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:directQuote.nativeFee}:null,
+          stake:stakeQuote?{expectedOut:stakeQuote.expectedBscShares,minOut:stakeQuote.minimumBscShares,outputDecimals:18,outputSymbol:"sUSDfr",nativeFeeWei:stakeQuote.nativeFee}:null,
+        },"buy");
         setSmart({asset:i.asset,amount:i.amount,slippageBps:i.slippageBps,ranking,curve:curveQuote,direct:directQuote,stake:stakeQuote});
         const quoteFor=(v:SmartRouteVenue|null)=>v==="curve"?curveQuote:v==="direct"?directQuote:v==="stake"?stakeQuote:null;
         const fallbackVenue:SmartRouteVenue|null=curveQuote?"curve":directQuote?"direct":stakeQuote?"stake":null;
+        // CRV-WEB-23: when the user explicitly selects Curve, never silently fall back to Stargate if Curve is unavailable.
         const preferred:SmartRouteVenue|null=
-          route==="curve" && curveQuote ? "curve"
-          : route==="direct" && directQuote ? "direct"
-          : route==="stake" && stakeQuote ? "stake"
+          route==="curve" ? (curveQuote ? "curve" : null)
+          : route==="direct" ? (directQuote ? "direct" : null)
+          : route==="stake" ? (stakeQuote ? "stake" : null)
           : ranking.recommended && quoteFor(ranking.recommended) ? ranking.recommended : fallbackVenue;
         setSelectedVenue(preferred);
+        if(route==="curve" && !curveQuote){
+          setError(ranking.routes.find(r=>r.venue==="curve")?.unavailableReason ?? "Native BSC Curve pool is unavailable for this asset or amount. Switch route to Auto or Ethereum to use Stargate.");
+        }
         setNow(checkedAt);
       }else{
         const value=await bridgeRequest("/api/bsc/buy",{...i,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()},controller.signal) as {quote?:unknown};
@@ -278,12 +287,12 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const swapOnBscCurve=async()=>{
     if(!availability.available || !bindings || !curveConfig || !activeSmartCurve || !owner || !smart || allBusy || submittingRef.current)return;
     const q=activeSmartCurve,c=curveConfig,b=bindings,account=owner,amt=smart.amount,slip=smart.slippageBps;
-    const isCurrentOwner=()=>ownerRef.current?.toLowerCase()===account.toLowerCase();
     const submitGen=++submitGenRef.current;
+    const isCurrentOwner=()=>submitGenRef.current===submitGen && ownerRef.current?.toLowerCase()===account.toLowerCase();
     submittingRef.current=true;setBusy(true);setError(null);
     const runSwap=async()=>{
       // Pre-approve guards: verify quote integrity, liveness, token balance & BNB gas BEFORE approve().
-      const expectedCurve={chainId:56 as const,pool:c.pool,adapter:c.adapter,stableToken:c.stableToken,susdfrToken:b.oft,stableIndex:c.stableIndex,susdfrIndex:c.susdfrIndex};
+      const expectedCurve={chainId:56 as const,pool:c.pool,adapter:c.adapter,stableToken:c.stableToken,susdfrToken:b.oft,stableIndex:c.stableIndex,susdfrIndex:c.susdfrIndex,stableDecimals:18,susdfrDecimals:18 as const,stableSymbol:c.stableAsset};
       assertCurveSwapQuote(q,expectedCurve,{account,direction:"buy",amountIn:amt,slippageBps:slip});
       assertCurveQuoteLive(q.validUntil,Date.now());
       const p=await provider();
@@ -312,6 +321,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
       await curveFlow.run({
         call:{to:q.pool,data:q.calldata,value:0n},
         account,provider:p,read,
+        checkResult:(data)=>assertCurveExchangeResult(data,q.minOut),
         describeError:message,
         assertBeforeWallet:()=>{
           assertCurveSwapQuote(q,expectedCurve,{account,direction:"buy",amountIn:amt,slippageBps:slip});
@@ -350,7 +360,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const recover=async()=>{
     if(!bindings || !owner || !ownIntent || allBusy || submittingRef.current)return;
     const b=bindings,account=owner,submitGen=++submitGenRef.current;
-    const isCurrentOwner=()=>ownerRef.current?.toLowerCase()===account.toLowerCase();
+    const isCurrentOwner=()=>submitGenRef.current===submitGen && ownerRef.current?.toLowerCase()===account.toLowerCase();
     submittingRef.current=true;setBusy(true);setError(null);
     try{
       if(!navigator.locks)throw new Error("Browser Web Locks support is required.");
@@ -376,7 +386,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const release=async()=>{
     if(!bindings || !owner || !releasable || allBusy || submittingRef.current)return;
     const b=bindings,account=owner,submitGen=++submitGenRef.current;
-    const isCurrentOwner=()=>ownerRef.current?.toLowerCase()===account.toLowerCase();
+    const isCurrentOwner=()=>submitGenRef.current===submitGen && ownerRef.current?.toLowerCase()===account.toLowerCase();
     submittingRef.current=true;setBusy(true);setError(null);
     try{
       if(!navigator.locks)throw new Error("Browser Web Locks support is required.");
@@ -456,7 +466,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
       <option value="stake">Buy USDfr and stake</option>
     </select>
     </>:null}
-    {useSmartQuote && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={setSelectedVenue} disabled={allBusy||quoting||pending} label="BNB Chain purchase routes"/> : null}
+    {useSmartQuote && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={v=>{setSelectedVenue(v);setError(null);if(v==="curve"||v==="direct"||v==="stake")setRoute(v);}} disabled={allBusy||quoting||pending} label="BNB Chain purchase routes"/> : null}
     {activeSmartCurve?<dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
       <QuoteRow label="Selected venue" value={`BSC Curve Pool (sUSDfr/${curveConfig!.stableAsset})`}/>
       <QuoteRow label={`Expected on ${network.bscLabel}`} value={`${formatUnits(activeSmartCurve.expectedOut,18)} sUSDfr`}/>

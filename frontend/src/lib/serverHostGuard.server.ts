@@ -1,11 +1,12 @@
 /**
  * Shared server-side SSRF host validator used across Ethereum, Base, BNB Chain, and Solana
- * upstream RPC/API URL loaders.
+ * upstream RPC/API URL loaders (`CRV-WEB-27`).
  *
- * Rejects empty hosts, loopback, `.localhost`, `.local`, `.internal`, cloud metadata hosts,
- * private/CGNAT/link-local/benchmarking/multicast/reserved IPv4 literals, and all non-public-global
- * IPv6 literals (including loopback `::1`, IPv4-mapped `::ffff:*`, ULA `fc00::/7`, link-local
- * `fe80::/10`, documentation `2001:db8::/32`, Teredo `2001::/32`, and 6to4 `2002::/16`).
+ * Rejects empty hosts, loopback, `.localhost`, `localhost.localdomain`, `.local`, `.internal`,
+ * `metadata.goog`, `.arpa`, `.lan`/`.home`/`.corp`/`.intranet`, non-canonical octal/hex/short IPv4
+ * literals, private/CGNAT/link-local/benchmarking/multicast/reserved IPv4 literals, and all
+ * non-public-global IPv6 literals (including loopback `::1`, IPv4-mapped `::ffff:*`, ULA `fc00::/7`,
+ * link-local `fe80::/10`, documentation `2001:db8::/32`, Teredo `2001::/32`, and 6to4 `2002::/16`).
  */
 export function isPrivateOrReservedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
@@ -13,8 +14,17 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
     host === "" ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
+    host === "localhost.localdomain" ||
+    host.endsWith(".localhost.localdomain") ||
+    host === "metadata.goog" ||
+    host.endsWith(".metadata.goog") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
+    host.endsWith(".arpa") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home") ||
+    host.endsWith(".corp") ||
+    host.endsWith(".intranet") ||
     host === "0.0.0.0"
   ) {
     return true;
@@ -27,8 +37,13 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
   }
   // Public internet DNS hostnames and IPv4 literals always contain a dot; single-label names target internal DNS search domains.
   if (!host.includes(".")) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-    const parts = host.split(".").map(Number);
+  const labels = host.split(".");
+  // Reject non-canonical IPv4 encodings (octal leading zeros like 0177.0.0.1, hex 0x7f.0.0.1, or short 2/3-part numeric forms like 127.1).
+  if (labels.every((label) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/.test(label))) {
+    if (labels.length !== 4 || labels.some((label) => !/^(?:0|[1-9]\d{0,2})$/.test(label))) {
+      return true;
+    }
+    const parts = labels.map(Number);
     const [a, b, c] = parts;
     if (parts.some((n) => n > 255)) return true;
     if (a === 0 || a === 10 || a === 127) return true;

@@ -16,7 +16,7 @@ export const maxDuration = 30;
 
 const POSITION_ABI = parseAbi([
   "function balanceOf(address account) view returns (uint256)",
-  "function convertToAssets(uint256 shares) view returns (uint256)",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
 ]);
 
 /**
@@ -82,7 +82,7 @@ export async function GET(request: Request) {
       ? await readers.ethereum.read<bigint>(
           BASE_BRIDGE.vault,
           POSITION_ABI,
-          "convertToAssets",
+          "previewRedeem",
           [shares24],
           ethHead.number,
         )

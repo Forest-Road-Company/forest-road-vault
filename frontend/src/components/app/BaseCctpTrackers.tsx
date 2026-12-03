@@ -5,7 +5,6 @@ import {
   TransactionReceiptNotFoundError,
   createPublicClient,
   encodeFunctionData,
-  formatEther,
   formatUnits,
   http,
   type Address,
@@ -14,19 +13,24 @@ import {
 import {useAccount, useSwitchChain} from "wagmi";
 import {
   BASE_BRIDGE,
+  BASE_CANONICAL_ADDRESSES,
   BASE_COMPOSER_WRITE_ABI,
+  BASE_PINNED_BUY_COMPOSERS,
   CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+  assertBaseBuyCctpMessage,
   baseAddress,
   baseApiErrorMessage,
   baseHash,
   decodeBaseCctpHookData,
   decodeBaseComposerError,
+  formatEthFeeSafe,
 } from "@/lib/baseBridge";
 import {
   removeBaseBuyRecord,
   removeBaseRedeemRecord,
   saveBaseBuyRecord,
   saveBaseRedeemRecord,
+  withBaseCrossTabLock,
   type BaseBuyJournalRecord,
   type BaseRedeemJournalRecord,
 } from "@/lib/baseJournal";
@@ -72,6 +76,31 @@ type RedeemIrisPollState =
     baseMinted?: boolean;
   };
 
+const CANONICAL_SET = new Set([
+  BASE_BRIDGE.ethereumShareAdapter.toLowerCase(),
+  ...BASE_CANONICAL_ADDRESSES.map((a) => a.toLowerCase()),
+]);
+const TRACKER_POLL_MS = 18_000;
+
+function isAllowedBuyComposer(
+  candidate: Address | undefined,
+  allowedComposers: readonly Address[],
+): candidate is Address {
+  if (!candidate) return false;
+  const lower = candidate.toLowerCase();
+  if (CANONICAL_SET.has(lower)) return false;
+  return allowedComposers.some((a) => a.toLowerCase() === lower);
+}
+
+function retryAfterBackoffMs(res: Response): number {
+  const raw = res.headers.get("retry-after")?.trim();
+  if (raw && /^\d+$/.test(raw)) {
+    const sec = Number.parseInt(raw, 10);
+    return Math.min(120_000, Math.max(1_000, sec * 1_000));
+  }
+  return TRACKER_POLL_MS;
+}
+
 function parseHexField(value: unknown): Hex | null {
   return typeof value === "string" && /^0x([0-9a-fA-F]{2})+$/.test(value) ? (value as Hex) : null;
 }
@@ -110,12 +139,14 @@ async function fetchEthereumReceiptStatus(
 export function BaseBuyTracker({
   owner,
   records,
+  allowedComposers = BASE_PINNED_BUY_COMPOSERS,
   active = true,
   onRecordsChange,
   onBusyChange,
 }: {
   owner: Address;
   records: readonly BaseBuyJournalRecord[];
+  allowedComposers?: readonly Address[];
   active?: boolean;
   onRecordsChange: (next: BaseBuyJournalRecord[]) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -144,6 +175,7 @@ export function BaseBuyTracker({
     }
   }
   const refundLookupAbortRef = useRef<AbortController | null>(null);
+  const manualClaimBusyRef = useRef(false);
   useEffect(() => {
     if (!active) refundLookupAbortRef.current?.abort();
   }, [active]);
@@ -242,32 +274,37 @@ export function BaseBuyTracker({
   };
 
   const claimManualRefundOnBase = async () => {
-    if (refundLookupPoll.phase !== "complete" || refundLookupPoll.baseMinted || refundClaimFlow.busy) return;
+    if (refundLookupPoll.phase !== "complete" || refundLookupPoll.baseMinted || refundClaimFlow.busy || manualClaimBusyRef.current) return;
+    manualClaimBusyRef.current = true;
     setRefundLookupError(null);
     try {
-      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
-      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
-      if (!onBase) {
-        await switchToBase(p);
-        return;
-      }
-      const data = encodeFunctionData({
-        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
-        functionName: "receiveMessage",
-        args: [refundLookupPoll.message, refundLookupPoll.attestation],
+      await withBaseCrossTabLock(`base-manual-refund:${owner.toLowerCase()}`, async () => {
+        const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+        if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+        if (!onBase) {
+          await switchToBase(p);
+          return;
+        }
+        const data = encodeFunctionData({
+          abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+          functionName: "receiveMessage",
+          args: [refundLookupPoll.message, refundLookupPoll.attestation],
+        });
+        const txHash = await refundClaimFlow.run({
+          label: "Claim refunded USDC on Base",
+          account: owner,
+          provider: p,
+          call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+        });
+        if (txHash) {
+          setRefundLookupClaimTx(txHash);
+          setRefundLookupPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
+        }
       });
-      const txHash = await refundClaimFlow.run({
-        label: "Claim refunded USDC on Base",
-        account: owner,
-        provider: p,
-        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
-      });
-      if (txHash) {
-        setRefundLookupClaimTx(txHash);
-        setRefundLookupPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
-      }
     } catch (err) {
       setRefundLookupError(baseErrorMessage(err));
+    } finally {
+      manualClaimBusyRef.current = false;
     }
   };
 
@@ -288,7 +325,6 @@ export function BaseBuyTracker({
       txHash,
       account: owner,
       route: "stake",
-      composer: BASE_BRIDGE.ethereumShareAdapter, // Replaced by verified Iris composer on first poll.
       amountUsdc: "0",
       expectedBaseShares18: "0",
       returnNativeFeeWei: "0",
@@ -314,6 +350,7 @@ export function BaseBuyTracker({
           key={`${owner.toLowerCase()}:${record.txHash}`}
           record={record}
           owner={owner}
+          allowedComposers={allowedComposers}
           active={active}
           onUpdate={(updated) => onRecordsChange(saveBaseBuyRecord(updated))}
           onRemove={() => onRecordsChange(removeBaseBuyRecord(owner, record.txHash))}
@@ -404,6 +441,7 @@ type EthStep2Action = "execute" | "refundToBase" | "recoverEth";
 function BaseBuyRecordCard({
   record,
   owner,
+  allowedComposers,
   active,
   onUpdate,
   onRemove,
@@ -411,6 +449,7 @@ function BaseBuyRecordCard({
 }: {
   record: BaseBuyJournalRecord;
   owner: Address;
+  allowedComposers: readonly Address[];
   active: boolean;
   onUpdate: (next: BaseBuyJournalRecord) => void;
   onRemove: () => void;
@@ -425,6 +464,10 @@ function BaseBuyRecordCard({
   const [refundPoll, setRefundPoll] = useState<RedeemIrisPollState>({phase: "idle"});
   const [actionError, setActionError] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState<bigint | null>(null);
+  const pollBackoffUntilRef = useRef(0);
+  const refundBackoffUntilRef = useRef(0);
+  const step2BusyRef = useRef(false);
+  const refundClaimBusyRef = useRef(false);
 
   const cardBusy = ethFlow.busy || baseFlow.busy;
   useReportBusy(cardBusy, onBusyChange);
@@ -481,6 +524,9 @@ function BaseBuyRecordCard({
       }
       const json: unknown = await res.json().catch(() => null);
       if (signal?.aborted) return;
+      if (res.status === 429) {
+        pollBackoffUntilRef.current = Date.now() + retryAfterBackoffMs(res);
+      }
       if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
         reportPollError(baseApiErrorMessage(json, "Could not check Circle Iris status."));
         return;
@@ -549,8 +595,9 @@ function BaseBuyRecordCard({
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() < pollBackoffUntilRef.current) return;
       void fetchStatus(controller.signal);
-    }, 8_000);
+    }, TRACKER_POLL_MS);
     return () => {
       window.clearTimeout(init);
       controller.abort();
@@ -584,6 +631,9 @@ function BaseBuyRecordCard({
         }
         const json: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted) return;
+        if (res.status === 429) {
+          refundBackoffUntilRef.current = Date.now() + retryAfterBackoffMs(res);
+        }
         if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
           setRefundPoll((prev) =>
             prev.phase === "complete"
@@ -637,8 +687,9 @@ function BaseBuyRecordCard({
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() < refundBackoffUntilRef.current) return;
       void checkRefund();
-    }, 10_000);
+    }, TRACKER_POLL_MS);
     return () => {
       window.clearTimeout(init);
       controller.abort();
@@ -664,17 +715,43 @@ function BaseBuyRecordCard({
         : 0n;
 
   const onEthereum = chainId === BASE_BRIDGE.ethereumChain;
-  const targetComposer = poll.phase === "complete" && poll.composer ? poll.composer : record.composer;
+  // CRV-WEB-02: Pin Step-2 Ethereum targetComposer strictly to allowedComposers (never allow unpinned poll.composer
+  // to override a verified record.composer, and never target canonical addresses or ethereumShareAdapter).
+  const pinnedRecordComposer = isAllowedBuyComposer(record.composer, allowedComposers) ? record.composer : null;
+  const pollComposerRaw = poll.phase === "complete" ? poll.composer : undefined;
+  const pollComposer = isAllowedBuyComposer(pollComposerRaw, allowedComposers) ? pollComposerRaw : null;
+  let step2VerificationError: string | null = null;
+  if (poll.phase === "complete") {
+    if (pollComposerRaw && !pollComposer) {
+      step2VerificationError = "Attested Ethereum composer is not in the pinned Base deployment.";
+    } else if (pinnedRecordComposer && pollComposer && pinnedRecordComposer.toLowerCase() !== pollComposer.toLowerCase()) {
+      step2VerificationError = "Attested Ethereum composer does not match the original burn record.";
+    }
+  }
+  const targetComposer: Address | null = step2VerificationError ? null : (pinnedRecordComposer ?? pollComposer ?? null);
+  if (poll.phase === "complete" && !step2VerificationError) {
+    if (!targetComposer) {
+      step2VerificationError = "Verified Ethereum composer address is missing for this burn.";
+    } else {
+      try {
+        assertBaseBuyCctpMessage(poll.message, targetComposer);
+      } catch (err) {
+        step2VerificationError = err instanceof Error ? err.message : "Base CCTP message verification failed.";
+      }
+    }
+  }
+
   const feeWei =
     poll.phase === "complete" && poll.returnNativeFeeWei !== undefined
       ? poll.returnNativeFeeWei
       : /^[0-9]+$/.test(record.returnNativeFeeWei)
         ? BigInt(record.returnNativeFeeWei)
         : 0n;
+  const feeOverCeiling = feeWei > BASE_BRIDGE.maxNativeFeeWei;
   const pastDeadline = nowSec !== null && deadlineSec > 0n && nowSec >= deadlineSec;
 
   const lastActionRef = useRef<EthStep2Action | null>(null);
-  const lastTargetRef = useRef<Address>(targetComposer);
+  const lastTargetRef = useRef<Address | null>(targetComposer);
   const submittedPendingRef = useRef<Hex | null>(null);
   const onUpdateRef = useRef(onUpdate);
   const latestMetaRef = useRef({
@@ -713,7 +790,7 @@ function BaseBuyRecordCard({
         route,
         amountUsdc,
         deadline: deadline.toString(),
-        composer: lastTargetRef.current,
+        ...(lastTargetRef.current ? {composer: lastTargetRef.current} : {}),
         ...(action === "execute"
           ? {executedEthTxHash: ethFlow.status.hash}
           : {
@@ -794,7 +871,7 @@ function BaseBuyRecordCard({
             route,
             amountUsdc,
             deadline: deadline.toString(),
-            composer,
+            ...(composer ? {composer} : {}),
             ...(pendingAction === "refundToBase" || pendingAction === "recoverViaCctp"
               ? {recoveredEthTxHash: pendingHash, recoveryMode: pendingAction}
               : {executedEthTxHash: pendingHash}),
@@ -822,67 +899,99 @@ function BaseBuyRecordCard({
   const onBase = chainId === BASE_CHAIN_ID;
 
   const claimRefundOnBase = async () => {
-    if (refundPoll.phase !== "complete" || baseFlow.busy) return;
+    if (refundPoll.phase !== "complete" || baseFlow.busy || refundClaimBusyRef.current) return;
+    refundClaimBusyRef.current = true;
     setActionError(null);
     try {
-      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
-      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
-      if (!onBase) {
-        await switchToBase(p);
-        return;
-      }
-      const data = encodeFunctionData({
-        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
-        functionName: "receiveMessage",
-        args: [refundPoll.message, refundPoll.attestation],
+      await withBaseCrossTabLock(`base-refund-claim:${owner.toLowerCase()}:${record.txHash.toLowerCase()}`, async () => {
+        const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+        if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+        if (!onBase) {
+          await switchToBase(p);
+          return;
+        }
+        const data = encodeFunctionData({
+          abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+          functionName: "receiveMessage",
+          args: [refundPoll.message, refundPoll.attestation],
+        });
+        const txHash = await baseFlow.run({
+          label: "Claim refunded USDC on Base",
+          account: owner,
+          provider: p,
+          call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+        });
+        if (txHash) {
+          onUpdate({...record, refundBaseClaimTxHash: txHash});
+          setRefundPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
+        }
       });
-      const txHash = await baseFlow.run({
-        label: "Claim refunded USDC on Base",
-        account: owner,
-        provider: p,
-        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
-      });
-      if (txHash) {
-        onUpdate({...record, refundBaseClaimTxHash: txHash});
-        setRefundPoll((prev) => (prev.phase === "complete" ? {...prev, baseMinted: true} : prev));
-      }
     } catch (err) {
       setActionError(baseErrorMessage(err));
+    } finally {
+      refundClaimBusyRef.current = false;
     }
   };
 
   const runEthStep2 = async (action: EthStep2Action) => {
-    if (poll.phase !== "complete" || !onEthereum || ethFlow.busy) return;
+    if (poll.phase !== "complete" || !onEthereum || ethFlow.busy || step2BusyRef.current) return;
     setActionError(null);
-    if (action === "execute" && feeWei === 0n) {
-      setActionError("Could not determine the LayerZero ETH return fee. Refresh status before executing.");
+    if (step2VerificationError || !targetComposer || !isAllowedBuyComposer(targetComposer, allowedComposers)) {
+      setActionError(step2VerificationError ?? "Verified Ethereum composer address is unavailable for this burn.");
       return;
     }
-    lastActionRef.current = action;
-    lastTargetRef.current = targetComposer;
-    submittedPendingRef.current = null;
-    const fnName =
-      action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp";
-    await ethFlow.run({
-      address: targetComposer,
-      abi: BASE_COMPOSER_WRITE_ABI,
-      functionName: fnName,
-      args: [poll.message, poll.attestation],
-      decodeError: decodeBaseComposerOrWriteError,
-      onSubmitted: (hash) => {
-        submittedPendingRef.current = hash;
-        onUpdate({
-          ...record,
-          route: effectiveRoute,
-          amountUsdc: effectiveAmountUsdc,
-          deadline: deadlineSec.toString(),
-          composer: targetComposer,
-          pendingEthTxHash: hash,
-          pendingEthAction: action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp",
+    try {
+      assertBaseBuyCctpMessage(poll.message, targetComposer);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Base CCTP message verification failed.");
+      return;
+    }
+    if (action === "execute") {
+      if (feeWei <= 0n) {
+        setActionError("Could not determine the LayerZero ETH return fee. Refresh status before executing.");
+        return;
+      }
+      if (feeWei > BASE_BRIDGE.maxNativeFeeWei) {
+        setActionError(
+          `Quoted LayerZero ETH return fee (${formatEthFeeSafe(feeWei)} ETH) exceeds the ${formatEthFeeSafe(BASE_BRIDGE.maxNativeFeeWei)} ETH safety ceiling.`,
+        );
+        return;
+      }
+    }
+    step2BusyRef.current = true;
+    try {
+      await withBaseCrossTabLock(`base-buy-step2:${owner.toLowerCase()}:${record.txHash.toLowerCase()}`, async () => {
+        lastActionRef.current = action;
+        lastTargetRef.current = targetComposer;
+        submittedPendingRef.current = null;
+        const fnName =
+          action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp";
+        await ethFlow.run({
+          address: targetComposer,
+          abi: BASE_COMPOSER_WRITE_ABI,
+          functionName: fnName,
+          args: [poll.message, poll.attestation],
+          decodeError: decodeBaseComposerOrWriteError,
+          onSubmitted: (hash) => {
+            submittedPendingRef.current = hash;
+            onUpdate({
+              ...record,
+              route: effectiveRoute,
+              amountUsdc: effectiveAmountUsdc,
+              deadline: deadlineSec.toString(),
+              composer: targetComposer,
+              pendingEthTxHash: hash,
+              pendingEthAction: action === "execute" ? "execute" : action === "refundToBase" ? "refundToBase" : "recoverViaCctp",
+            });
+          },
+          ...(action === "execute" ? {value: feeWei} : {skipReliefGasHeadroom: true}),
         });
-      },
-      ...(action === "execute" ? {value: feeWei} : {skipReliefGasHeadroom: true}),
-    });
+      });
+    } catch (err) {
+      setActionError(baseErrorMessage(err));
+    } finally {
+      step2BusyRef.current = false;
+    }
   };
 
   const handleSwitchToEth = async () => {
@@ -969,18 +1078,25 @@ function BaseBuyRecordCard({
             </button>
           ) : (
             <div className="space-y-1.5">
+              {step2VerificationError ? (
+                <p role="alert" className="text-danger">{step2VerificationError}</p>
+              ) : feeOverCeiling ? (
+                <p role="alert" className="text-danger">
+                  Quoted LayerZero ETH return fee ({formatEthFeeSafe(feeWei)} ETH) exceeds the {formatEthFeeSafe(BASE_BRIDGE.maxNativeFeeWei)} ETH safety ceiling. Refresh status or refund USDC instead.
+                </p>
+              ) : null}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={ethFlow.busy || pastDeadline || feeWei === 0n}
+                  disabled={ethFlow.busy || pastDeadline || feeWei === 0n || feeOverCeiling || Boolean(step2VerificationError) || !targetComposer}
                   onClick={() => void runEthStep2("execute")}
                   className="op-action px-2.5 py-1.5 text-[11.5px]"
                 >
-                  Complete on ETH {feeWei > 0n ? `(${formatEther(feeWei).slice(0, 8)} ETH)` : ""}
+                  Complete on ETH {feeWei > 0n ? `(${formatEthFeeSafe(feeWei)} ETH)` : ""}
                 </button>
                 <button
                   type="button"
-                  disabled={ethFlow.busy}
+                  disabled={ethFlow.busy || Boolean(step2VerificationError) || !targetComposer}
                   onClick={() => void runEthStep2("refundToBase")}
                   className="rounded-pill border border-warn px-2.5 py-1.5 text-[11.5px] font-medium text-warn disabled:opacity-50"
                 >
@@ -989,7 +1105,7 @@ function BaseBuyRecordCard({
               </div>
               <button
                 type="button"
-                disabled={ethFlow.busy}
+                disabled={ethFlow.busy || Boolean(step2VerificationError) || !targetComposer}
                 onClick={() => void runEthStep2("recoverEth")}
                 className="u-link block text-[11px] text-ink-faint disabled:opacity-50"
               >
@@ -1073,6 +1189,8 @@ export function BaseRedeemTracker({
   const [trackedEthHash, setTrackedEthHash] = useState<Hex | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimed, setClaimed] = useState<{ethTxHash: Hex; claimTxHash: Hex} | null>(null);
+  const pollBackoffUntilRef = useRef(0);
+  const claimBusyRef = useRef(false);
 
   if (scopeOwner !== owner.toLowerCase()) {
     setScopeOwner(owner.toLowerCase());
@@ -1099,6 +1217,9 @@ export function BaseRedeemTracker({
       });
       const json: unknown = await res.json().catch(() => null);
       if (signal?.aborted) return;
+      if (res.status === 429) {
+        pollBackoffUntilRef.current = Date.now() + retryAfterBackoffMs(res);
+      }
       if (!res.ok || !json || typeof json !== "object" || (json as {ok?: unknown}).ok !== true) {
         reportPollError(baseApiErrorMessage(json, "Could not check Base CCTP payout status."));
         return;
@@ -1158,8 +1279,9 @@ export function BaseRedeemTracker({
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() < pollBackoffUntilRef.current) return;
       void checkEthTx(trackedEthHash, controller.signal);
-    }, 8_000);
+    }, TRACKER_POLL_MS);
     return () => {
       window.clearTimeout(init);
       controller.abort();
@@ -1183,46 +1305,48 @@ export function BaseRedeemTracker({
   };
 
   const claimOnBase = async () => {
-    if (poll.phase !== "complete" || baseFlow.busy || !trackedEthHash) return;
+    if (poll.phase !== "complete" || baseFlow.busy || !trackedEthHash || claimBusyRef.current) return;
     const claimForEthHash = trackedEthHash;
+    claimBusyRef.current = true;
     setClaimError(null);
     try {
-      const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
-      if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
-      if (chainId !== BASE_CHAIN_ID) {
-        await switchToBase(p);
-        return;
-      }
-      const data = encodeFunctionData({
-        abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
-        functionName: "receiveMessage",
-        args: [poll.message, poll.attestation],
-      });
-      await baseFlow.run({
-        label: "Claim USDC on Base",
-        call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
-        account: owner,
-        provider: p,
-        onSuccess: (hash) => {
-          setClaimed({ethTxHash: claimForEthHash, claimTxHash: hash});
-          // Only attach claim tx to an already-linked journal record (or the sole unlinked record),
-          // never blindly overwriting records[0] when multiple redemptions exist.
-          const matched =
-            records.find((r) => r.ethSettleTxHash?.toLowerCase() === claimForEthHash.toLowerCase()) ??
-            (records.length === 1 && !records[0]!.baseClaimTxHash ? records[0] : undefined);
-          if (matched) {
-            onRecordsChange(
-              saveBaseRedeemRecord({
-                ...matched,
-                ethSettleTxHash: claimForEthHash,
-                baseClaimTxHash: hash,
-              }),
-            );
-          }
-        },
+      await withBaseCrossTabLock(`base-redeem-claim:${owner.toLowerCase()}`, async () => {
+        const p = (await connector?.getProvider?.()) as BaseProvider | undefined;
+        if (!p || typeof p.request !== "function") throw new Error("Connect a supported wallet first.");
+        if (chainId !== BASE_CHAIN_ID) {
+          await switchToBase(p);
+          return;
+        }
+        const data = encodeFunctionData({
+          abi: CCTP_MESSAGE_TRANSMITTER_V2_ABI,
+          functionName: "receiveMessage",
+          args: [poll.message, poll.attestation],
+        });
+        await baseFlow.run({
+          label: "Claim USDC on Base",
+          call: {to: BASE_BRIDGE.messageTransmitterV2, data, value: 0n},
+          account: owner,
+          provider: p,
+          onSuccess: (hash) => {
+            setClaimed({ethTxHash: claimForEthHash, claimTxHash: hash});
+            // CRV-WEB-21: Only attach claim tx when ethSettleTxHash matches explicitly; never overwrite unrelated records.
+            const matched = records.find((r) => r.ethSettleTxHash?.toLowerCase() === claimForEthHash.toLowerCase());
+            if (matched) {
+              onRecordsChange(
+                saveBaseRedeemRecord({
+                  ...matched,
+                  ethSettleTxHash: claimForEthHash,
+                  baseClaimTxHash: hash,
+                }),
+              );
+            }
+          },
+        });
       });
     } catch (err) {
       setClaimError(baseErrorMessage(err));
+    } finally {
+      claimBusyRef.current = false;
     }
   };
 

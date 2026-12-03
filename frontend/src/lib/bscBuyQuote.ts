@@ -204,8 +204,9 @@ export function parseBuyQuote(value: unknown, bindings: BridgeBindings, input: B
   if(input.route==="mint")requireThat(v.primaryPolicyHash===q.primaryPolicyHash,"Invalid primary policy identity.");
   requireThat(q.amountIn>0n && q.sourceMinimum>0n && q.quotedUsdc>0n && q.sourceDustRemainder===input.amount-q.amountIn && q.amountArrivingEthereum*sourceAmountStep(input.asset)===q.sourceMinimum,"Invalid bridge amount quote.");
   // Corrovera BP-W1-02: a USDC mint converts nothing, so its quoted USDC is exactly what arrives; the mint's USDC minimum
-  // follows from it.
+  // follows from it. For a USDT mint, enforce the 99.50% USDT->USDC conversion floor (CRV-WEB-23).
   if(input.route==="mint" && input.asset==="USDC")requireThat(q.quotedUsdc===q.amountArrivingEthereum,"Invalid bridge amount quote.");
+  if(input.route==="mint" && input.asset==="USDT")requireThat(q.quotedUsdc>=q.amountArrivingEthereum*9950n/10_000n,"The USDT conversion is below its approved floor.");
   assertCurrentQuote(q,bindings,input);
   if(requestedAt!==null){
     requireThat(Number.isSafeInteger(requestedAt) && v.validUntil===undefined,"Invalid quote times or deployment.");

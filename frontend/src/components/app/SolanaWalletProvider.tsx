@@ -118,6 +118,11 @@ const rejectedStandardNames = new Set<string>();
 const standardWalletListeners = new Set<() => void>();
 let standardDiscoveryBound = false;
 
+/** Normalizes legacy vs Wallet Standard display labels (e.g., "Brave" vs "Brave Wallet", `CRV-WEB-25`). */
+function normalizeWalletKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+wallet$/, "").trim();
+}
+
 function isValidSolanaAddress(raw: unknown): raw is string {
   if (typeof raw !== "string" || !raw.trim()) return false;
   try {
@@ -176,10 +181,16 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
   } | undefined;
 
   let activeAccount: WalletStandardAccount | null = pickSolanaAccount(wallet.accounts);
-  const eventUnsubs = new Map<(...args: unknown[]) => void, () => void>();
+  const eventUnsubs = new Map<string, Map<(...args: unknown[]) => void, () => void>>();
   const provider: SolanaProviderLike = {
     get publicKey() {
-      const picked = activeAccount ?? pickSolanaAccount(wallet.accounts);
+      const currentChains = liveChains();
+      if (currentChains.length > 0 && !currentChains.some(isSolanaMainnetChain)) {
+        activeAccount = null;
+        return null;
+      }
+      const hasLiveAccounts = Array.isArray(wallet.accounts) && wallet.accounts.length > 0;
+      const picked = hasLiveAccounts ? pickSolanaAccount(wallet.accounts) : activeAccount;
       return typeof picked?.address === "string" ? picked.address : null;
     },
     async connect() {
@@ -245,6 +256,13 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
       : {}),
     on(event, listener) {
       if (!eventsFeat || typeof eventsFeat.on !== "function") return;
+      let byListener = eventUnsubs.get(event);
+      if (!byListener) {
+        byListener = new Map();
+        eventUnsubs.set(event, byListener);
+      }
+      const prev = byListener.get(listener as (...args: unknown[]) => void);
+      if (prev) prev();
       const unsub = eventsFeat.on("change", (props) => {
         if (!props || typeof props !== "object") return;
         const chainsChangedOffMainnet =
@@ -261,13 +279,14 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
         if (event === "accountChanged") listener(next);
         else if (event === "disconnect" && !next) listener(null);
       });
-      if (typeof unsub === "function") eventUnsubs.set(listener as (...args: unknown[]) => void, unsub);
+      if (typeof unsub === "function") byListener.set(listener as (...args: unknown[]) => void, unsub);
     },
-    off(_event, listener) {
-      const unsub = eventUnsubs.get(listener as (...args: unknown[]) => void);
+    off(event, listener) {
+      const byListener = eventUnsubs.get(event);
+      const unsub = byListener?.get(listener as (...args: unknown[]) => void);
       if (unsub) {
         unsub();
-        eventUnsubs.delete(listener as (...args: unknown[]) => void);
+        byListener!.delete(listener as (...args: unknown[]) => void);
       }
     },
   };
@@ -287,14 +306,14 @@ function ensureWalletStandardDiscovery(): void {
         if (wallet && typeof wallet === "object" && typeof wallet.name === "string" && wallet.name.trim()) {
           const chains = Array.isArray(wallet.chains) ? wallet.chains.filter((c): c is string => typeof c === "string") : [];
           if (chains.some((c) => c.startsWith("solana:")) && !chains.some(isSolanaMainnetChain)) {
-            const rKey = wallet.name.trim().toLowerCase();
+            const rKey = normalizeWalletKey(wallet.name);
             rejectedStandardNames.add(rKey);
             rejected.push(rKey);
           }
         }
         continue;
       }
-      const key = adapted.name.toLowerCase();
+      const key = normalizeWalletKey(adapted.name);
       rejectedStandardNames.delete(key);
       standardWallets.set(key, adapted);
       added.push({key, adapted});
@@ -351,7 +370,7 @@ export function detectSolanaProviders(): DetectedSolanaWallet[] {
   const seenProviders = new Set<SolanaProviderLike>();
   const seenNames = new Set<string>();
   const add = (name: string, provider?: SolanaProviderLike) => {
-    const key = name.trim().toLowerCase();
+    const key = normalizeWalletKey(name);
     if (!key || !provider || typeof provider.connect !== "function") return;
     if (seenProviders.has(provider) || seenNames.has(key)) return;
     seenProviders.add(provider);
@@ -364,7 +383,7 @@ export function detectSolanaProviders(): DetectedSolanaWallet[] {
     add(sw.name, sw.provider);
   }
   const addLegacy = (name: string, provider?: SolanaProviderLike) => {
-    const key = name.trim().toLowerCase();
+    const key = normalizeWalletKey(name);
     if (rejectedStandardNames.has(key)) return;
     add(name, provider);
   };
@@ -514,7 +533,7 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
     const providers = detectSolanaProviders();
     setAvailableWallets(providers.map((p) => p.name));
     const detected = preferredName
-      ? providers.find((p) => p.name.toLowerCase() === preferredName.toLowerCase()) ?? null
+      ? providers.find((p) => normalizeWalletKey(p.name) === normalizeWalletKey(preferredName)) ?? null
       : providers[0] ?? null;
     if (!detected) {
       setShared({
@@ -562,25 +581,10 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
     }
   }, []);
 
-  const signAndSendTransaction = useCallback(async (tx: Transaction): Promise<string> => {
-    const provider = sharedProvider;
-    if (!provider || !sharedState.walletPubkey) {
-      throw new Error("Connect a Solana wallet before signing.");
-    }
-    if (typeof provider.signAndSendTransaction !== "function") {
-      throw new Error("The connected Solana wallet does not support signAndSendTransaction.");
-    }
-    let out: {signature: string} | string;
-    try {
-      out = await provider.signAndSendTransaction(tx);
-    } catch (err) {
-      throw new Error(walletErrorMessage(err, "Failed to sign and send Solana transaction."));
-    }
-    const sig = typeof out === "string" ? out : out?.signature;
-    if (typeof sig !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(sig) || /^1+$/.test(sig)) {
-      throw new Error("Solana wallet returned an invalid transaction signature.");
-    }
-    return sig;
+  /** CRV-WEB-25: Hard-disabled stub while Solana surfaces remain read-only (no active browser signing). */
+  const signAndSendTransaction = useCallback(async (_tx: Transaction): Promise<string> => {
+    void _tx;
+    throw new Error("Solana transaction signing is disabled in read-only mode.");
   }, []);
 
   const value = useMemo<SolanaWalletState>(

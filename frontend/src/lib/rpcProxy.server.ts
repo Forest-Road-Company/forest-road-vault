@@ -35,6 +35,7 @@
  * direction: the next request checks again.
  */
 
+import {decodeFunctionData, multicall3Abi, type Hex} from "viem";
 import {CHAIN_ID, CONTRACTS} from "@/config/contracts";
 import {
   RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS,
@@ -45,16 +46,57 @@ import {
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
 
 const MORPHO_BLUE_MAINNET = "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb";
+const MULTICALL3_MAINNET = "0xca11bde05977b3631167028862be2a173976ca11";
 /** Forest Road's USDC/sUSDfr Morpho Blue market ID; Morpho Blue eth_getLogs must pin topics[1] to this market. */
 export const RPC_PROXY_MORPHO_MARKET_ID =
   "0xf25b12a81e96dfcc882038cd53ec32a6d74ac46186c867ade041d1cf34e2e897";
 export const RPC_PROXY_MAX_FULL_BLOCKS_PER_BATCH = 1;
 export const RPC_PROXY_MAX_MORPHO_LOG_BLOCK_SPAN = 10_000n;
-export const RPC_PROXY_MAX_CALL_GAS = 30_000_000n;
+/** CRV-WEB-05: cap eth_call / eth_estimateGas gas at 5,000,000 (covers 4M held-request retries with headroom). */
+export const RPC_PROXY_MAX_CALL_GAS = 5_000_000n;
+export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
 export const RPC_PROXY_MAINNET_MIN_HISTORY_BLOCK = 25_000_000n;
 export const RPC_PROXY_MAX_LOG_ADDRESSES = 8;
 export const RPC_PROXY_MAX_TOPIC_ENTRIES = 16;
+export const RPC_PROXY_RATE_LIMIT_WINDOW_MS = 60_000;
+export const RPC_PROXY_DEFAULT_RATE_LIMIT_MAX = 240;
+const RPC_PROXY_RATE_MAX_BUCKETS = 10_000;
 const CHAIN_MISMATCH_TTL_MS = 60_000;
+
+/** Canonical Ethereum mainnet third-party / bridge contracts used by live UI reads, quotes, and Step-2 trackers. */
+const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
+  MULTICALL3_MAINNET,
+  // Morpho Blue market + oracle + IRM + TreasurySafe + Safe MultiSendCallOnly
+  MORPHO_BLUE_MAINNET,
+  "0xa60a8c2824a2696d9d3ff05870cfa3c01bf9c4eb",
+  "0x870ac11d48b15db9a138cf899d20f13f79ba00bc",
+  "0x0687a13c490b2573d4666fb3a7c21826a621215e",
+  "0x40a2accbd92bca938b02010e17a5b8929b49130d",
+  // Uniswap v4 / v2 / Permit2
+  "0x000000000004444c5dc75cb358380d2e3de08a90",
+  "0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203",
+  "0x66a9893cc07d91d95644aedd05d03f95e1dba8af",
+  "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e",
+  "0x7ffe42c4a5deea5b0fec41c94c136cf115597227",
+  "0x000000000022d473030f116ddee9f6b43ac78ba3",
+  "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
+  "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+  // LayerZero share adapter + Base/BSC/Solana Ethereum bridge composers + Circle CCTP V2 contracts + OpsSafe
+  "0x9022d706d15273865dbf3deaa34d0ddc465524ab",
+  "0x98ed35df2cffe56f64ea59cda99d887d2252a66f",
+  "0x128f22b3b25d167e6a4712bcaa275d9a62c074f1",
+  "0x035297eff0e3512353ce14603ad5d058d6a208c8",
+  "0x7756a05d04ff368e8a3fc46d97395db7e5306de1",
+  "0xaeb2bb8604315143b86a5a9518655b3a3a0a67e7",
+  "0x3bbef9a3dd57861cdae35e1c88254bc5bf91530c",
+  "0x47037b3e051f1b2162e79cde52ab83b877ed0347",
+  "0xca76b0d8b90e7ea867e41a9921e4dd98f69e74cc",
+  "0x4b028316499e4af5a668759183cc652812f9b266",
+  "0x3e8119c9f9dce49b6098210a188c51b034867b0f",
+  "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d",
+  "0x81d40f21f12a8f0e3252bccb954d722d4c464b64",
+  "0x297e88c997c2e0edf70a5f817aadca2858aa6c04",
+];
 
 export {RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS, RPC_PROXY_UPSTREAM_TIMEOUT_MS};
 export const RPC_PROXY_UPSTREAM_ENV = "RPC_PROXY_UPSTREAM_URL";
@@ -160,6 +202,7 @@ const FAILURES = {
   upstreamTimeout: {status: 504, code: -32603, message: "Upstream RPC timed out"},
   clientGone: {status: 499, code: -32603, message: "Request cancelled by the client"},
   upstreamRateLimited: {status: 429, code: -32005, message: "Upstream RPC rate limited"},
+  proxyRateLimited: {status: 429, code: -32005, message: "RPC proxy rate limited"},
   upstreamInvalid: {status: 502, code: -32603, message: "Upstream RPC returned an invalid response"},
 } as const;
 
@@ -200,6 +243,10 @@ const ENTRY_REFUSALS = {
     code: -32602,
     message: "eth_call and eth_estimateGas through this proxy take [transaction] or [transaction, block] with a contract address",
   },
+  callDisallowedTarget: {
+    code: -32602,
+    message: "eth_call and eth_estimateGas through this proxy only serve protocol contract addresses",
+  },
   storageShape: {
     code: -32602,
     message: "eth_getStorageAt through this proxy reads only the sUSDfr vault's ERC-1967 implementation slot at latest",
@@ -232,7 +279,7 @@ function failure(
   const {status, code, message} = FAILURES[name];
   const extra: Record<string, string> = {};
   if (name === "methodNotAllowed") extra.allow = "POST";
-  if (name === "upstreamRateLimited") {
+  if (name === "upstreamRateLimited" || name === "proxyRateLimited") {
     extra["retry-after"] = String(retryAfterSeconds ?? 2);
   }
   if (!known) return respond({jsonrpc: "2.0", id: null, error: {code, message}}, status, extra);
@@ -256,37 +303,74 @@ export function rpcProxyMethodNotAllowed(): Response {
 
 // ── origin ───────────────────────────────────────────────────────────────────
 
-/** The host this request was addressed to. On Vercel the edge sets x-forwarded-host. */
-function ownHost(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+function isLoopbackHostWithOptionalPort(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower.startsWith("[::1]")) return lower === "[::1]" || /^\[::1\]:\d+$/.test(lower);
+  const withoutPort = lower.split(":")[0] ?? "";
+  return withoutPort === "localhost" || withoutPort === "127.0.0.1";
+}
+
+function trustsProxyHeaders(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env.VERCEL === "1" || env.TRUST_PROXY_HEADERS === "true";
+}
+
+/** The host this request was addressed to. Trusts x-forwarded-host only on Vercel or with TRUST_PROXY_HEADERS=true (`CRV-WEB-07`). */
+function ownHost(request: Request, env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const forwarded = trustsProxyHeaders(env)
+    ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+    : undefined;
   const host = forwarded || request.headers.get("host")?.trim() || new URL(request.url).host;
   return host.toLowerCase();
 }
 
 /**
- * A browser on another site is refused; a request without an Origin is not, because a script can
- * forge or omit Origin anyway and the per-IP rate limit is what bounds it.
+ * Same-origin enforcement shared across `/api/rpc`, `/api/base/*`, `/api/bsc/*`, and `/api/solana/*` (`CRV-WEB-07`).
+ * - Rejects `Sec-Fetch-Site` outside `{"same-origin", "none"}` when present (blocks both `cross-site` and `same-site` subdomains).
+ * - Requires canonical `Origin` (`parsed.origin === origin.trim()`), rejecting userinfo, paths, queries, fragments, and trailing slashes.
+ * - Enforces `https:` for non-loopback hosts in production (or on https URLs) even when `x-forwarded-proto` is absent.
+ * - Trusts `x-forwarded-host` / `x-forwarded-proto` only on Vercel (`VERCEL === "1"`) or with `TRUST_PROXY_HEADERS === "true"`.
  */
-export function rpcProxyOriginAllowed(request: Request): boolean {
-  if (request.headers.get("sec-fetch-site")?.trim().toLowerCase() === "cross-site") return false;
+export function rpcProxyOriginAllowed(
+  request: Request,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const fetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
   const origin = request.headers.get("origin");
   if (origin === null) return true;
+  const trimmedOrigin = origin.trim();
   let originHost: string;
   let originProtocol: string;
   try {
-    const parsed = new URL(origin);
+    const parsed = new URL(trimmedOrigin);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (parsed.origin !== trimmedOrigin) return false;
     originHost = parsed.host.toLowerCase();
     originProtocol = parsed.protocol;
   } catch {
     // Includes the opaque origin "null" (sandboxed frames, file: pages).
     return false;
   }
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  if ((forwardedProto === "https" || forwardedProto === "http") && originProtocol !== `${forwardedProto}:`) {
-    return false;
+  const targetHost = ownHost(request, env);
+  if (originHost !== targetHost) return false;
+  const forwardedProto = trustsProxyHeaders(env)
+    ? request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase()
+    : undefined;
+  if (forwardedProto === "https" || forwardedProto === "http") {
+    return originProtocol === `${forwardedProto}:`;
   }
-  return originHost === ownHost(request);
+  if (!isLoopbackHostWithOptionalPort(targetHost)) {
+    let requestProtocol: string | null = null;
+    try {
+      requestProtocol = new URL(request.url).protocol;
+    } catch {
+      requestProtocol = null;
+    }
+    if (env.NODE_ENV === "production" || env.VERCEL === "1" || requestProtocol === "https:") {
+      if (originProtocol !== "https:") return false;
+    }
+  }
+  return true;
 }
 
 // ── body ─────────────────────────────────────────────────────────────────────
@@ -428,21 +512,65 @@ function logsRangeAllowed(filter: Record<string, unknown>, chainId?: number, max
  * eth_call and eth_estimateGas exactly as the site sends them: a transaction object to a contract,
  * and at most a block number or tag. A third parameter (state or block overrides) is refused: it lets
  * a 200-byte request make the upstream build and return megabytes.
+ * On Ethereum mainnet (`chainId === 1`), targets are restricted to the protocol allowlist (including
+ * decoding Multicall3 inner targets) and calldata size / gas are bounded (`CRV-WEB-05`).
  */
-function callShapeAllowed(params: unknown[] | undefined, chainId?: number): boolean {
-  if (!params || params.length < 1 || params.length > 2) return false;
+function callDataHex(transaction: Record<string, unknown>): string | null {
+  const raw = transaction.data !== undefined ? transaction.data : transaction.input;
+  if (raw === undefined) return "0x";
+  if (typeof raw !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(raw)) return null;
+  if ((raw.length - 2) / 2 > RPC_PROXY_MAX_CALL_DATA_BYTES) return null;
+  return raw;
+}
+
+function multicall3TargetsAllowed(data: string, allowedCallAddresses: ReadonlySet<string>): boolean {
+  if (data.length < 10) return false;
+  try {
+    const decoded = decodeFunctionData({abi: multicall3Abi, data: data as Hex});
+    if (decoded.functionName === "aggregate3") {
+      const calls = decoded.args[0];
+      if (!Array.isArray(calls) || calls.length === 0 || calls.length > 64) return false;
+      return calls.every((c) => {
+        const t = c?.target?.toLowerCase();
+        return Boolean(t && t !== MULTICALL3_MAINNET && allowedCallAddresses.has(t));
+      });
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function callShapeRefusal(
+  params: unknown[] | undefined,
+  chainId?: number,
+  allowedCallAddresses?: ReadonlySet<string> | null,
+): JsonRpcError | null {
+  if (!params || params.length < 1 || params.length > 2) return {...ENTRY_REFUSALS.callShape};
   const [transaction, block] = params;
-  if (!isPlainObject(transaction)) return false;
-  if (Object.keys(transaction).some((key) => !CALL_TX_KEYS.has(key))) return false;
-  if (typeof transaction.to !== "string" || !ADDRESS.test(transaction.to)) return false;
+  if (!isPlainObject(transaction)) return {...ENTRY_REFUSALS.callShape};
+  if (Object.keys(transaction).some((key) => !CALL_TX_KEYS.has(key))) return {...ENTRY_REFUSALS.callShape};
+  if (typeof transaction.to !== "string" || !ADDRESS.test(transaction.to)) return {...ENTRY_REFUSALS.callShape};
+  if (transaction.data !== undefined && transaction.input !== undefined) return {...ENTRY_REFUSALS.callShape};
+  const hexData = callDataHex(transaction);
+  if (hexData === null) return {...ENTRY_REFUSALS.callShape};
   if (transaction.gas !== undefined) {
-    if (typeof transaction.gas !== "string" || !QUANTITY.test(transaction.gas)) return false;
-    if (BigInt(transaction.gas) > RPC_PROXY_MAX_CALL_GAS) return false;
+    if (typeof transaction.gas !== "string" || !QUANTITY.test(transaction.gas)) return {...ENTRY_REFUSALS.callShape};
+    if (BigInt(transaction.gas) > RPC_PROXY_MAX_CALL_GAS) return {...ENTRY_REFUSALS.callShape};
   }
-  if (params.length === 2) {
-    return isBlockSpec(block, chainId);
+  if (params.length === 2 && !isBlockSpec(block, chainId)) {
+    return {...ENTRY_REFUSALS.callShape};
   }
-  return true;
+  if (allowedCallAddresses) {
+    const target = transaction.to.toLowerCase();
+    if (!allowedCallAddresses.has(target)) {
+      return {...ENTRY_REFUSALS.callDisallowedTarget};
+    }
+    if (target === MULTICALL3_MAINNET && !multicall3TargetsAllowed(hexData, allowedCallAddresses)) {
+      return {...ENTRY_REFUSALS.callDisallowedTarget};
+    }
+  }
+  return null;
 }
 
 /** The ERC-1967 implementation slot: keccak256("eip1967.proxy.implementation") - 1. */
@@ -479,10 +607,50 @@ function defaultAllowedLogAddresses(chainId: number): ReadonlySet<string> | null
   return addresses;
 }
 
+function addJsonAddresses(out: Set<string>, raw: string | undefined, keys: readonly string[]): void {
+  if (!raw?.trim()) return;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!isPlainObject(parsed)) return;
+    for (const k of keys) {
+      const v = parsed[k];
+      if (typeof v === "string" && ADDRESS.test(v)) out.add(v.toLowerCase());
+    }
+  } catch {
+    // Ignore malformed optional deployment JSON here; route loaders enforce strict validation.
+  }
+}
+
+/** Mainnet Ethereum contract allowlist for eth_call / eth_estimateGas (`CRV-WEB-05`). */
+export function defaultAllowedCallAddresses(
+  chainId: number,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ReadonlySet<string> | null {
+  if (chainId !== 1) return null;
+  const addresses = new Set<string>(MAINNET_EXTRA_CALL_ADDRESSES);
+  for (const addr of Object.values(CONTRACTS)) {
+    if (typeof addr === "string" && ADDRESS.test(addr)) addresses.add(addr.toLowerCase());
+  }
+  addJsonAddresses(addresses, env.BASE_BUY_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+  addJsonAddresses(addresses, env.BASE_CORE_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
+  addJsonAddresses(addresses, env.BASE_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+  addJsonAddresses(addresses, env.BSC_REDEEM_DEPLOYMENT_JSON, ["composer"]);
+  addJsonAddresses(addresses, env.SOLANA_BRIDGE_BINDINGS_JSON, [
+    "ethereumShareAdapter",
+    "ethereumBuyComposer",
+    "ethereumRedeemComposer",
+  ]);
+  return addresses;
+}
+
 /** Null when the entry may be forwarded, otherwise its JSON-RPC refusal. Exported for the census. */
 export function rpcProxyEntryRefusal(
   entry: {method: string; params?: unknown[]},
-  options?: {allowedLogAddresses?: ReadonlySet<string> | null; chainId?: number},
+  options?: {
+    allowedLogAddresses?: ReadonlySet<string> | null;
+    allowedCallAddresses?: ReadonlySet<string> | null;
+    chainId?: number;
+  },
 ): JsonRpcError | null {
   const chainId = options?.chainId;
   if (!RPC_PROXY_ALLOWED_METHODS.has(entry.method)) return {...ENTRY_REFUSALS.methodNotFound};
@@ -514,7 +682,13 @@ export function rpcProxyEntryRefusal(
     return null;
   }
   if (entry.method === "eth_call" || entry.method === "eth_estimateGas") {
-    return callShapeAllowed(entry.params, chainId) ? null : {...ENTRY_REFUSALS.callShape};
+    const allowedCalls =
+      options?.allowedCallAddresses !== undefined
+        ? options.allowedCallAddresses
+        : chainId !== undefined
+          ? defaultAllowedCallAddresses(chainId)
+          : null;
+    return callShapeRefusal(entry.params, chainId, allowedCalls);
   }
   if (entry.method === "eth_getStorageAt" && !storageShapeAllowed(entry.params)) {
     return {...ENTRY_REFUSALS.storageShape};
@@ -586,17 +760,47 @@ export function rpcProxyUpstream(
 
 /**
  * Fragments of the upstream URL that must never appear in an answer: the whole URL, its host and
- * path, and every long path segment or query value (where providers put keys).
+ * path, every long path segment or query value, QuickNode subdomain tokens, and percent-encoded /
+ * JSON-escaped (`\/`) variants (`CRV-WEB-27`).
  */
+function addSecretVariants(out: Set<string>, raw: string): void {
+  const lower = raw.toLowerCase();
+  if (!lower) return;
+  out.add(lower);
+  const jsonEscaped = lower.replace(/\//g, "\\/");
+  if (jsonEscaped !== lower) out.add(jsonEscaped);
+  try {
+    const encoded = encodeURIComponent(raw).toLowerCase();
+    if (encoded && encoded !== lower) out.add(encoded);
+  } catch { /* Ignore invalid surrogate sequences. */ }
+}
+
 function urlSecrets(url: URL): string[] {
-  const secrets = new Set<string>([url.toString().toLowerCase(), `${url.host}${url.pathname}`.toLowerCase()]);
-  if (url.hostname.length >= 12) secrets.add(url.hostname.toLowerCase());
-  if (url.pathname.length >= 12) secrets.add(url.pathname.toLowerCase());
+  const secrets = new Set<string>();
+  addSecretVariants(secrets, url.toString());
+  addSecretVariants(secrets, `${url.host}${url.pathname}`);
+  if (url.hostname.length >= 12) addSecretVariants(secrets, url.hostname);
+  const firstLabel = url.hostname.split(".")[0] ?? "";
+  if (
+    firstLabel.length >= 12 ||
+    url.hostname.toLowerCase().endsWith(".quiknode.pro") ||
+    url.hostname.toLowerCase().endsWith(".quicknode.com")
+  ) {
+    if (firstLabel.length >= 6) addSecretVariants(secrets, firstLabel);
+  }
+  if (url.pathname.length >= 12) addSecretVariants(secrets, url.pathname);
   for (const segment of url.pathname.split("/")) {
-    if (segment.length >= 12) secrets.add(segment.toLowerCase());
+    if (segment.length >= 12) addSecretVariants(secrets, segment);
   }
   for (const value of url.searchParams.values()) {
-    if (value.length >= 12) secrets.add(value.toLowerCase());
+    if (value.length >= 12) addSecretVariants(secrets, value);
+  }
+  if (url.search.length > 1) {
+    for (const pair of url.search.slice(1).split("&")) {
+      const eq = pair.indexOf("=");
+      const rawVal = eq >= 0 ? pair.slice(eq + 1) : pair;
+      if (rawVal.length >= 12) addSecretVariants(secrets, rawVal);
+    }
   }
   return [...secrets];
 }
@@ -712,11 +916,82 @@ type ChainVerdict =
 
 const settledChains = new Map<string, {verdict: "verified" | "mismatch"; at: number}>();
 const pendingChains = new Map<string, Promise<ChainVerdict>>();
+const rpcProxyRateBuckets = new Map<string, number[]>();
 
-/** Clears the per-instance chain-check memory. Tests only. */
+function rightmostIp(header: string | null): string | undefined {
+  if (!header) return undefined;
+  const parts = header.split(",");
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const trimmed = parts[i]?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+function rpcProxyClientKey(request: Request, env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const clean = (v: string) => v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 128);
+  if (env.VERCEL === "1") {
+    return (
+      clean(
+        rightmostIp(request.headers.get("x-vercel-forwarded-for")) ??
+          rightmostIp(request.headers.get("x-real-ip")) ??
+          rightmostIp(request.headers.get("x-forwarded-for")) ??
+          "",
+      ) || "unknown"
+    );
+  }
+  if (env.TRUST_PROXY_HEADERS === "true") {
+    return (
+      clean(
+        rightmostIp(request.headers.get("x-forwarded-for")) ??
+          rightmostIp(request.headers.get("x-real-ip")) ??
+          "",
+      ) || "local"
+    );
+  }
+  return "local";
+}
+
+export function checkRpcProxyRateLimit(
+  request: Request,
+  maxPerMinute: number,
+  now = Date.now(),
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): {allowed: boolean; retryAfterSec: number} {
+  const clientKey = rpcProxyClientKey(request, env);
+  const cutoff = now - RPC_PROXY_RATE_LIMIT_WINDOW_MS;
+  if (!rpcProxyRateBuckets.has(clientKey) && rpcProxyRateBuckets.size >= RPC_PROXY_RATE_MAX_BUCKETS) {
+    let swept = 0;
+    for (const [k, ts] of rpcProxyRateBuckets) {
+      if (swept++ >= 64) break;
+      if (ts.length === 0 || ts[ts.length - 1]! <= cutoff) rpcProxyRateBuckets.delete(k);
+      else break;
+    }
+    if (rpcProxyRateBuckets.size >= RPC_PROXY_RATE_MAX_BUCKETS) {
+      const oldestKey = rpcProxyRateBuckets.keys().next().value;
+      if (oldestKey !== undefined) rpcProxyRateBuckets.delete(oldestKey);
+    }
+  }
+  const history = (rpcProxyRateBuckets.get(clientKey) ?? []).filter((ts) => ts > cutoff);
+  rpcProxyRateBuckets.delete(clientKey);
+  if (history.length >= maxPerMinute) {
+    rpcProxyRateBuckets.set(clientKey, history);
+    const oldest = history[0]!;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((oldest + RPC_PROXY_RATE_LIMIT_WINDOW_MS - now) / 1000)),
+    };
+  }
+  history.push(now);
+  rpcProxyRateBuckets.set(clientKey, history);
+  return {allowed: true, retryAfterSec: 0};
+}
+
+/** Clears the per-instance chain-check and fallback rate-limit memory. Tests only. */
 export function resetRpcProxyStateForTests(): void {
   settledChains.clear();
   pendingChains.clear();
+  rpcProxyRateBuckets.clear();
 }
 
 async function probeChain(upstream: string, chainId: number, timeoutMs: number): Promise<ChainVerdict> {
@@ -845,11 +1120,17 @@ export type RpcProxyOptions = {
   probeTimeoutMs?: number;
   /** Contract allowlist for eth_getLogs (defaults to protocol contracts + Morpho Blue on mainnet). */
   allowedLogAddresses?: ReadonlySet<string> | null;
+  /** Contract allowlist for eth_call / eth_estimateGas (defaults to protocol + DEX + Morpho + bridge contracts on mainnet). */
+  allowedCallAddresses?: ReadonlySet<string> | null;
+  /** In-process per-IP fallback rate limit per minute (defaults to RPC_PROXY_DEFAULT_RATE_LIMIT_MAX). */
+  rateLimitMaxPerMinute?: number;
 };
 
 export async function handleRpcProxyRequest(request: Request, options: RpcProxyOptions = {}): Promise<Response> {
   if (request.method !== "POST") return failure("methodNotAllowed");
   if (!rpcProxyOriginAllowed(request)) return failure("foreignOrigin");
+  const rateLimit = checkRpcProxyRateLimit(request, options.rateLimitMaxPerMinute ?? RPC_PROXY_DEFAULT_RATE_LIMIT_MAX);
+  if (!rateLimit.allowed) return failure("proxyRateLimited", undefined, rateLimit.retryAfterSec);
 
   const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/json") return failure("notJson");
@@ -890,9 +1171,13 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     options.allowedLogAddresses !== undefined
       ? options.allowedLogAddresses
       : defaultAllowedLogAddresses(chainId);
+  const allowedCallAddresses =
+    options.allowedCallAddresses !== undefined
+      ? options.allowedCallAddresses
+      : defaultAllowedCallAddresses(chainId);
   let fullBlockCount = 0;
   const refusals = entries.map((entry) => {
-    const refusal = rpcProxyEntryRefusal(entry, {allowedLogAddresses, chainId});
+    const refusal = rpcProxyEntryRefusal(entry, {allowedLogAddresses, allowedCallAddresses, chainId});
     if (refusal) return refusal;
     if (entry.method === "eth_getBlockByNumber" && entry.params?.[1] === true) {
       fullBlockCount += 1;
@@ -902,7 +1187,22 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   if (fullBlockCount > RPC_PROXY_MAX_FULL_BLOCKS_PER_BATCH) {
     return failure("tooManyFullBlocks", {entries, refusals, asBatch});
   }
-  const admitted = entries.filter((_, index) => refusals[index] === null);
+  const DEFAULT_MAINNET_CALL_GAS = `0x${RPC_PROXY_MAX_CALL_GAS.toString(16)}`;
+  const admitted = entries
+    .filter((_, index) => refusals[index] === null)
+    .map((entry) => {
+      if (
+        chainId === 1 &&
+        (entry.method === "eth_call" || entry.method === "eth_estimateGas") &&
+        entry.params &&
+        isPlainObject(entry.params[0]) &&
+        entry.params[0].gas === undefined
+      ) {
+        const nextParams = [{...entry.params[0], gas: DEFAULT_MAINNET_CALL_GAS}, ...entry.params.slice(1)];
+        return {...entry, params: nextParams};
+      }
+      return entry;
+    });
   let outcomes = new Map<number, {result: unknown} | {error: JsonRpcError}>();
 
   if (admitted.length > 0) {

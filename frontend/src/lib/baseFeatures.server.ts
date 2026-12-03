@@ -33,7 +33,7 @@ import {
 import {BRIDGE_RESPONSE_HEADERS, BridgeUnavailable, bridgeFetch} from "./bscBuy.server";
 import type {BridgeReader} from "./bscBuyQuote";
 import type {CurvePoolDescriptor} from "./curvePoolQuote";
-import {readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
+import {BASE_READ_SELECTORS} from "./baseWalletRpc.server";
 import {rpcProxyOriginAllowed} from "./rpcProxy.server";
 import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 
@@ -353,45 +353,70 @@ export function loadBaseMorphoConfig(env: Env = process.env): BaseMorphoServerCo
   return {...base, market, launch: baseMarketLaunch(env)};
 }
 
-/** Allowlisted Base read targets for enabled Base features only (never an arbitrary Base RPC proxy). */
-export function loadBaseReadTargets(env: Env = process.env): {config: BaseCoreBaseConfig; targets: Address[]} {
+/** Allowlisted Base read targets & per-target selector allowlists for enabled Base features only (`CRV-WEB-06`). */
+export function loadBaseReadTargets(env: Env = process.env): {
+  config: BaseCoreBaseConfig;
+  targets: Address[];
+  selectorsByTarget: ReadonlyMap<string, ReadonlySet<string>>;
+} {
   const targets = new Set<Address>();
+  const selectorsByTarget = new Map<string, Set<string>>();
+  const addTarget = (addr: Address, selectors: ReadonlySet<string>) => {
+    targets.add(addr);
+    const key = addr.toLowerCase();
+    const existing = selectorsByTarget.get(key) ?? new Set<string>();
+    for (const s of selectors) existing.add(s);
+    selectorsByTarget.set(key, existing);
+  };
   let config: BaseCoreBaseConfig | null = null;
   try {
     const buy = loadBaseBuyTrackingConfig(env);
     config ??= buy;
-    for (const addr of [BASE_BRIDGE.baseUsdc, BASE_BRIDGE.tokenMessengerV2, BASE_BRIDGE.messageTransmitterV2, buy.bindings.oft]) {
-      targets.add(addr);
-    }
+    addTarget(BASE_BRIDGE.baseUsdc, BASE_READ_SELECTORS.usdc);
+    addTarget(BASE_BRIDGE.tokenMessengerV2, BASE_READ_SELECTORS.tokenMessengerV2);
+    addTarget(BASE_BRIDGE.messageTransmitterV2, BASE_READ_SELECTORS.messageTransmitterV2);
+    addTarget(buy.bindings.oft, BASE_READ_SELECTORS.oft);
   } catch { /* Off or unconfigured. */ }
   try {
     const redeem = loadBaseRedeemTrackingConfig(env);
     config ??= redeem;
-    for (const addr of [BASE_BRIDGE.baseUsdc, BASE_BRIDGE.messageTransmitterV2, redeem.bindings.oft]) {
-      targets.add(addr);
-    }
+    addTarget(BASE_BRIDGE.baseUsdc, BASE_READ_SELECTORS.usdc);
+    addTarget(BASE_BRIDGE.messageTransmitterV2, BASE_READ_SELECTORS.messageTransmitterV2);
+    addTarget(redeem.bindings.oft, BASE_READ_SELECTORS.oft);
   } catch { /* Off or unconfigured. */ }
   try {
     const morpho = loadBaseMorphoConfig(env);
     config ??= morpho;
-    for (const addr of baseMorphoReadTargets(morpho.market)) targets.add(addr);
+    for (const addr of baseMorphoReadTargets(morpho.market)) {
+      const lower = addr.toLowerCase();
+      if (lower === BASE_BRIDGE.baseUsdc.toLowerCase()) addTarget(addr, BASE_READ_SELECTORS.usdc);
+      else if (lower === BASE_BRIDGE.morphoBlue.toLowerCase()) addTarget(addr, BASE_READ_SELECTORS.morphoBlue);
+      else if (lower === BASE_BRIDGE.baseAdaptiveCurveIrm.toLowerCase()) addTarget(addr, BASE_READ_SELECTORS.irm);
+      else if (lower === morpho.market.susdfr.toLowerCase()) addTarget(addr, BASE_READ_SELECTORS.oft);
+      else addTarget(addr, BASE_READ_SELECTORS.oracle);
+    }
   } catch { /* Off or unconfigured. */ }
   if (!config) throw new BridgeUnavailable("Base reads are unavailable.");
   // Include optional Phase-2 Base Curve pool & adapter whenever any Base feature is active
   // (e.g. redeem-only deployments serving instant Curve sells via optionalBaseCurveDescriptor).
   const curve = optionalBaseCurveDescriptor(env);
   if (curve) {
-    targets.add(curve.pool);
-    targets.add(curve.adapter);
+    addTarget(curve.pool, BASE_READ_SELECTORS.curvePool);
+    addTarget(curve.adapter, BASE_READ_SELECTORS.curveAdapter);
   }
-  return {config, targets: [...targets]};
+  return {config, targets: [...targets], selectorsByTarget};
 }
 
 /** Access gate for `/api/base/rpc` and `/api/base/read` (`WEB-A01`): active only when a Base feature is enabled and `BASE_RPC_URL` is configured. */
-export function loadBaseReadAccess(env: Env = process.env): {config: BaseCoreBaseConfig; baseRpc: string; targets: Address[]} {
-  const {config, targets} = loadBaseReadTargets(env);
+export function loadBaseReadAccess(env: Env = process.env): {
+  config: BaseCoreBaseConfig;
+  baseRpc: string;
+  targets: Address[];
+  selectorsByTarget: ReadonlyMap<string, ReadonlySet<string>>;
+} {
+  const {config, targets, selectorsByTarget} = loadBaseReadTargets(env);
   if (!config.baseRpc) throw new BridgeUnavailable("Base reads are unavailable.");
-  return {config, baseRpc: config.baseRpc, targets};
+  return {config, baseRpc: config.baseRpc, targets, selectorsByTarget};
 }
 
 const verifiedBaseChainByUrl = new Set<string>();
@@ -536,9 +561,9 @@ export function baseCurveDescriptorFromBindings(bindings: BaseBridgeBindings): C
   };
 }
 
-/** Optional Phase-2 Base Curve pool descriptor for `/api/base/redeem/quote` (null in Phase 1 or when BASE_CURVE_ENABLED=false). */
+/** Optional Phase-2 Base Curve pool descriptor for `/api/base/redeem/quote` (strictly opt-in: `BASE_CURVE_ENABLED === "true"`). */
 export function optionalBaseCurveDescriptor(env: Env = process.env): CurvePoolDescriptor | null {
-  if (env.BASE_CURVE_ENABLED === "false") return null;
+  if (env.BASE_CURVE_ENABLED !== "true") return null;
   try {
     const full = loadBaseBridgeBase(env);
     return baseCurveDescriptorFromBindings(full.bindings);
@@ -581,25 +606,6 @@ export async function readEthCctpNonceUsed(ethRpcUrl: string, nonce: Hex, signal
     args: [nonce],
   });
   return used !== 0n;
-}
-
-/** Reads Ethereum LMV & reserve-loss exit freeze state for Base panels (`SIM-ORACLE-LMV-01` / `WEB-D02`). */
-export async function readBaseEthereumSettlementFreeze(ethRpcUrl: string, signal?: AbortSignal): Promise<SettlementFreeze> {
-  await ensureBaseRpcChainId(ethRpcUrl, BASE_BRIDGE.ethereumChain, signal);
-  const client = createBaseEthRpcClient(ethRpcUrl, signal);
-  const block = await client.getBlockNumber();
-  const reader: BridgeReader = {
-    chainId: BASE_BRIDGE.ethereumChain,
-    block: async (blockNumber?: bigint) => {
-      const b = await client.getBlock(blockNumber !== undefined ? {blockNumber} : {});
-      return {number: b.number, hash: b.hash, timestamp: b.timestamp};
-    },
-    read: <T,>(address: Address, abi: Parameters<BridgeReader["read"]>[1], functionName: string, args: readonly unknown[], blockNumber: bigint) =>
-      client.readContract({address, abi, functionName, args, blockNumber} as never) as Promise<T>,
-    code: (address, blockNumber) => client.getCode({address, blockNumber}),
-    storage: (address, slot, blockNumber) => client.getStorageAt({address, slot, blockNumber}),
-  };
-  return readSettlementFreeze(reader, block);
 }
 
 export type BaseIrisStatus =
@@ -716,6 +722,9 @@ function validateIrisMessageEntry(
   const hookData = (byteLen > CCTP_MIN_BURN_MESSAGE_BYTES
     ? `0x${messageHex.slice(2 + CCTP_MIN_BURN_MESSAGE_BYTES * 2).toLowerCase()}`
     : "0x") as Hex;
+  const minFin = u32At(messageHex, 140);
+  const maxFee = BigInt(wordAt(messageHex, 280));
+  const feeExecuted = BigInt(wordAt(messageHex, 312));
   if (
     u32At(messageHex, 0) !== 1 ||
     u32At(messageHex, 4) !== sourceDomain ||
@@ -726,7 +735,9 @@ function validateIrisMessageEntry(
     wordAt(messageHex, 76) !== messengerWord ||
     (sourceDomain === 0 && !ZERO_HASH.test(destinationCaller)) ||
     wordAt(messageHex, 152) !== burnTokenWord ||
-    amount === 0n
+    amount === 0n ||
+    maxFee >= amount ||
+    feeExecuted > maxFee
   ) {
     throw new BridgeUnavailable("Circle Iris V2 message header did not match expected CCTP V2 domains.");
   }
@@ -734,16 +745,11 @@ function validateIrisMessageEntry(
     if (byteLen !== CCTP_MIN_BURN_MESSAGE_BYTES) {
       throw new BridgeUnavailable("Circle Iris V2 redeem message carried unexpected hookData.");
     }
-    const minFin = u32At(messageHex, 140);
-    const maxFee = BigInt(wordAt(messageHex, 280));
-    const feeExecuted = BigInt(wordAt(messageHex, 312));
     if (
       ZERO_HASH.test(wordAt(messageHex, 184)) ||
       (minFin !== BASE_BRIDGE.cctpFastFinality && minFin !== BASE_BRIDGE.cctpStandardFinality) ||
       (finalityThresholdExecuted !== BASE_BRIDGE.cctpFastFinality && finalityThresholdExecuted !== BASE_BRIDGE.cctpStandardFinality) ||
-      finalityThresholdExecuted < minFin ||
-      maxFee >= amount ||
-      feeExecuted > maxFee
+      finalityThresholdExecuted < minFin
     ) {
       throw new BridgeUnavailable("Circle Iris V2 redeem message burn bounds failed validation.");
     }
@@ -780,11 +786,12 @@ function normalizeClientKey(value: string): string {
 }
 
 /**
- * Per-client rate-limit key (`WEB-E04`):
+ * Per-client rate-limit key (`WEB-E04`, `CRV-WEB-24`):
  * - On Vercel (`VERCEL === "1"`): prefers `x-vercel-forwarded-for`, falling back to `x-real-ip` and then
  *   rightmost `x-forwarded-for` so a missing `x-vercel-forwarded-for` header cannot collapse unrelated callers
  *   into a single global `"unknown"` bucket.
- * - Off Vercel: uses rightmost `x-forwarded-for` or `x-real-ip`, falling back to `"local"`.
+ * - Off Vercel: only trusts `x-forwarded-for` / `x-real-ip` when `TRUST_PROXY_HEADERS === "true"`; otherwise
+ *   returns `"local"` so untrusted callers cannot spoof arbitrary rate-limit buckets.
  */
 export function baseStatusClientKey(
   request: Request,
@@ -798,11 +805,14 @@ export function baseStatusClientKey(
         ?? "",
     ) || "unknown";
   }
-  return normalizeClientKey(
-    rightmostHeaderValue(request.headers.get("x-forwarded-for"))
-      ?? rightmostHeaderValue(request.headers.get("x-real-ip"))
-      ?? "",
-  ) || "local";
+  if (env.TRUST_PROXY_HEADERS === "true") {
+    return normalizeClientKey(
+      rightmostHeaderValue(request.headers.get("x-forwarded-for"))
+        ?? rightmostHeaderValue(request.headers.get("x-real-ip"))
+        ?? "",
+    ) || "local";
+  }
+  return "local";
 }
 
 export function checkBaseRedeemStatusRateLimit(

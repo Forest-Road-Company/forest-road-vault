@@ -102,7 +102,7 @@ describe("Base surfaces default-OFF gating, response validation, and NetworkBann
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (init?.signal) signals.push(init.signal);
       const url = String(input);
-      if (url === "/api/base/buy") return new Response(JSON.stringify({ok: true, bindings, primaryMintEnabled: true}), {status: 200});
+      if (url === "/api/base/buy") return new Response(JSON.stringify({ok: true, bindings, primaryMintEnabled: true, curveEnabled: true}), {status: 200});
       if (url === "/api/base/redeem") return new Response(JSON.stringify({ok: true, bindings, redeem: {composer: A7}}), {status: 200});
       if (url === "/api/base/morpho") {
         // String "false" must NOT coerce to truthy OPEN!

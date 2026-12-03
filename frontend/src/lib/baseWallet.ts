@@ -272,10 +272,19 @@ export async function waitBaseReceipt(
       continue;
     }
     if (receipt && typeof receipt === "object") {
-      if (typeof receipt.transactionHash === "string" && receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) {
+      if (
+        typeof receipt.transactionHash !== "string" ||
+        !HEX_HASH.test(receipt.transactionHash) ||
+        receipt.transactionHash.toLowerCase() !== tx.toLowerCase()
+      ) {
         throw new Error("Receipt transaction hash mismatch.");
       }
-      if (typeof receipt.blockNumber === "string" && HEX_UINT.test(receipt.blockNumber)) {
+      if (
+        typeof receipt.blockNumber === "string" &&
+        HEX_UINT.test(receipt.blockNumber) &&
+        typeof receipt.blockHash === "string" &&
+        HEX_HASH.test(receipt.blockHash)
+      ) {
         const bn = BigInt(receipt.blockNumber);
         let headRaw: unknown;
         try {
@@ -288,21 +297,19 @@ export async function waitBaseReceipt(
           const head = BigInt(headRaw);
           if (head + 1n >= bn + confirmations) {
             // Reorg check: verify the receipt's block hash is still canonical on Base.
-            if (typeof receipt.blockHash === "string" && HEX_HASH.test(receipt.blockHash)) {
-              let canon: {hash?: string} | null = null;
-              try {
-                canon = (await readRpc({
-                  method: "eth_getBlockByNumber",
-                  params: [receipt.blockNumber, false],
-                })) as {hash?: string} | null;
-              } catch {
-                await sleep(pollMs);
-                continue;
-              }
-              if (!canon || typeof canon.hash !== "string" || canon.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
-                await sleep(pollMs);
-                continue;
-              }
+            let canon: {hash?: string} | null = null;
+            try {
+              canon = (await readRpc({
+                method: "eth_getBlockByNumber",
+                params: [receipt.blockNumber, false],
+              })) as {hash?: string} | null;
+            } catch {
+              await sleep(pollMs);
+              continue;
+            }
+            if (!canon || typeof canon.hash !== "string" || canon.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
+              await sleep(pollMs);
+              continue;
             }
             return receipt.status === "0x1" || receipt.status === "0x01" ? "success" : "reverted";
           }

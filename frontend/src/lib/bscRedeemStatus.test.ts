@@ -139,14 +139,15 @@ describe("delivery on BNB Chain", () => {
     const first = await readRedeemStatus(c.config, byGuid, c.r);
     expect(first.delivery).toBeNull();
     expect(first.cursor.completionBlock).toBeUndefined();
-    expect(first.cursor.ethFrom).toBe(1_001n);
+    // CRV-WEB-23: ETH_FINALITY_LAG = 2n keeps the resumed cursor safely behind unconfirmed head blocks.
+    expect(first.cursor.ethFrom).toBe(999n);
     expect(displayPhase(first)).toBe("completed-market");
     c.logs.push(completion(950n, true));
     const second = await readRedeemStatus(c.config, {...byGuid, cursor: {}}, c.r);
     expect(second.cursor.completionBlock).toBe(950n);
     expect(second.cursor.bscFrom).toBeDefined();
-    // The second read scanned to the head without a receipt; the next blocks bring it.
-    expect(second.cursor.bscFrom).toBe(c.bsc.head.number + 1n);
+    // CRV-WEB-23: BSC_FINALITY_LAG = 15n keeps the resumed cursor behind shallow BSC reorgs.
+    expect(second.cursor.bscFrom).toBe(c.bsc.head.number - 15n + 1n);
     c.bsc.head = {...c.bsc.head, number: c.bsc.head.number + 50n};
     c.logs.push(received(second.cursor.bscFrom! + 3n));
     const third = await readRedeemStatus(c.config, {...byGuid, cursor: second.cursor}, c.r);

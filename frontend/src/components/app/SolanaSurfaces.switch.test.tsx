@@ -66,6 +66,7 @@ describe("Solana UI surfaces default-OFF gating and dual-venue Fluid disclosure"
           ok: true,
           markets: {
             susdfrMint: testSolanaKey(1),
+            rateReceiverProgram: testSolanaKey(10),
             rateStatePda: testSolanaKey(2),
             kamino: {
               lendingMarket: testSolanaKey(3),

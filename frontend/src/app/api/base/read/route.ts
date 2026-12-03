@@ -36,7 +36,7 @@ export async function POST(request: Request) {
 
   let read: ReturnType<typeof validateBaseReadRequest>;
   try {
-    read = validateBaseReadRequest(await readBridgeBody(request), access.targets);
+    read = validateBaseReadRequest(await readBridgeBody(request), access.targets, access.selectorsByTarget);
   } catch {
     return Response.json({error: "Invalid Base read request."}, {status: 400, headers: BRIDGE_RESPONSE_HEADERS});
   }
