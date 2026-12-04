@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {inspect} from "node:util";
+import {toFunctionSelector} from "viem";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT} from "./route";
 import {
@@ -11,6 +12,7 @@ import {
   RPC_PROXY_MAX_UPSTREAM_BYTES,
   RPC_PROXY_RESPONSE_TOO_BIG,
   resetRpcProxyStateForTests,
+  rpcProxyEntryRefusal,
 } from "@/lib/rpcProxy.server";
 import {RPC_PROXY_MAX_BATCH, RPC_PROXY_MAX_BODY_BYTES} from "@/lib/rpcProxyShared";
 import {CONTRACTS} from "@/config/contracts";
@@ -1317,5 +1319,27 @@ describe("the response size budget (a Vercel Function body is capped at 4.5 MB)"
     const text = await response.text();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(RPC_PROXY_MAX_RESPONSE_BYTES);
     expect(JSON.parse(text)).toEqual({jsonrpc: "2.0", id: 1, error: tooBig});
+  });
+
+  it("admits Stage 2 ConservativeExitImpairmentSource view selectors on mainnet and refuses other selectors", () => {
+    const stage2Source = "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC";
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: stage2Source, data: toFunctionSelector("pendingSeniorImpairment()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: stage2Source, data: toFunctionSelector("performanceFeeImpairment()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: stage2Source, data: toFunctionSelector("owner()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
   });
 });

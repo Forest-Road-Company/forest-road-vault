@@ -77,6 +77,8 @@ const ETH_USDC_MAINNET = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const ETH_USDT_MAINNET = "0xdac17f958d2ee523a2206206994597c13d831ec7";
 const ETH_USDFR_MAINNET = "0xcc07e7c4e5e35affd47b351e420a22c667d7f83d";
 const ETH_SUSDFR_MAINNET = "0xaf559d1d59b33ca4b950ab2091372af8a773e234";
+/** LMV Stage 2 ConservativeExitImpairmentSource installed on `sUSDfr.impairmentSource()` at cutover. */
+const CONSERVATIVE_EXIT_IMPAIRMENT_SOURCE_MAINNET = "0x43854ee26d293d9f5e4b01045ed4c2013964e8cc";
 
 /** Forest Road's USDC/sUSDfr Morpho Blue market ID; Morpho Blue eth_getLogs must pin topics[1] to this market. */
 export const RPC_PROXY_MORPHO_MARKET_ID =
@@ -129,6 +131,7 @@ const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
   V2_ROUTER_MAINNET,
   TOKEN_MESSENGER_V2_MAINNET,
   MESSAGE_TRANSMITTER_V2_MAINNET,
+  CONSERVATIVE_EXIT_IMPAIRMENT_SOURCE_MAINNET,
   ...MAINNET_BRIDGE_CALL_ADDRESSES,
 ];
 
@@ -1179,6 +1182,7 @@ function buildProtocolSelectorMap(
     map.set(V2_FACTORY_MAINNET, V2_FACTORY_SELECTORS);
     map.set(TOKEN_MESSENGER_V2_MAINNET, TOKEN_MESSENGER_SELECTORS);
     map.set(MESSAGE_TRANSMITTER_V2_MAINNET, MESSAGE_TRANSMITTER_SELECTORS);
+    map.set(CONSERVATIVE_EXIT_IMPAIRMENT_SOURCE_MAINNET, PROTOCOL_CONTRACT_SELECTORS.AssessedImpairmentSource);
     const bridgeAddrs = new Set<string>(MAINNET_BRIDGE_CALL_ADDRESSES);
     addJsonAddresses(bridgeAddrs, env.BASE_BUY_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
     addJsonAddresses(bridgeAddrs, env.BASE_CORE_DEPLOYMENT_JSON, ["adapter", "buyComposer", "depositComposer"]);
