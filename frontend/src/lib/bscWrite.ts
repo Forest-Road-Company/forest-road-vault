@@ -48,7 +48,12 @@ export async function assertBscAligned(provider: BscProvider, read: Pick<PublicC
 /** eth_call from the account; a revert throws with its data intact so callers can decode it. */
 export async function simulateBscCall(read: Pick<PublicClient, "call">, account: Address, call: BscCall): Promise<Hex> {
   const result = await read.call({account, to: call.to, data: call.data, value: call.value});
-  return result.data ?? "0x";
+  // CRV-FC4-04: Match baseWallet.ts strict-hex validation; never coerce null/undefined to "0x" or return odd-length hex.
+  const data = result?.data;
+  if (typeof data !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(data)) {
+    throw new Error("BNB Chain simulation returned a malformed response. No wallet request was opened.");
+  }
+  return data as Hex;
 }
 
 /** Exactly one wallet method; an ambiguous broadcast stays unknown rather than being retried. */
@@ -84,7 +89,11 @@ export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "ge
       const [head, block] = await Promise.all([read.getBlockNumber({cacheTime: 0}), read.getBlock({blockNumber: receipt.blockNumber})]);
       if (signal?.aborted) throw new Error("Receipt polling aborted.");
       consecutiveErrors = 0;
-      if (block.hash === receipt.blockHash && head + 1n >= receipt.blockNumber + confirmations && (receipt.status === "success" || receipt.status === "reverted")) return receipt.status;
+      const sameBlockHash =
+        typeof block.hash === "string" &&
+        typeof receipt.blockHash === "string" &&
+        block.hash.toLowerCase() === receipt.blockHash.toLowerCase();
+      if (sameBlockHash && head + 1n >= receipt.blockNumber + confirmations && (receipt.status === "success" || receipt.status === "reverted")) return receipt.status;
     } catch (error) {
       if (signal?.aborted) throw new Error("Receipt polling aborted.");
       if (error instanceof ReceiptIntegrityError) throw error;

@@ -77,6 +77,53 @@ export function sharePricesConsistent(a: bigint, b: bigint, maxDeviationBps = 2_
   return (hi - lo) * 10_000n <= hi * maxDeviationBps;
 }
 
+/**
+ * CRV-FC4-02: Fail CLOSED on any present Stargate buy quote whose implied share price truncates to
+ * `0n` or lies outside the sUSDfr NAV corridor (discarding the corrupted quote before ranking), and
+ * independently cross-check BOTH `stake` and `direct` against Curve's `oracleRate18`.
+ */
+export function validateBscBuySmartQuotes<
+  TCurve extends {oracleRate18: bigint},
+  TStargate extends {quotedUsdc: bigint; expectedBscShares: bigint},
+>(quotes: {curve: TCurve | null; direct: TStargate | null; stake: TStargate | null}): {
+  curve: TCurve | null;
+  direct: TStargate | null;
+  stake: TStargate | null;
+  refSharePrice18: bigint;
+} {
+  const checkedStargate = (q: TStargate | null): {quote: TStargate | null; implied: bigint | null} => {
+    if (!q) return {quote: null, implied: null};
+    if (q.quotedUsdc <= 0n || q.expectedBscShares <= 0n) return {quote: null, implied: null};
+    const implied = (q.quotedUsdc * 10n ** 30n) / q.expectedBscShares;
+    if (implied <= 0n || !isValidSharePriceUsd18(implied)) return {quote: null, implied: null};
+    return {quote: q, implied};
+  };
+  const stakeChecked = checkedStargate(quotes.stake);
+  const directChecked = checkedStargate(quotes.direct);
+  if (quotes.curve) {
+    if (stakeChecked.implied !== null && !sharePricesConsistent(quotes.curve.oracleRate18, stakeChecked.implied, 2_500n)) {
+      throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
+    }
+    if (directChecked.implied !== null && !sharePricesConsistent(quotes.curve.oracleRate18, directChecked.implied, 2_500n)) {
+      throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
+    }
+  } else if (
+    stakeChecked.implied !== null &&
+    directChecked.implied !== null &&
+    !sharePricesConsistent(stakeChecked.implied, directChecked.implied, 2_500n)
+  ) {
+    throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
+  }
+  const refSharePrice18 =
+    quotes.curve?.oracleRate18 ?? stakeChecked.implied ?? directChecked.implied ?? 10n ** 18n;
+  return {
+    curve: quotes.curve,
+    direct: directChecked.quote,
+    stake: stakeChecked.quote,
+    refSharePrice18,
+  };
+}
+
 /** Within 5 bps (0.05%) net USD efficiency, prefer an instant local swap over an async cross-chain route. */
 export const INSTANT_TIE_BREAK_BPS = 5n;
 /** Above 25% of a Curve pool's output-side liquidity, surface a pool-depth warning. */

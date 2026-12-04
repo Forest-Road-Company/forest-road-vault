@@ -176,13 +176,39 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
   const ETH_FINALITY_LAG = 2n;
   const BSC_FINALITY_LAG = 15n;
   if (c.completionBlock === undefined && c.bscFrom === undefined) {
-    const topics = [[toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])], guid] as const;
+    const completionTopics = [toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])] as const;
+    const completionTopicSet = new Set(completionTopics.map(t => t.toLowerCase()));
+    const topics = [completionTopics, guid] as const;
     let from = c.ethFrom ?? ethStart;
     const safeEthHead = ethHead > ETH_FINALITY_LAG ? ethHead - ETH_FINALITY_LAG : 0n;
     for (let i = 0; i < 4 && from <= ethHead; i++) {
       const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
       const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
-      if (logs.length) {c.completionBlock = logs[0].blockNumber; break;}
+      const matching = logs.filter(
+        l =>
+          l.topics[0] !== undefined &&
+          completionTopicSet.has(l.topics[0].toLowerCase()) &&
+          l.topics[1]?.toLowerCase() === guid.toLowerCase(),
+      );
+      const finalizedHit = matching
+        .filter(l => l.blockNumber <= safeEthHead)
+        .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];
+      if (finalizedHit) {
+        c.completionBlock = finalizedHit.blockNumber;
+        break;
+      }
+      if (matching.length > 0) {
+        // CRV-FC4-08: Wait for ETH_FINALITY_LAG (`safeEthHead`) before committing `completionBlock`
+        // so a shallow Ethereum reorg cannot permanently skew `bscFrom` past canonical BSC delivery.
+        const earliestUnfinalized = matching.reduce(
+          (min, l) => (l.blockNumber < min ? l.blockNumber : min),
+          matching[0].blockNumber,
+        );
+        const safeResume = safeEthHead + 1n;
+        const clamped = earliestUnfinalized < safeResume ? earliestUnfinalized : safeResume;
+        c.ethFrom = c.ethFrom !== undefined && c.ethFrom > clamped ? c.ethFrom : clamped;
+        return;
+      }
       from = to + 1n;
     }
     if (c.completionBlock === undefined) {
@@ -203,9 +229,11 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const from: bigint = cursor;
     const to: bigint = from + BSC_LOG_WINDOW - 1n < head ? from + BSC_LOG_WINDOW - 1n : head;
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
-    // CRV-FC3-07: Prefer finalized matching OFTReceived logs (`blockNumber <= safeBscHead`) over
-    // unfinalized hits in the same window so RPC log ordering can never skip a finalized delivery.
-    const matching = logs.filter(l => l.topics[1]?.toLowerCase() === returnGuid.toLowerCase());
+    // CRV-FC3-07 / CRV-FC4-08: Assert topics[0] matches OFTReceived and prefer finalized logs
+    // (`blockNumber <= safeBscHead`) over unfinalized hits in the same window.
+    const matching = logs.filter(
+      l => l.topics[0]?.toLowerCase() === topic0.toLowerCase() && l.topics[1]?.toLowerCase() === returnGuid.toLowerCase(),
+    );
     const finalizedHit = matching
       .filter(l => l.blockNumber <= safeBscHead)
       .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];

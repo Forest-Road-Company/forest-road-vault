@@ -198,21 +198,24 @@ export function assertBaseCctpBuyQuote(
       same(q.composer, expectedComposer) &&
       q.amountUsdc === input.amountUsdc &&
       q.maxFeeUsdc === expectedMaxFee &&
+      q.netUsdc > 0n &&
       q.netUsdc === input.amountUsdc - expectedMaxFee &&
       q.minFinalityThreshold === expectedFinality &&
       q.slippageBps === input.slippageBps &&
       q.expectedShares24 > 0n &&
+      q.expectedBaseShares18 > 0n &&
       q.expectedBaseShares18 === baseSharesFromEthereum(q.expectedShares24) &&
       isValidSharePriceUsd18(q.sharePriceUsd18),
     "The Base quote no longer matches the selected wallet, deployment, or amount.",
   );
-  if (q.netUsdc >= 10_000_000n && q.expectedBaseShares18 > 0n) {
-    const impliedSharePrice18 = (q.netUsdc * 10n ** 30n) / q.expectedBaseShares18;
-    requireThat(
+  // CRV-FC4-03: enforce implied USDC-to-sUSDfr share-price consistency unconditionally (no $10 cutoff
+  // and no expectedBaseShares18 === 0n bypass) so small-amount quotes cannot evade NAV bounds.
+  const impliedSharePrice18 = (q.netUsdc * 10n ** 30n) / q.expectedBaseShares18;
+  requireThat(
+    isValidSharePriceUsd18(impliedSharePrice18) &&
       sharePricesConsistent(q.sharePriceUsd18, impliedSharePrice18, 3_500n),
-      "The Base quote share price disagrees with the quoted USDC-to-sUSDfr conversion rate.",
-    );
-  }
+    "The Base quote share price disagrees with the quoted USDC-to-sUSDfr conversion rate.",
+  );
   const recomputedMin = baseMinimumShares(q.expectedShares24, input.slippageBps);
   requireThat(
     q.minimumShares24 === recomputedMin && q.minimumBaseShares18 === baseSharesFromEthereum(recomputedMin),
@@ -273,14 +276,20 @@ export async function prepareBaseCctpBuyQuote(
 
   const composer = input.route === "mint" ? bindings.depositComposer : bindings.buyComposer;
   const composerHash = input.route === "mint" ? bindings.codeHashes.depositComposer : bindings.codeHashes.buyComposer;
-  const [adapterCode, oftCode, composerCode] = await Promise.all([
+  const [adapterCode, oftCode, composerCode, vaultCode] = await Promise.all([
     eth.code(bindings.adapter, e.number),
     base.code(bindings.oft, b.number),
     eth.code(composer, e.number),
+    eth.code(BASE_BRIDGE.vault, e.number),
   ]);
   requireThat(adapterCode && adapterCode !== "0x" && same(keccak256(adapterCode), bindings.codeHashes.adapter), "Runtime identity changed: adapter.");
   requireThat(oftCode && oftCode !== "0x" && same(keccak256(oftCode), bindings.codeHashes.oft), "Runtime identity changed: oft.");
   requireThat(composerCode && composerCode !== "0x" && same(keccak256(composerCode), composerHash), "Runtime identity changed: composer.");
+  // CRV-FC4-08: Verify pinned Ethereum sUSDfr ERC1967Proxy runtime code hash on buy/mint parity with redeem.
+  requireThat(
+    vaultCode && vaultCode !== "0x" && same(keccak256(vaultCode), MAINNET_VAULT_PROXY_CODE_HASH),
+    "Runtime identity changed: vault proxy.",
+  );
 
   const er = <T>(at: Address, abi: Abi, name: string, args: readonly unknown[] = []) => eth.read<T>(at, abi, name, args, e.number);
   const br = <T>(at: Address, abi: Abi, name: string, args: readonly unknown[] = []) => base.read<T>(at, abi, name, args, b.number);
@@ -670,6 +679,12 @@ export function assertBaseRedeemQuote(
   }
   const expectedSend = buildBaseRedeemSendParam(composer, input.amount, input, options);
   const amount = baseRedeemableShares(input.amount);
+  const impliedRedeemSharePrice18 = amount > 0n ? (q.estimatedClaimUsdfr18 * 10n ** 18n) / amount : 0n;
+  // CRV-FC4-03: bound `estimatedClaimUsdfr18` per redeemed share within the realistic sUSDfr NAV corridor.
+  requireThat(
+    amount > 0n && isValidSharePriceUsd18(impliedRedeemSharePrice18),
+    "The Base redemption quote claim is outside acceptable NAV bounds.",
+  );
   const expectedParUsdc = q.estimatedClaimUsdfr18 / BASE_REDEEM.usdScale;
   const expectedMaxCctpFeeUsdc =
     q.maxCctpFeeBps === 0n ? 0n : (expectedParUsdc * q.maxCctpFeeBps + 9_999n) / 10_000n;

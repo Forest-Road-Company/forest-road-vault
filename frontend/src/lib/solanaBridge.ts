@@ -191,6 +191,17 @@ export function deriveSolanaUsdcAta(ownerPubkey: string): string {
   return getAssociatedTokenAddressSync(usdcMint, owner, true).toBase58();
 }
 
+function isForbiddenEvmRecoveryAddress(addr: Address): boolean {
+  const lower = addr.toLowerCase();
+  return (
+    CANONICAL_ETH_RESERVED_ADDRS.has(lower) ||
+    lower === SOLANA_MAINNET_PIN.ethereumDepositComposer.toLowerCase() ||
+    lower === SOLANA_MAINNET_PIN.ethereumBuyComposer.toLowerCase() ||
+    lower === SOLANA_MAINNET_PIN.ethereumRedeemComposer.toLowerCase() ||
+    lower === SOLANA_MAINNET_PIN.ethereumRateSender.toLowerCase()
+  );
+}
+
 /** Encodes the 224-byte hookData expected by `SolanaCctpDepositComposer.sol`. */
 export function encodeSolanaDepositHookData(params: {
   solanaRecipient: string;
@@ -218,7 +229,7 @@ export function encodeSolanaDepositHookData(params: {
   }
   const refundUsdcAta = deriveSolanaUsdcAta(params.refundWalletOwner);
   const recovery = params.evmRecovery ? solanaEthAddress(params.evmRecovery, "evmRecovery") : zeroAddress;
-  if (recovery !== zeroAddress && CANONICAL_ETH_RESERVED_ADDRS.has(recovery.toLowerCase())) {
+  if (recovery !== zeroAddress && isForbiddenEvmRecoveryAddress(recovery)) {
     throw new Error("Ethereum recovery address cannot be a canonical protocol contract.");
   }
   return encodeAbiParameters(
@@ -268,7 +279,7 @@ export function encodeSolanaRedeemComposePayload(params: {
   }
   const usdcAta = deriveSolanaUsdcAta(params.recipientWalletOwner);
   const recovery = params.evmRecovery ? solanaEthAddress(params.evmRecovery, "evmRecovery") : zeroAddress;
-  if (recovery !== zeroAddress && CANONICAL_ETH_RESERVED_ADDRS.has(recovery.toLowerCase())) {
+  if (recovery !== zeroAddress && isForbiddenEvmRecoveryAddress(recovery)) {
     throw new Error("Ethereum recovery address cannot be a canonical protocol contract.");
   }
   return encodeAbiParameters(

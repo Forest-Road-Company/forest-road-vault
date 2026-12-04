@@ -890,8 +890,11 @@ function decodePackedMultiSend(txHex: Hex): Array<{operation: number; to: string
   return out.length > 0 && pos === raw.length ? out : null;
 }
 
-function morphoBlueCallAllowed(data: Hex, selector: string): boolean {
+function morphoBlueCallAllowed(data: Hex, selector: string, depth = 0): boolean {
   if (MORPHO_BLUE_READ_SELECTORS.has(selector)) return true;
+  // CRV-FC4-07: state-changing Morpho Blue action selectors are permitted only at top-level (depth === 0),
+  // never nested inside Multicall3.aggregate3 (depth >= 1).
+  if (depth > 0) return false;
   if (!MORPHO_BLUE_ACTION_SELECTORS.has(selector)) return false;
   try {
     const decoded = decodeFunctionData({abi: MORPHO_MARKET_ABI, data});
@@ -1123,10 +1126,11 @@ function v4PositionManagerSingleCallAllowed(data: Hex): boolean {
 
 function v4PositionManagerCallAllowed(data: Hex, selector: string, depth: number): boolean {
   if (V4_PM_READ_SELECTORS.has(selector)) return true;
+  // CRV-FC4-07: restrict Multicall3 depth >= 1 inner V4 PositionManager calls strictly to read selectors.
+  if (depth > 0) return false;
   try {
     const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
     if (decoded.functionName === "multicall") {
-      if (depth > 0) return false;
       const items = decoded.args[0];
       return items.length > 0 && items.length <= 4 && items.every(v4PositionManagerSingleCallAllowed);
     }
@@ -1198,26 +1202,37 @@ function targetCallDataAllowed(
   selectorMap: ReadonlyMap<string, ReadonlySet<string>>,
   depth = 0,
   from?: string,
+  method: "eth_call" | "eth_estimateGas" = "eth_call",
 ): boolean {
   if (!allowedCallAddresses.has(target)) return false;
   if (data.length < 10) return false;
   const selector = data.slice(0, 10).toLowerCase();
   const hexData = data as Hex;
   if (target === MULTICALL3_MAINNET) {
-    if (depth > 0) return false;
+    // CRV-FC4-07: allow Multicall3.aggregate3 strictly on eth_call (never eth_estimateGas) and never nested.
+    if (depth > 0 || method !== "eth_call") return false;
     try {
       const decoded = decodeFunctionData({abi: multicall3Abi, data: hexData});
       if (decoded.functionName !== "aggregate3") return false;
       const calls = decoded.args[0];
       if (!Array.isArray(calls) || calls.length === 0 || calls.length > RPC_PROXY_MAX_MULTICALL_CALLS) return false;
+      // CRV-FC4-07: cap cumulative decoded inner calldata bytes to both the wire calldata length and
+      // RPC_PROXY_MAX_CALL_DATA_BYTES so overlapping ABI tuple offsets cannot amplify payload size.
+      const outerBytes = (hexData.length - 2) / 2;
+      let totalInnerBytes = 0;
       return calls.every((c) => {
         const innerTarget = c?.target?.toLowerCase();
         const innerData = c?.callData;
         if (
           !innerTarget ||
           innerTarget === TREASURY_SAFE_MAINNET ||
-          typeof innerData !== "string"
+          typeof innerData !== "string" ||
+          !/^0x(?:[0-9a-fA-F]{2})*$/.test(innerData)
         ) {
+          return false;
+        }
+        totalInnerBytes += (innerData.length - 2) / 2;
+        if (totalInnerBytes > outerBytes || totalInnerBytes > RPC_PROXY_MAX_CALL_DATA_BYTES) {
           return false;
         }
         // Permit only the non-recursive 4-byte getCurrentBlockTimestamp() leaf used by
@@ -1225,7 +1240,7 @@ function targetCallDataAllowed(
         if (innerTarget === MULTICALL3_MAINNET) {
           return innerData.toLowerCase() === MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR;
         }
-        return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1, undefined);
+        return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1, undefined, method);
       });
     } catch {
       return false;
@@ -1233,7 +1248,7 @@ function targetCallDataAllowed(
   }
   if (chainId === 1) {
     if (target === TREASURY_SAFE_MAINNET) return treasurySafeCallAllowed(hexData, selector, depth);
-    if (target === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(hexData, selector);
+    if (target === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(hexData, selector, depth);
     if (target === MORPHO_IRM_MAINNET) return morphoIrmCallAllowed(hexData, selector);
     if (target === V4_QUOTER_MAINNET) return v4QuoterCallAllowed(hexData, selector);
     if (target === UNIVERSAL_ROUTER_MAINNET) return universalRouterCallAllowed(hexData, selector, from, depth);
@@ -1246,6 +1261,7 @@ function targetCallDataAllowed(
 }
 
 function callShapeRefusal(
+  method: "eth_call" | "eth_estimateGas",
   params: unknown[] | undefined,
   chainId?: number,
   allowedCallAddresses?: ReadonlySet<string> | null,
@@ -1278,7 +1294,7 @@ function callShapeRefusal(
     // whenever the target is a known protocol/third-party contract; for default public chains, fail closed.
     const from = typeof transaction.from === "string" ? transaction.from : undefined;
     if (!customCallAllowlist || selectorMap.has(target) || target === MULTICALL3_MAINNET || target === TREASURY_SAFE_MAINNET || target === MORPHO_BLUE_MAINNET) {
-      if (!targetCallDataAllowed(target, hexData, chainId, allowedCallAddresses, selectorMap, 0, from)) {
+      if (!targetCallDataAllowed(target, hexData, chainId, allowedCallAddresses, selectorMap, 0, from, method)) {
         return {...ENTRY_REFUSALS.callDisallowedTarget};
       }
     }
@@ -1405,7 +1421,7 @@ export function rpcProxyEntryRefusal(
       : chainId !== undefined
         ? defaultAllowedCallAddresses(chainId)
         : null;
-    return callShapeRefusal(entry.params, chainId, allowedCalls, customAllowlist);
+    return callShapeRefusal(entry.method, entry.params, chainId, allowedCalls, customAllowlist);
   }
   if (entry.method === "eth_getStorageAt" && !storageShapeAllowed(entry.params)) {
     return {...ENTRY_REFUSALS.storageShape};

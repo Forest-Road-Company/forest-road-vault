@@ -183,13 +183,35 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
   let activeAccount: WalletStandardAccount | null = pickSolanaAccount(wallet.accounts);
   const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
   let changeUnsub: (() => void) | null = null;
+  let changeSubscribed = false;
   const ensureChangeSubscription = () => {
-    if (changeUnsub || !eventsFeat || typeof eventsFeat.on !== "function") return;
+    // CRV-FC4-05: Track subscription attachment via `changeSubscribed` so wallets whose
+    // `eventsFeat.on("change", ...)` returns `undefined` never leak duplicate "change" listeners.
+    if (changeSubscribed || !eventsFeat || typeof eventsFeat.on !== "function") return;
+    changeSubscribed = true;
     const unsub = eventsFeat.on("change", (props) => {
       if (!props || typeof props !== "object") return;
-      const chainsChangedOffMainnet =
+      const currentWalletChains = liveChains();
+      const propsChainsOffMainnet =
         Array.isArray(props.chains) && props.chains.length > 0 && !props.chains.some(isSolanaMainnetChain);
-      if (chainsChangedOffMainnet) {
+      const walletChainsOffMainnet =
+        currentWalletChains.length > 0 && !currentWalletChains.some(isSolanaMainnetChain);
+      // CRV-FC4-05: Detect multi-cluster accounts-only switches off Solana Mainnet (e.g.
+      // `props.accounts` containing `solana:devnet` without `props.chains`) and emit `offMainnet`
+      // immediately so `pendingDisconnectCount > 0` can never absorb a devnet switch.
+      const accountsOffMainnet =
+        Array.isArray(props.accounts) &&
+        props.accounts.length > 0 &&
+        pickSolanaAccount(props.accounts) === null &&
+        props.accounts.some(
+          (a) =>
+            a &&
+            typeof a === "object" &&
+            Array.isArray(a.chains) &&
+            a.chains.length > 0 &&
+            !a.chains.some(isSolanaMainnetChain),
+        );
+      if (propsChainsOffMainnet || walletChainsOffMainnet || accountsOffMainnet) {
         activeAccount = null;
         for (const fn of [...(eventListeners.get("offMainnet") ?? [])]) fn(null);
         for (const fn of [...(eventListeners.get("accountChanged") ?? [])]) fn(null);
@@ -211,8 +233,11 @@ function adaptWalletStandard(wallet: WalletStandardWallet): DetectedSolanaWallet
     for (const set of eventListeners.values()) {
       if (set.size > 0) return;
     }
-    changeUnsub?.();
-    changeUnsub = null;
+    if (changeUnsub) {
+      changeUnsub();
+      changeUnsub = null;
+      changeSubscribed = false;
+    }
   };
   const provider: SolanaProviderLike = {
     get publicKey() {
@@ -617,10 +642,16 @@ export function SolanaWalletProvider({children}: {children: ReactNode}) {
     pendingDisconnectCount.set(target, (pendingDisconnectCount.get(target) ?? 0) + 1);
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      // CRV-FC3-08: Bound extension disconnect() so a hanging provider cannot leave
-      // pendingDisconnectCount > 0 indefinitely and mask future disconnect events.
+      // CRV-FC3-08 / CRV-FC4-05: Invoke target.disconnect() synchronously before racing the 1,500ms
+      // timeout so a same-tick `disconnect() -> connect()` never inverts provider ordering.
+      let disconnectPromise: Promise<unknown>;
+      try {
+        disconnectPromise = Promise.resolve(target.disconnect());
+      } catch (err) {
+        disconnectPromise = Promise.reject(err);
+      }
       await Promise.race([
-        Promise.resolve().then(() => target.disconnect()),
+        disconnectPromise,
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, 1_500);
         }),

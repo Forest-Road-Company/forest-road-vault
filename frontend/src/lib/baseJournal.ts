@@ -171,13 +171,23 @@ function parseRedeemRecord(raw: unknown): BaseRedeemJournalRecord | null {
 
 type JournalFallbackEntry<T> = {
   storage: Storage | null;
-  records: T[];
-  /** Lowercased txHashes explicitly removed while storage writes are failing (CRV-FC3-03). */
+  /**
+   * CRV-FC4-01: Track ONLY locally written dirty per-record deltas that failed to persist to
+   * `localStorage` (keyed by lowercased txHash, insertion-ordered oldest -> newest), never
+   * whole-account snapshots. Untouched records remain owned by `localStorage` so sibling tabs'
+   * updates and dismissals are never clobbered or resurrected.
+   */
+  dirty: Map<string, T>;
+  /** Lowercased txHashes explicitly removed in this tab while storage writes are failing (CRV-FC3-03). */
   removed: Set<string>;
 };
 
 const buyMemoryFallback = new Map<string, JournalFallbackEntry<BaseBuyJournalRecord>>();
 const redeemMemoryFallback = new Map<string, JournalFallbackEntry<BaseRedeemJournalRecord>>();
+
+function dirtyRecordsNewestFirst<T>(dirty: ReadonlyMap<string, T>): T[] {
+  return [...dirty.values()].reverse();
+}
 
 function isBuyRecordTerminal(r: BaseBuyJournalRecord): boolean {
   return Boolean(
@@ -291,15 +301,22 @@ export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent
   const storageSnapshot = readStorageBuyRecords(storage, account);
   const fb = buyMemoryFallback.get(key);
   if (fb && fb.storage === storage) {
-    // CRV-FC3-03: Never wipe unpersisted fallback records on cross-tab `storage` events; merge
-    // fresh cross-tab storage beneath the unpersisted fallback and honor deletion tombstones.
+    if (options?.fromStorageEvent) {
+      // CRV-FC4-01: Prune tombstones already absent from storage so sibling-tab re-tracks work,
+      // and never copy untouched storageSnapshot records into `fb.dirty`.
+      const storageHashes = new Set(storageSnapshot.map((r) => r.txHash.toLowerCase()));
+      for (const h of [...fb.removed]) {
+        if (!storageHashes.has(h)) fb.removed.delete(h);
+      }
+      if (fb.dirty.size === 0 && fb.removed.size === 0) {
+        buyMemoryFallback.delete(key);
+        return storageSnapshot;
+      }
+    }
     const merged = trimRecords(
-      mergeRecordSnapshots(storageSnapshot, fb.records, mergeBuyRecords, fb.removed),
+      mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(fb.dirty), mergeBuyRecords, fb.removed),
       isBuyRecordTerminal,
     );
-    if (options?.fromStorageEvent) {
-      fb.records = merged;
-    }
     return [...merged];
   }
   if (options?.fromStorageEvent) {
@@ -349,17 +366,19 @@ export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalR
   const key = record.account.toLowerCase();
   const txLower = record.txHash.toLowerCase();
   const storage = safeStorage();
-  // CRV-FC-14 / CRV-FC2-09 / CRV-FC3-03: Merge fresh cross-tab localStorage snapshot beneath
-  // unpersisted in-memory fallback records (honoring tombstones), and delete the fallback ONLY
-  // after `storage.setItem` succeeds.
+  // CRV-FC-14 / CRV-FC2-09 / CRV-FC3-03 / CRV-FC4-01: Merge fresh cross-tab localStorage snapshot
+  // beneath ONLY unpersisted dirty per-record deltas (honoring tombstones), never resurrecting
+  // deleted optional fields when re-tracking a tombstoned key, and clearing fallback once persisted.
   const storageSnapshot = readStorageBuyRecords(storage, record.account);
   const fb = buyMemoryFallback.get(key);
   const validFb = fb && fb.storage === storage ? fb : null;
+  const dirty = new Map<string, BaseBuyJournalRecord>(validFb ? validFb.dirty : []);
   const removed = new Set<string>(validFb ? validFb.removed : []);
+  const wasTombstoned = removed.has(txLower);
   removed.delete(txLower);
-  const fallbackRecords = validFb ? validFb.records : [];
-  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeBuyRecords, removed);
-  const prior = latest.find((item) => item.txHash.toLowerCase() === txLower);
+  if (wasTombstoned) dirty.delete(txLower);
+  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeBuyRecords, removed);
+  const prior = wasTombstoned ? undefined : latest.find((item) => item.txHash.toLowerCase() === txLower);
   const existing = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
   const merged = mergeBuyRecords(prior, record);
   const next = trimRecords([merged, ...existing], isBuyRecordTerminal);
@@ -369,10 +388,16 @@ export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalR
       buyMemoryFallback.delete(key);
       return next;
     } catch {
-      // Fall back to in-memory cache when storage quota/access fails so chain switches & updates preserve records.
+      // Fall back to dirty per-record delta cache when storage quota/access fails.
     }
   }
-  buyMemoryFallback.set(key, {storage, records: next, removed});
+  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
+  for (const h of [...dirty.keys()]) {
+    if (!kept.has(h)) dirty.delete(h);
+  }
+  dirty.delete(txLower);
+  if (kept.has(txLower)) dirty.set(txLower, merged);
+  buyMemoryFallback.set(key, {storage, dirty, removed});
   return next;
 }
 
@@ -383,21 +408,29 @@ export function removeBaseBuyRecord(account: Address, txHash: Hex): BaseBuyJourn
   const storageSnapshot = readStorageBuyRecords(storage, account);
   const fb = buyMemoryFallback.get(key);
   const validFb = fb && fb.storage === storage ? fb : null;
+  const dirty = new Map<string, BaseBuyJournalRecord>(validFb ? validFb.dirty : []);
   const removed = new Set<string>(validFb ? validFb.removed : []);
+  dirty.delete(txLower);
   removed.add(txLower);
-  const fallbackRecords = validFb ? validFb.records : [];
-  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeBuyRecords, removed);
-  const next = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
+  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeBuyRecords, removed);
+  const next = trimRecords(
+    latest.filter((item) => item.txHash.toLowerCase() !== txLower),
+    isBuyRecordTerminal,
+  );
   if (storage) {
     try {
       storage.setItem(baseBuyStorageKey(account), JSON.stringify(next));
       buyMemoryFallback.delete(key);
       return next;
     } catch {
-      // Keep fallback & deletion tombstone consistent when storage writes fail so removed records never resurrect.
+      // Keep dirty deltas & deletion tombstone consistent when storage writes fail so removed records never resurrect.
     }
   }
-  buyMemoryFallback.set(key, {storage, records: next, removed});
+  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
+  for (const h of [...dirty.keys()]) {
+    if (!kept.has(h)) dirty.delete(h);
+  }
+  buyMemoryFallback.set(key, {storage, dirty, removed});
   return next;
 }
 
@@ -407,13 +440,20 @@ export function loadBaseRedeemRecords(account: Address, options?: {fromStorageEv
   const storageSnapshot = readStorageRedeemRecords(storage, account);
   const fb = redeemMemoryFallback.get(key);
   if (fb && fb.storage === storage) {
+    if (options?.fromStorageEvent) {
+      const storageHashes = new Set(storageSnapshot.map((r) => r.txHash.toLowerCase()));
+      for (const h of [...fb.removed]) {
+        if (!storageHashes.has(h)) fb.removed.delete(h);
+      }
+      if (fb.dirty.size === 0 && fb.removed.size === 0) {
+        redeemMemoryFallback.delete(key);
+        return storageSnapshot;
+      }
+    }
     const merged = trimRecords(
-      mergeRecordSnapshots(storageSnapshot, fb.records, mergeRedeemRecords, fb.removed),
+      mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(fb.dirty), mergeRedeemRecords, fb.removed),
       isRedeemRecordTerminal,
     );
-    if (options?.fromStorageEvent) {
-      fb.records = merged;
-    }
     return [...merged];
   }
   if (options?.fromStorageEvent) {
@@ -429,11 +469,13 @@ export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedee
   const storageSnapshot = readStorageRedeemRecords(storage, record.account);
   const fb = redeemMemoryFallback.get(key);
   const validFb = fb && fb.storage === storage ? fb : null;
+  const dirty = new Map<string, BaseRedeemJournalRecord>(validFb ? validFb.dirty : []);
   const removed = new Set<string>(validFb ? validFb.removed : []);
+  const wasTombstoned = removed.has(txLower);
   removed.delete(txLower);
-  const fallbackRecords = validFb ? validFb.records : [];
-  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeRedeemRecords, removed);
-  const prior = latest.find((item) => item.txHash.toLowerCase() === txLower);
+  if (wasTombstoned) dirty.delete(txLower);
+  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeRedeemRecords, removed);
+  const prior = wasTombstoned ? undefined : latest.find((item) => item.txHash.toLowerCase() === txLower);
   const existing = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
   const merged = mergeRedeemRecords(prior, record);
   const next = trimRecords([merged, ...existing], isRedeemRecordTerminal);
@@ -443,10 +485,16 @@ export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedee
       redeemMemoryFallback.delete(key);
       return next;
     } catch {
-      // Fall back to in-memory cache when storage quota/access fails.
+      // Fall back to dirty per-record delta cache when storage quota/access fails.
     }
   }
-  redeemMemoryFallback.set(key, {storage, records: next, removed});
+  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
+  for (const h of [...dirty.keys()]) {
+    if (!kept.has(h)) dirty.delete(h);
+  }
+  dirty.delete(txLower);
+  if (kept.has(txLower)) dirty.set(txLower, merged);
+  redeemMemoryFallback.set(key, {storage, dirty, removed});
   return next;
 }
 
@@ -457,20 +505,28 @@ export function removeBaseRedeemRecord(account: Address, txHash: Hex): BaseRedee
   const storageSnapshot = readStorageRedeemRecords(storage, account);
   const fb = redeemMemoryFallback.get(key);
   const validFb = fb && fb.storage === storage ? fb : null;
+  const dirty = new Map<string, BaseRedeemJournalRecord>(validFb ? validFb.dirty : []);
   const removed = new Set<string>(validFb ? validFb.removed : []);
+  dirty.delete(txLower);
   removed.add(txLower);
-  const fallbackRecords = validFb ? validFb.records : [];
-  const latest = mergeRecordSnapshots(storageSnapshot, fallbackRecords, mergeRedeemRecords, removed);
-  const next = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
+  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeRedeemRecords, removed);
+  const next = trimRecords(
+    latest.filter((item) => item.txHash.toLowerCase() !== txLower),
+    isRedeemRecordTerminal,
+  );
   if (storage) {
     try {
       storage.setItem(baseRedeemStorageKey(account), JSON.stringify(next));
       redeemMemoryFallback.delete(key);
       return next;
     } catch {
-      // Keep fallback & deletion tombstone consistent when storage writes fail.
+      // Keep dirty deltas & deletion tombstone consistent when storage writes fail.
     }
   }
-  redeemMemoryFallback.set(key, {storage, records: next, removed});
+  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
+  for (const h of [...dirty.keys()]) {
+    if (!kept.has(h)) dirty.delete(h);
+  }
+  redeemMemoryFallback.set(key, {storage, dirty, removed});
   return next;
 }

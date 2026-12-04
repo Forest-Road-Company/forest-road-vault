@@ -29,6 +29,7 @@ import {
 import {loadBaseReadTargets, resetBaseRedeemStatusRateLimits} from "./baseFeatures.server";
 import {validateBaseReadRequest} from "./baseWalletRpc.server";
 import {prepareBaseCctpBuyQuote, type BaseCctpBuyInput} from "./baseQuotes";
+import {MAINNET_VAULT_PROXY_CODE} from "@/test/fixtures/bscBridge";
 import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 import {readBridgeBody} from "./bscBuy.server";
 import {
@@ -325,6 +326,7 @@ describe("Round 2 Critical & High Base regressions", () => {
       code: async (addr) => {
         if (addr.toLowerCase() === mockBindings.adapter.toLowerCase()) return "0x11";
         if (addr.toLowerCase() === mockBindings.depositComposer.toLowerCase()) return "0x44";
+        if (addr.toLowerCase() === BASE_BRIDGE.vault.toLowerCase()) return MAINNET_VAULT_PROXY_CODE;
         return "0x6000";
       },
       read: async <T,>(address: Address, _abi: Abi, fn: string): Promise<T> => {

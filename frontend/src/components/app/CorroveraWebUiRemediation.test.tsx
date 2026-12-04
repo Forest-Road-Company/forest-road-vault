@@ -899,4 +899,195 @@ describe("Corrovera UI Remediation Regressions (CRV-WEB-16, 24, 28)", () => {
     // onReverted MUST NOT fire after wallet scope changed!
     expect(onReverted).not.toHaveBeenCalled();
   });
+
+  // ── Round-5 Fix-Check #4 UI Remediation Regressions (CRV-FC4-04-UI, CRV-FC4-05-UI) ──────
+
+  it("CRV-FC4-04-UI [MEDIUM, POC-FC4-04-UI]: BaseBuyTracker preserves pendingEthTxHash when Ethereum receipt status is missing/malformed/'0x01' or hash mismatches", async () => {
+    const owner = getAddress("0x1111111111111111111111111111111111111111");
+    const pendingHash = (`0x${"ee".repeat(32)}`) as Hex;
+    const baseTxHash = (`0x${"bb".repeat(32)}`) as Hex;
+    const record: BaseBuyJournalRecord = {
+      txHash: baseTxHash,
+      account: owner,
+      route: "stake",
+      composer: BASE_MAINNET_PIN.buyComposer,
+      amountUsdc: "10000000",
+      expectedBaseShares18: "9500000000000000000",
+      returnNativeFeeWei: "1000000000000000",
+      deadline: "1800000000",
+      finality: "standard",
+      createdAt: Date.now() - 30_000,
+      pendingEthTxHash: pendingHash,
+      pendingEthAction: "refundToBase",
+    };
+    saveBaseBuyRecord(record);
+    const onRecordsChange = vi.fn();
+
+    let statusFetched = false;
+    let rpcReceiptFetched = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/rpc")) {
+        rpcReceiptFetched = true;
+        const rawBody = init?.body ? String(init.body) : input instanceof Request ? await input.clone().text() : "{}";
+        const reqBody = JSON.parse(rawBody || "{}") as {id?: unknown};
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: reqBody.id ?? 1,
+            result: {
+              transactionHash: pendingHash,
+              transactionIndex: "0x0",
+              blockHash: `0x${"11".repeat(32)}`,
+              blockNumber: "0x1950000",
+              from: owner,
+              to: BASE_MAINNET_PIN.buyComposer,
+              cumulativeGasUsed: "0x5208",
+              gasUsed: "0x5208",
+              effectiveGasPrice: "0x3b9aca00",
+              contractAddress: null,
+              logs: [],
+              logsBloom: `0x${"00".repeat(256)}`,
+              status: "0x01",
+              type: "0x2",
+            },
+          }),
+          {status: 200, headers: {"content-type": "application/json"}},
+        );
+      }
+      statusFetched = true;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          iris: {
+            status: "pending_confirmations",
+            message: null,
+            attestation: null,
+            ethereumExecuted: false,
+          },
+        }),
+        {status: 200, headers: {"content-type": "application/json"}},
+      );
+    });
+
+    render(
+      <BaseBuyTracker
+        owner={owner}
+        records={loadBaseBuyRecords(owner)}
+        allowedComposers={[BASE_MAINNET_PIN.buyComposer]}
+        onRecordsChange={onRecordsChange}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(statusFetched).toBe(true);
+      expect(rpcReceiptFetched).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    // Inverted POC-FC4-04-UI: "0x01" (viem undefined status) MUST NOT be coerced to "reverted" or wipe pendingEthTxHash!
+    const saved = loadBaseBuyRecords(owner).find((r) => r.txHash === baseTxHash)!;
+    expect(saved.pendingEthTxHash).toBe(pendingHash);
+    expect(saved.pendingEthAction).toBe("refundToBase");
+    expect(onRecordsChange).not.toHaveBeenCalled();
+  });
+
+  it("CRV-FC4-05-UI [MEDIUM, POC-FC4-05-UI]: SolanaWalletProvider deduplicates change listeners on undefined unsub, preserves same-tick disconnect/connect order, and disconnects accounts-only solana:devnet switch during disconnect window", async () => {
+    const solKp = Keypair.generate();
+    const solPk = solKp.publicKey.toBase58();
+    const solPkBytes = solKp.publicKey.toBytes();
+    const changeListeners: Array<(props: {accounts?: unknown[]; chains?: string[]}) => void> = [];
+    const callOrder: string[] = [];
+
+    const multiClusterWallet = {
+      name: "MultiClusterFC4Wallet",
+      version: "1.0.0",
+      chains: ["solana:mainnet", "solana:devnet"],
+      accounts: [{address: solPk, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          version: "1.0.0",
+          connect: async () => {
+            callOrder.push("connect");
+            return {accounts: [{address: solPk, chains: ["solana:mainnet"]}]};
+          },
+        },
+        "standard:disconnect": {
+          version: "1.0.0",
+          disconnect: () => {
+            callOrder.push("disconnect");
+            return new Promise<void>(() => {}); // hangs > 1500ms
+          },
+        },
+        "standard:events": {
+          version: "1.0.0",
+          on: (ev: string, fn: (props: {accounts?: unknown[]; chains?: string[]}) => void) => {
+            if (ev === "change") changeListeners.push(fn);
+            return undefined;
+          },
+        },
+      },
+    };
+
+    let ctx!: ReturnType<typeof useSolanaWallet>;
+    function Probe() {
+      ctx = useSolanaWallet();
+      return null;
+    }
+
+    render(
+      <SolanaWalletProvider>
+        <Probe />
+      </SolanaWalletProvider>,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    let unreg: (() => void) | undefined;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("wallet-standard:register-wallet", {
+          detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+            unreg = register(multiClusterWallet);
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(ctx.availableWallets).toContain("MultiClusterFC4Wallet");
+    });
+
+    await act(async () => {
+      await ctx.connect("MultiClusterFC4Wallet");
+    });
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(solPk);
+    // Inverted Part B: eventsFeat.on returning undefined MUST register only 1 "change" listener (never 3!)
+    expect(changeListeners.length).toBe(1);
+
+    // Inverted Part C: same-tick disconnect() -> connect() MUST call target.disconnect() BEFORE connect()!
+    act(() => {
+      void ctx.disconnect();
+    });
+    await act(async () => {
+      await ctx.connect("MultiClusterFC4Wallet");
+    });
+    expect(ctx.connected).toBe(true);
+    expect(callOrder.slice(0, 3)).toEqual(["connect", "disconnect", "connect"]);
+    expect(changeListeners.length).toBe(1);
+
+    // Inverted Part A: within the 1,500ms pendingDisconnectCount window, an accounts-only solana:devnet
+    // switch MUST trigger offMainnet and immediately disconnect the session!
+    act(() => {
+      changeListeners[0]!({
+        accounts: [{address: solPk, publicKey: solPkBytes, chains: ["solana:devnet"]}],
+      });
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.walletPubkey).toBeNull();
+    expect(ctx.error).toMatch(/Mainnet/i);
+
+    unreg?.();
+  });
 });
