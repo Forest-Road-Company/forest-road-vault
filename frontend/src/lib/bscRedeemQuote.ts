@@ -6,6 +6,7 @@ import {BRIDGE_V3_QUOTER_ABI, bridgeJson, type BridgeHead, type BridgeReader} fr
 import {OFT_OPTIONS_ABI, OptionsNotEnforced, REDEEM, REDEEM_COMPOSER_BINDINGS, REDEEM_ERRORS_ABI, REDEEM_QUEUE_ABI, REDEEM_VIEW_ABI, assertComposerRecipient, assertMinReturnCredit, assertTerms,
   ethereumShares, floorUsdt, parAdvice, pricePerUsdfr, redeemOptionsFor, redeemSendParam, redeemableShares, type RedeemOptions, type RedeemTerms} from "./bscRedeem";
 import {assertSettlement, parseSettlement, readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
+import {isValidSharePriceUsd18} from "./chainSmartRouter";
 import {revertDataOf} from "./bscRevert";
 
 export const CAPACITY_ABI = parseAbi([
@@ -206,7 +207,18 @@ export function assertRedeemQuote(
   try {assertSettlement(q.settlement);} catch {throw new RedeemRefusal("The queue settlement state could not be confirmed. Refresh the quote.");}
   const options = optionsOf(q);
   const expected = redeemSendParam(composer, input.amount, input, options);
-  requireThat(q.amount === redeemableShares(input.amount) && q.dustRemainder === input.amount - q.amount && q.ethereumShares === ethereumShares(q.amount)
+  const expectedAmount = redeemableShares(input.amount);
+  const impliedSharePrice18 = expectedAmount > 0n ? (q.estimatedClaim * 10n ** 18n) / expectedAmount : 0n;
+  // CRV-FC4-03: bound `estimatedClaim` per redeemed share within the realistic sUSDfr NAV corridor
+  // and bound `parReceipt` against `estimatedClaim` so an inflated claim/receipt cannot invert smart routing.
+  requireThat(
+    expectedAmount > 0n &&
+      isValidSharePriceUsd18(impliedSharePrice18) &&
+      q.parUsdc === q.estimatedClaim / REDEEM.usdScale &&
+      q.parReceipt * REDEEM.usdScale <= (q.estimatedClaim * 105n) / 100n,
+    "The redemption quote claim or payout is outside acceptable NAV bounds.",
+  );
+  requireThat(q.amount === expectedAmount && q.dustRemainder === input.amount - q.amount && q.ethereumShares === ethereumShares(q.amount)
     && q.nativeFee > 0n && q.optionsMode === options.mode && q.composeValueWei === options.composeValueWei && q.minimumReceipt === floorUsdt(q.estimatedClaim, q.floor)
     && q.parPrice === pricePerUsdfr(q.parReceipt, q.estimatedClaim)
     && q.parMeetsFloor === parAdvice(q.parReceipt, q.minimumReceipt).meetsFloor

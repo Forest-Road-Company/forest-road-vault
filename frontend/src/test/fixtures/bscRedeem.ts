@@ -1,12 +1,12 @@
-import {getAddress, keccak256, type Abi, type Address, type Hex} from "viem";
+import {keccak256, type Abi, type Address, type Hex} from "viem";
 import {parseBindings, recipientWord, type BridgeBindings} from "@/lib/bscBridge";
 import {bridgeNetworkFor} from "@/lib/bscNetworks";
 import type {BridgeHead, BridgeReader} from "@/lib/bscBuyQuote";
-import {REDEEM, REDEEM_COMPOSER_BINDINGS as B, REDEEM_FREEZE_READS} from "@/lib/bscRedeem";
+import {MAINNET_BSC_REDEEM_COMPOSER, REDEEM, REDEEM_COMPOSER_BINDINGS as B, REDEEM_FREEZE_READS} from "@/lib/bscRedeem";
 import {MAINNET_VAULT_PROXY_CODE} from "./bscBridge";
 
 export const OWNER = "0x9999999999999999999999999999999999999999" as Address;
-export const COMPOSER = getAddress("0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0");
+export const COMPOSER = MAINNET_BSC_REDEEM_COMPOSER;
 export const NOW = 1_795_000_000_000;
 export const ETH_HEAD = 26_500_000n;
 export const BSC_HEAD = 133_000_000n;

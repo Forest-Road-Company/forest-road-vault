@@ -71,6 +71,9 @@ export const REDEEM = {
   quoteLifetimeMs: 30_000,
 } as const;
 
+/** Live Ethereum mainnet `BscRedeemComposer` address pinned client-side for BNB Chain redemption (`CRV-FC4-08`). */
+export const MAINNET_BSC_REDEEM_COMPOSER = getAddress("0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C");
+
 /** Reviewed Ethereum dependencies of the composer (`config/bsc-redeem-mainnet.draft.json`), checked against its
  *  immutables on every quote and status read. */
 export const REDEEM_COMPOSER_BINDINGS = {

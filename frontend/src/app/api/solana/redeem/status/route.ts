@@ -91,15 +91,19 @@ async function checkSolanaUsedNoncesBatch(
         undefined,
         signal,
       );
-      if (minSlot !== undefined) {
-        const ctxSlot =
-          res && typeof res === "object"
-            ? (res as {context?: {slot?: unknown}}).context?.slot
-            : undefined;
-        // CRV-FC3-06: Fail closed whenever minSlot is set and RPC omits, corrupts, or lags `context.slot`.
-        if (typeof ctxSlot !== "number" || !Number.isSafeInteger(ctxSlot) || BigInt(ctxSlot) < minSlot) {
-          return new Map();
-        }
+      const ctxSlot =
+        res && typeof res === "object"
+          ? (res as {context?: {slot?: unknown}}).context?.slot
+          : undefined;
+      // CRV-FC3-06 / CRV-FC4-06: Unconditionally require a valid non-negative integer `context.slot`
+      // (even when `minSlot` is undefined) and reject any response lagging `minSlot`.
+      if (
+        typeof ctxSlot !== "number" ||
+        !Number.isSafeInteger(ctxSlot) ||
+        ctxSlot < 0 ||
+        (minSlot !== undefined && BigInt(ctxSlot) < minSlot)
+      ) {
+        return new Map();
       }
       const values = res && typeof res === "object" && Array.isArray((res as {value?: unknown}).value)
         ? (res as {value: unknown[]}).value
@@ -308,13 +312,16 @@ export async function GET(request: Request) {
     const rpcVerified =
       currentSolanaSlot !== undefined &&
       noncesToCheck.every((n) => ZERO_HASH_RE.test(n) || deliveredMap.has(n));
-    // R2-H05: require ALL verified burn chunks complete (and neither truncated nor pending unindexed) before reporting "complete".
+    // R2-H05 / CRV-FC4-06: never report terminal "complete" OR "expired" while `truncated` or
+    // `pendingUnindexed` is true (additional live/complete payout chunks may still be unindexed).
     const overall =
-      verified.length > 0 && !truncated && !pendingUnindexed && verified.every((m) => m.status === "complete")
-        ? "complete"
-        : verified.some((m) => m.status === "expired")
-          ? "expired"
-          : "pending";
+      truncated || pendingUnindexed
+        ? "pending"
+        : verified.length > 0 && verified.every((m) => m.status === "complete")
+          ? "complete"
+          : verified.some((m) => m.status === "expired")
+            ? "expired"
+            : "pending";
     return Response.json(
       {ok: true, status: overall, truncated, pendingUnindexed, rpcVerified, messages: verified},
       {headers: SOLANA_RESPONSE_HEADERS},

@@ -9,16 +9,17 @@ import {useCallback, useEffect, useId, useRef, useState} from "react";
 import {useAccount} from "wagmi";
 import {decodeErrorResult, decodeFunctionResult, encodeFunctionData, formatEther, formatUnits, parseAbi, parseUnits, type Address, type Hex} from "viem";
 import {bridgeRequest, bscReadClient, switchToBsc} from "@/lib/bscBuyClient";
-import {STARGATE_ABI, address} from "@/lib/bscBridge";
+import {MAINNET_SHARE_BRIDGE, STARGATE_ABI, address} from "@/lib/bscBridge";
+import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {bridgeJson} from "@/lib/bscBuyQuote";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic, type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscUsdt, formatFloor, parseFloor, redeemErrorCopy} from "@/lib/bscRedeem";
+import {MAINNET_BSC_REDEEM_COMPOSER, OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscUsdt, formatFloor, parseFloor, redeemErrorCopy} from "@/lib/bscRedeem";
 import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, type RedeemQuote} from "@/lib/bscRedeemQuote";
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
 import {parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
-import {DEFAULT_NATIVE_USD_18, nativeFeeToUsd18, normalizeTo18, parseSmartRouteRanking, reconcileSmartRouteRanking, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {DEFAULT_NATIVE_USD_18, nativeFeeToUsd18, normalizeTo18, parseSmartRouteRanking, reconcileSmartRouteRanking, sharePricesConsistent, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult, assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {isWalletRefusal} from "@/lib/walletRefusal";
 import type {BscProvider} from "@/lib/bscWrite";
@@ -51,9 +52,20 @@ type BscSmartRedeemState = {
 
 async function loadDeployment(signal?: AbortSignal): Promise<Deployment> {
   const v = await bridgeRequest("/api/bsc/redeem", undefined, signal) as {composer?: unknown; oft?: unknown; curve?: unknown};
+  const composer = address(v.composer, "composer");
+  const oft = address(v.oft, "OFT");
+  // CRV-FC4-08: Pin mainnet BSC redeem composer and OFT addresses client-side (parity with Base/Solana panels).
+  if (!getBridgeNetwork().testnet) {
+    if (
+      composer.toLowerCase() !== MAINNET_BSC_REDEEM_COMPOSER.toLowerCase() ||
+      oft.toLowerCase() !== MAINNET_SHARE_BRIDGE.oft.toLowerCase()
+    ) {
+      throw new Error("BNB Chain redemption deployment bindings failed validation.");
+    }
+  }
   let curve: BscCurvePoolPublic | null = null;
   try {curve = parseBscCurvePoolPublic(v.curve);} catch {curve = null;}
-  return {composer: address(v.composer, "composer"), oft: address(v.oft, "OFT"), curve};
+  return {composer, oft, curve};
 }
 
 /** Decoded, plain-English copy for a BNB Chain send failure (handles both viem decoded errors and raw eth_call hex reverts). */
@@ -254,7 +266,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     quoteAbortRef.current = controller;
     const reqShares = parsedShares;
     const reqInput = input;
-    setQuoting(true); setError(null); setQuote(null); setSmart(null); setSelectedVenue(null); setFreezeAcknowledged(false);
+    setQuoting(true); setError(null); setQuote(null); setSmart(null); setSelectedVenue(null); setFloorAcknowledged(false); setFreezeAcknowledged(false);
     try {
       const requestedAt = Date.now();
       if (deployment.curve) {
@@ -273,6 +285,13 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
         const redeemQuote = rawQuotes.redeem && reqInput
           ? parseRedeemQuote(rawQuotes.redeem, deployment.composer, reqInput, requestedAt, checkedAt)
           : null;
+        // CRV-FC4-03: cross-check Curve oracleRate18 against the 1:1 redeem quote's implied share price.
+        if (curveQuote && redeemQuote && redeemQuote.amount > 0n) {
+          const redeemImpliedPrice18 = (redeemQuote.estimatedClaim * 10n ** 18n) / redeemQuote.amount;
+          if (!sharePricesConsistent(curveQuote.oracleRate18, redeemImpliedPrice18, 2_500n)) {
+            throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
+          }
+        }
         const redeemWarnings: string[] = [];
         if (redeemQuote && redeemQuote.settlement.state !== "open") {
           redeemWarnings.push(`Ethereum queue settlement is frozen (${settlementCauses(redeemQuote.settlement)}).`);

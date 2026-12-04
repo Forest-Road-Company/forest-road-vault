@@ -148,9 +148,16 @@ export function BaseBuyPanel({
   const busy = flow.busy || submitting || trackerBusy;
   useReportBusy(busy, onBusyChange);
 
-  // Clear stale quotes, in-flight quote spinner, and errors whenever wallet address, chain, or active tab changes.
+  const current = requestKey !== null && result?.key === requestKey ? result : null;
+  const bindings = current?.status === "ready" ? current.bindings : null;
+  const curveEnabled = current?.status === "ready" ? current.curveEnabled : false;
+  const primaryMintEnabled = current?.status === "ready" ? current.primaryMintEnabled : false;
+
+  // Clear stale quotes, in-flight quote spinner, and errors whenever wallet address, chain, venue flags, or active tab change.
   const walletScope = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const venueScope = `${mode}:${curveEnabled}:${primaryMintEnabled}`;
   const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
+  const [prevVenueScope, setPrevVenueScope] = useState(venueScope);
   const [prevOwner, setPrevOwner] = useState(owner?.toLowerCase() ?? "");
   const [prevActive, setPrevActive] = useState(active);
   if (prevWalletScope !== walletScope) {
@@ -160,6 +167,12 @@ export function BaseBuyPanel({
     setSmart(null);
     setSelectedVenue(null);
     setError(null);
+  }
+  if (prevVenueScope !== venueScope) {
+    setPrevVenueScope(venueScope);
+    setQuoting(false);
+    setSmart(null);
+    setSelectedVenue(null);
   }
   if (prevOwner !== (owner?.toLowerCase() ?? "")) {
     setPrevOwner(owner?.toLowerCase() ?? "");
@@ -174,6 +187,10 @@ export function BaseBuyPanel({
       quoteAbortRef.current?.abort();
     }
   }, [active]);
+  useEffect(() => {
+    generation.current++;
+    quoteAbortRef.current?.abort();
+  }, [venueScope]);
   useEffect(() => {
     generation.current++;
     submitGenRef.current++;
@@ -278,10 +295,6 @@ export function BaseBuyPanel({
   if (!allowed) return null;
 
   const isLoading = requestKey !== null && result?.key !== requestKey;
-  const current = requestKey !== null && result?.key === requestKey ? result : null;
-  const bindings = current?.status === "ready" ? current.bindings : null;
-  const curveEnabled = current?.status === "ready" ? current.curveEnabled : false;
-  const primaryMintEnabled = current?.status === "ready" ? current.primaryMintEnabled : false;
   const ownRecords = owner ? records.filter((r) => r.account.toLowerCase() === owner.toLowerCase()) : [];
 
   let amountUsdc: bigint | null = null;
@@ -403,11 +416,18 @@ export function BaseBuyPanel({
           ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
           : null;
 
-      const cctpRefPrice18 = stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? null;
-      if (curve && cctpRefPrice18 !== null && !sharePricesConsistent(curve.oracleRate18, cctpRefPrice18, 2_500n)) {
+      // CRV-FC4-03: independently cross-check BOTH stake and mint against Curve's oracleRate18 (and each other).
+      if (curve) {
+        if (stake && !sharePricesConsistent(curve.oracleRate18, stake.sharePriceUsd18, 2_500n)) {
+          throw new Error("Base route oracle prices disagreed. Refresh the quote.");
+        }
+        if (mint && !sharePricesConsistent(curve.oracleRate18, mint.sharePriceUsd18, 2_500n)) {
+          throw new Error("Base route oracle prices disagreed. Refresh the quote.");
+        }
+      } else if (stake && mint && !sharePricesConsistent(stake.sharePriceUsd18, mint.sharePriceUsd18, 2_500n)) {
         throw new Error("Base route oracle prices disagreed. Refresh the quote.");
       }
-      const refSharePrice18 = cctpRefPrice18 ?? curve?.oracleRate18 ?? 10n ** 18n;
+      const refSharePrice18 = stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? curve?.oracleRate18 ?? 10n ** 18n;
       const cctpFact = (q: BaseCctpBuyQuote | null) => {
         if (!q) return null;
         const maxFeeUsd18 = normalizeTo18(q.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
@@ -424,26 +444,31 @@ export function BaseBuyPanel({
           feeAlreadyInGrossUsd18: maxFeeUsd18,
         };
       };
+      // CRV-FC4-03: omit disabled venue keys from `verified` so disabled venues are never ranked or rendered.
       const ranking = reconcileSmartRouteRanking(
         wireRanking,
         {
-          curve: curve
+          ...(curveEnabled
             ? {
-                expectedOut: curve.expectedOut,
-                minOut: curve.minOut,
-                outputDecimals: curve.tokenOutDecimals,
-                outputSymbol: curve.tokenOutSymbol,
-                nativeFeeWei: 0n,
-                nativeSymbol: "ETH",
-                grossOutUsd18: sharesToUsd18(curve.expectedOut, refSharePrice18),
-                feeUsd18: 0n,
-                priceImpactBps: curve.priceImpactBps,
-                poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
-                depthUtilizationBps: curve.depthUtilizationBps,
+                curve: curve
+                  ? {
+                      expectedOut: curve.expectedOut,
+                      minOut: curve.minOut,
+                      outputDecimals: curve.tokenOutDecimals,
+                      outputSymbol: curve.tokenOutSymbol,
+                      nativeFeeWei: 0n,
+                      nativeSymbol: "ETH",
+                      grossOutUsd18: sharesToUsd18(curve.expectedOut, refSharePrice18),
+                      feeUsd18: 0n,
+                      priceImpactBps: curve.priceImpactBps,
+                      poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
+                      depthUtilizationBps: curve.depthUtilizationBps,
+                    }
+                  : null,
               }
-            : null,
+            : {}),
           stake: cctpFact(stake),
-          mint: cctpFact(mint),
+          ...(mode === "mint" && primaryMintEnabled ? {mint: cctpFact(mint)} : {}),
         },
         "buy",
       );
@@ -488,13 +513,19 @@ export function BaseBuyPanel({
   const matchesOwner = Boolean(owner && smart && smart.account === owner.toLowerCase());
   const clockMs = now ?? 0;
   const activeCurve =
-    matchesOwner && smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && clockMs < smart.curve.validUntil
+    curveEnabled &&
+    matchesOwner &&
+    smart &&
+    selectedVenue === "curve" &&
+    smart.curve &&
+    smart.curve.validUntil !== undefined &&
+    clockMs < smart.curve.validUntil
       ? smart.curve
       : null;
   const activeCctp =
     matchesOwner &&
     smart &&
-    (selectedVenue === "stake" || selectedVenue === "mint") &&
+    (selectedVenue === "stake" || (selectedVenue === "mint" && mode === "mint" && primaryMintEnabled)) &&
     smart[selectedVenue] &&
     smart[selectedVenue]!.validUntil !== undefined &&
     clockMs < smart[selectedVenue]!.validUntil

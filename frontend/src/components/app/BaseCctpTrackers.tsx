@@ -121,13 +121,24 @@ function decodeBaseComposerOrWriteError(err: unknown) {
 async function fetchEthereumReceiptStatus(
   hash: Hex,
   signal?: AbortSignal,
-): Promise<"success" | "reverted" | "not-found" | "error"> {
+): Promise<"success" | "reverted" | "not-found" | "unknown" | "error"> {
   try {
     const client = createPublicClient({
       transport: http("/api/rpc", {retryCount: 0, fetchOptions: {cache: "no-store", signal}}),
     });
     const receipt = await client.getTransactionReceipt({hash});
-    return receipt.status === "success" ? "success" : "reverted";
+    // CRV-FC4-04: Verify the receipt matches the queried tx hash and distinguish explicit "reverted"
+    // from missing/malformed/"0x01" statuses (undefined in viem) so unknown statuses NEVER wipe
+    // pendingEthTxHash/pendingEthAction.
+    if (
+      typeof receipt.transactionHash !== "string" ||
+      receipt.transactionHash.toLowerCase() !== hash.toLowerCase()
+    ) {
+      return "unknown";
+    }
+    if (receipt.status === "success") return "success";
+    if (receipt.status === "reverted") return "reverted";
+    return "unknown";
   } catch (err) {
     if (
       err instanceof TransactionReceiptNotFoundError ||
@@ -927,7 +938,7 @@ function BaseBuyRecordCard({
           onUpdateRef.current(clean);
           return;
         }
-        if (receiptStatus === "error" && attempt < MAX_RETRIES) {
+        if ((receiptStatus === "error" || receiptStatus === "unknown") && attempt < MAX_RETRIES) {
           retryTimer = window.setTimeout(() => verify(attempt + 1), 6_000);
         }
       });

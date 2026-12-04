@@ -11,7 +11,7 @@ import {parseBuyProgress} from "@/lib/bscBuyStatus";
 import {BscSubmissionError,browserBscJournal,isIntentBlocking,canMoveIntentToHistory,recoverIntentQuote,releasableIntent,releaseAvailableAt,releaseUnsentIntent,submitBscBuy,type BscIntent} from "@/lib/bscBuyWallet";
 import {bscErrorMessage} from "@/lib/bscBridgeError";
 import {parseBscCurvePoolPublic,type BscCurvePoolPublic} from "@/lib/bscCurvePool";
-import {DEFAULT_NATIVE_USD_18,isValidSharePriceUsd18,nativeFeeToUsd18,parseSmartRouteRanking,reconcileSmartRouteRanking,sharePricesConsistent,sharesToUsd18,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
+import {DEFAULT_NATIVE_USD_18,isValidSharePriceUsd18,nativeFeeToUsd18,parseSmartRouteRanking,reconcileSmartRouteRanking,sharesToUsd18,validateBscBuySmartQuotes,type SmartRouteRanking,type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult,assertCurveQuoteLive,assertCurveSwapQuote,parseCurveSwapQuote,type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {assertErc20ApproveResult} from "@/lib/baseWallet";
 import {BscTransferRecord} from "./BscTransferRecord";
@@ -256,20 +256,13 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
         const curveQuote=rawQuotes.curve && curveConfig.stableAsset===i.asset
           ? parseCurveSwapQuote(rawQuotes.curve,{chainId:56,pool:curveConfig.pool,adapter:curveConfig.adapter,stableToken:curveConfig.stableToken,susdfrToken:bindings.oft,stableIndex:curveConfig.stableIndex,susdfrIndex:curveConfig.susdfrIndex,stableDecimals:18,susdfrDecimals:18,stableSymbol:curveConfig.stableAsset},{account:i.account,direction:"buy",amountIn:i.amount,slippageBps:i.slippageBps},requestedAt,checkedAt)
           : null;
-        const directQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
-        const stakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
-        // CRV-FC3-05: reject truncated `0n` or out-of-corridor implied share prices instead of collapsing
-        // `0n ?? 10n**18n` to `0n`, and cross-check Curve's oracleRate18 against the Stargate implied price.
-        const impliedSharePrice18=(q:BscBuyQuote|null):bigint|null=>{
-          if(!q || q.quotedUsdc<=0n || q.expectedBscShares<=0n)return null;
-          const implied=(q.quotedUsdc*10n**30n)/q.expectedBscShares;
-          return implied>0n && isValidSharePriceUsd18(implied)?implied:null;
-        };
-        const stargateRefPrice18=impliedSharePrice18(stakeQuote) ?? impliedSharePrice18(directQuote);
-        if(curveQuote && stargateRefPrice18!==null && !sharePricesConsistent(curveQuote.oracleRate18,stargateRefPrice18,2_500n)){
-          throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
-        }
-        const refSharePrice18=curveQuote?.oracleRate18 ?? stargateRefPrice18 ?? 10n**18n;
+        const rawDirectQuote=rawQuotes.direct?parseBuyQuote(rawQuotes.direct,bindings,{...i,route:"direct"},requestedAt,checkedAt):null;
+        const rawStakeQuote=rawQuotes.stake?parseBuyQuote(rawQuotes.stake,bindings,{...i,route:"stake"},requestedAt,checkedAt):null;
+        const {direct:directQuote,stake:stakeQuote,refSharePrice18}=validateBscBuySmartQuotes({
+          curve:curveQuote,
+          direct:rawDirectQuote,
+          stake:rawStakeQuote,
+        });
         const stargateFact=(q:BscBuyQuote|null)=>q?{
           expectedOut:q.expectedBscShares,
           minOut:q.minimumBscShares,
@@ -313,7 +306,14 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
         setNow(checkedAt);
       }else{
         const value=await bridgeRequest("/api/bsc/buy",{...i,amount:i.amount.toString(),slippageBps:i.slippageBps.toString()},controller.signal) as {quote?:unknown};
-        if(gen===generation.current && !controller.signal.aborted){setQuote(parseBuyQuote(value.quote,bindings,i,requestedAt,Date.now()));setNow(Date.now());}
+        if(gen===generation.current && !controller.signal.aborted){
+          const parsed=parseBuyQuote(value.quote,bindings,i,requestedAt,Date.now());
+          const implied=parsed.quotedUsdc>0n && parsed.expectedBscShares>0n ? (parsed.quotedUsdc*10n**30n)/parsed.expectedBscShares : 0n;
+          if(implied<=0n || !isValidSharePriceUsd18(implied)){
+            throw new Error("BNB Chain quote share price is outside acceptable NAV bounds. Refresh the quote.");
+          }
+          setQuote(parsed);setNow(Date.now());
+        }
       }
     }
     catch(e){if(gen===generation.current && !controller.signal.aborted)setError(message(e));}

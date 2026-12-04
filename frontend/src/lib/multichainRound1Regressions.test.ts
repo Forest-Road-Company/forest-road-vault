@@ -11,6 +11,7 @@ import {
 import {walletConnectStoragePrefix} from "./wagmi";
 import {BASE_RPC_MIN_HISTORY_BLOCK, validateBaseReadRequest} from "./baseWalletRpc.server";
 import {BASE_BRIDGE, BASE_MAINNET_PIN, baseRecipientWord} from "./baseBridge";
+import {MAINNET_VAULT_PROXY_CODE} from "@/test/fixtures/bscBridge";
 import {prepareBaseCctpBuyQuote, type BaseCctpBuyInput} from "./baseQuotes";
 import {resetBaseRedeemStatusRateLimits} from "./baseFeatures.server";
 import {assertErc20ApproveResult, switchToBase, waitBaseReceipt, type BaseProvider} from "./baseWallet";
@@ -371,7 +372,8 @@ describe("Round 1 Base regressions (/api/base/read, /buy/status, /redeem/status,
         async block(num?: bigint): Promise<BridgeHead> {
           return {number: num ?? 26_500_000n, hash: `0x${"aa".repeat(32)}`, timestamp: nowSec - 5n};
         },
-        async code() {
+        async code(addr: Address) {
+          if (addr.toLowerCase() === BASE_BRIDGE.vault.toLowerCase()) return MAINNET_VAULT_PROXY_CODE;
           return fakeCode;
         },
         async read<T>(at: Address, _abi: Abi, name: string, args: readonly unknown[]): Promise<T> {

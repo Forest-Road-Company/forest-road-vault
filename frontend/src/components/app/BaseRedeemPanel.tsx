@@ -55,6 +55,7 @@ import {
   normalizeTo18,
   parseSmartRouteRanking,
   reconcileSmartRouteRanking,
+  sharePricesConsistent,
   type SmartRouteRanking,
   type SmartRouteVenue,
 } from "@/lib/chainSmartRouter";
@@ -468,6 +469,14 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       const redeem = quotesRaw.redeem && reqInput
         ? parseBaseRedeemQuote(quotesRaw.redeem, ready.composer, reqInput, requestedAt, checkedAt)
         : null;
+
+      // CRV-FC4-03: cross-check Curve oracleRate18 against the 1:1 Base redeem quote's implied share price.
+      if (curve && redeem && redeem.amount > 0n) {
+        const redeemImpliedPrice18 = (redeem.estimatedClaimUsdfr18 * 10n ** 18n) / redeem.amount;
+        if (!sharePricesConsistent(curve.oracleRate18, redeemImpliedPrice18, 2_500n)) {
+          throw new Error("Base route oracle prices disagreed. Refresh the quote.");
+        }
+      }
 
       const redeemNativeFeeUsd18 = redeem ? nativeFeeToUsd18(redeem.nativeFeeWei, DEFAULT_NATIVE_USD_18.ETH) : 0n;
       const redeemCctpFeeUsd18 = redeem ? normalizeTo18(redeem.maxCctpFeeUsdc, BASE_BRIDGE.usdcDecimals) : 0n;

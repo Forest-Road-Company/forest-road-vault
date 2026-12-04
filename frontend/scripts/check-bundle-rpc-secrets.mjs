@@ -177,16 +177,21 @@ function decodeEscapedText(raw) {
         .replace(/\\x([2-7][0-9a-fA-F])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
     }
     if (out.includes("&")) {
+      // CRV-FC4-08: Decode full decimal/hex numeric HTML character references (printable ASCII)
+      // alongside named entities so any numeric entity encoding of a secret or URL is unwrapped.
       out = out
         .replace(/&amp;/gi, "&")
-        .replace(/&#0*38;/g, "&")
-        .replace(/&#x0*26;/gi, "&")
-        .replace(/&#0*47;/g, "/")
-        .replace(/&#x0*2f;/gi, "/")
-        .replace(/&#0*61;/g, "=")
-        .replace(/&#x0*3d;/gi, "=")
-        .replace(/&#0*63;/g, "?")
-        .replace(/&#x0*3f;/gi, "?");
+        .replace(/&sol;/gi, "/")
+        .replace(/&equals;/gi, "=")
+        .replace(/&quest;/gi, "?")
+        .replace(/&#0*(\d{1,3});/g, (match, dec) => {
+          const cp = Number.parseInt(dec, 10);
+          return cp >= 0x20 && cp <= 0x7e ? String.fromCharCode(cp) : match;
+        })
+        .replace(/&#x0*([0-9a-fA-F]{1,2});/gi, (match, hex) => {
+          const cp = Number.parseInt(hex, 16);
+          return cp >= 0x20 && cp <= 0x7e ? String.fromCharCode(cp) : match;
+        });
     }
     if (out.includes("%")) {
       out = out.replace(/%([2-7][0-9a-fA-F])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
@@ -226,26 +231,30 @@ function scan(files, {keyedUrls}) {
   for (const file of files) {
     const content = fs.readFileSync(file);
     bytes += content.length;
-    const rawText = content.toString("latin1");
-    const rawLower = rawText.toLowerCase();
-    // Normalize JSON/JS Unicode/hex, HTML entity, and URL percent escapes while ALSO scanning
-    // rawText directly so verbatim `%XX` secrets are never transformed away before matching.
-    const text = decodeEscapedText(rawText);
-    const textLower = text.toLowerCase();
+    // CRV-FC4-08: Scan BOTH UTF-8 and Latin-1 decodings (raw + entity/escape/percent decoded) so
+    // non-ASCII UTF-8 secrets and raw byte patterns are both caught without mangling.
+    const rawUtf8 = content.toString("utf8");
+    const rawLatin1 = content.toString("latin1");
+    const decodedUtf8 = decodeEscapedText(rawUtf8);
+    const decodedLatin1 = rawLatin1 === rawUtf8 ? decodedUtf8 : decodeEscapedText(rawLatin1);
+    const haystacks = rawLatin1 === rawUtf8
+      ? [rawUtf8, decodedUtf8]
+      : [rawUtf8, decodedUtf8, rawLatin1, decodedLatin1];
+    const haystacksLower = haystacks.map((h) => h.toLowerCase());
     for (const entry of preparedLiterals) {
       const matched = entry.caseInsensitive
-        ? entry.variantsLower.some((n) => rawLower.includes(n) || textLower.includes(n))
-        : entry.variants.some((n) => rawText.includes(n) || text.includes(n));
+        ? entry.variantsLower.some((n) => haystacksLower.some((h) => h.includes(n)))
+        : entry.variants.some((n) => haystacks.some((h) => h.includes(n)));
       if (matched) hits.push({file: path.relative(nextDir, file), label: entry.label});
     }
     if (keyedUrls) {
       for (const {label, pattern} of KEYED_PROVIDER_URLS) {
-        if (pattern.test(rawText) || pattern.test(text)) {
+        if (haystacks.some((h) => pattern.test(h))) {
           hits.push({file: path.relative(nextDir, file), label});
         }
       }
     }
-    if (/\.m?js$/.test(file)) proxyMentions += rawText.split('"/api/rpc"').length - 1;
+    if (/\.m?js$/.test(file)) proxyMentions += rawUtf8.split('"/api/rpc"').length - 1;
   }
   return {hits, bytes, proxyMentions};
 }
