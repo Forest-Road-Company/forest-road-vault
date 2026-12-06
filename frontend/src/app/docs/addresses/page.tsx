@@ -46,7 +46,7 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
     name: "BNB Smart Chain (Chain 56)",
     status: "Phase 1 OFT live · Phase 2 / market staged",
     description:
-      "Bridged sUSDfr OFT, Curve pool, Morpho Blue market oracle and rate feed on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. Website routes remain off until post-Stage-2 activation windows close.",
+      "Bridged sUSDfr OFT, Curve pool, Morpho Blue market oracle and rate feed on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. FRV-BSC-REDEEM-01 is queued for 6 Dec and website routes remain off pending final web sign-off.",
     entries: [
       {label: "sUSDfr OFT (BSC)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://bscscan.com"},
       {label: "BscDepositComposer (ETH)", address: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1", explorerBase: "https://etherscan.io"},
@@ -62,12 +62,12 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
     name: "Base (Chain 8453)",
     status: "Contracts & markets live on-chain · website switches off",
     description:
-      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue 86% market oracle on Base, paired with Ethereum CCTP deposit, buy, and redemption composers. Website routes remain off pending FRV-BASE-02 gas-limit updates and post-Stage-2 activation.",
+      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue 86% market oracle on Base, paired with Ethereum CCTP deposit, buy, and redemption composers. FRV-BASE-02 Part 2 (3.0M compose gas) executed 6 Dec; Part 1 (300k rate gas) is queued for 6 Dec and website routes remain off pending final web sign-off.",
     entries: [
       {label: "sUSDfr OFT (Base)", address: "0xf98B646c34964d8E0571B7b60b486973ACeE0f63", explorerBase: "https://basescan.org"},
       {label: "BaseCctpDepositComposer (ETH)", address: "0x128F22B3B25D167e6a4712BCAA275d9A62C074F1", explorerBase: "https://etherscan.io"},
       {label: "BaseCctpBuyComposer (ETH)", address: "0x98eD35dF2cffe56f64Ea59cDA99D887D2252a66f", explorerBase: "https://etherscan.io"},
-      {label: "BaseRedeemComposer (ETH, awaiting gas bump)", address: "0x035297Eff0e3512353CE14603aD5D058D6A208c8", explorerBase: "https://etherscan.io"},
+      {label: "BaseRedeemComposer (ETH, 3M compose gas live)", address: "0x035297Eff0e3512353CE14603aD5D058D6A208c8", explorerBase: "https://etherscan.io"},
       {label: "Curve sUSDfr/USDC pool (Base)", address: "0xe2E00C00909e0850BF2b0521379fDf394718D240", explorerBase: "https://basescan.org"},
       {label: "Curve rate adapter (Base)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://basescan.org"},
       {label: "Morpho oracle (Base, live)", address: "0x69Ea1f34C145dF1a09A928b9B0dBb40cd67aCe78", explorerBase: "https://basescan.org"},

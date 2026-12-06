@@ -12,23 +12,24 @@ real-world payments.
 > **Regulatory notice (Directive 6):** Nothing in this repository is a securities-law
 > representation or an offer to sell any instrument; token characterization is a matter for counsel.
 
-## Current deployment status (2 December 2026)
+## Current deployment status (6 December 2026)
 
-**Ethereum V2 is live on mainnet** (deployed block `26,006,832`, September 2026) with continuous
-cash and PIK interest accrual active from genesis and bootstrap administration surrendered to
-timelocked governance.
+**Ethereum V2 is live on mainnet** (deployed block `26,006,832`, September 2026; **LMV Stage 2
+executed 6 December 2026** at block `26,569,101`) with continuous cash and PIK interest accrual
+active from genesis and bootstrap administration surrendered to timelocked governance.
 
-| Surface | Status (2 December 2026) |
+| Surface | Status (6 December 2026) |
 | --- | --- |
-| **Ethereum V2 core** | Live on mainnet: 16 active performing facilities (`11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans, `500,001 USDfr` curator first-loss, `10,000 USDfr` sGROVE coverage, `0.00%` net default rate at block `26,530,474`, including Renewables Facility #16 mixed cash+PIK funded 30 Nov). |
+| **Ethereum V2 core** | Live on mainnet: 16 active performing facilities (`11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans, `500,001 USDfr` curator first-loss, `10,000 USDfr` sGROVE coverage, `0.00%` net default rate at block `26,530,474`, including Renewables Facility #16 mixed cash+PIK funded 30 Nov; live vault share price `$1.049204` / `$8.04mm` staked assets at block `26,569,114` on 6 Dec). |
 | **Morpho Blue market** | Live USDC/sUSDfr market (`https://forestroadvault.com/markets`, lending/borrowing/Treasury switches ON; `50,009.87 USDC` lent, `7,763.27 USDC` available liquidity on 30 Nov). |
 | **Uniswap v4 & Pendle** | Live `USDfr/USDC` and `sUSDfr/USDC` Uniswap v4 pools plus Pendle SY wrappers (`SY-sUSDfr`, `SY-USDfr`). |
-| **Base Mainnet stack** | `FRV-BASE-01` executed 29 Nov (`0x54f5...c94d`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), and Morpho Blue 86% market (`0xfd1b...826e`) are live on chain with 3 Railway keepers in `BOT_MODE=send`. `FRV-BASE-02` gas bumps execute 5-6 Dec; all Base frontend switches remain OFF until post-Stage-2 activation. |
-| **BNB Smart Chain** | Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`) live since 9 Nov 2026 (`ADR-0045`), with BSC Curve/Morpho & keepers in `watch` mode and `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) executing 6 Dec (all BSC frontend switches OFF). The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |
-| **Solana Mainnet (Day-0 paused) & curator vault** | **Two distinct surfaces:** (1) Solana Native Stack Day-0 paused bridge programs (`susdfr_rate_receiver` `3aGd4sDx...`, paused `susdfr_oft` `9sdSA6pd...`, SPL `sUSDfr` mint `9NEJopis...` on 5-day Squads v4 Vault `4GTKuxTk...zk4P7`, plus 4 paused Sourcify-verified ETH contracts and 4 Railway `watch` keepers) deployed 2 Dec ahead of `FRV-SOL-01` governance (earliest execute 7 Dec; all switches OFF); (2) the separate Solana curator subscription vault (`3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh`, ELF SHA-256 `c3f365f8...`) remains devnet-only. |
-| **Staged LMV upgrade (`ee9b228a`)** | Corrovera delta re-audit `PASS` & hosted CI `66/66` green (24 Nov); all 38 Stage 2 runtimes and post-Facility-16 `LMVReleaseGuardV2` (`0xF079...Ab88`) verified `exact_match` on Sourcify. Stage 1 executed 29 Nov (`0x8344...6b3e`, block `26,523,513`). Stage 2 (`0x9392...3c1a`) submitted 30 Nov (`0x6f4d...1719`) and voted **FOR** 1 Dec (`1B GROVE`, `0x3783...284a`); `queue()` >= 3 Dec 20:30 UTC, `execute()` >= 5 Dec 20:30 UTC. **`LMV-09` and `LMV-18` remain Open** on live proxies until Stage 2 executes (`FRV-NEW-02` deployed & live-verified 25 Nov; retained Open pending external confirmation). Post-Stage-2 US 30/360 accrual candidate passed Corrovera fix-check (`0 C / 0 H / 0 M / 0 L`, 1 Dec) and is held until after Stage 2. |
-| **Addresses & live ops** | Live addresses: `contracts/deployments/1-production-v2.json` and `https://forestroadvault.com/docs/addresses`. Operations manual: `docs/operations/OPERATIONS_MANUAL.md`. |
-| **Website** | Production deploys from `main` via Vercel Git integration (`https://forestroadvault.com`), bound to `VERCEL_GIT_COMMIT_SHA` via `/api/revision` and routing browser JSON-RPC through `/api/rpc`. Base & BSC multi-venue smart routing (`PR #88`, `0e6a2575`) is live with all Base/BSC switches default OFF. |
+| **Base Mainnet stack** | `FRV-BASE-01` executed 29 Nov (`0x54f5...c94d`) and `FRV-BASE-02` Part 2 (`3.0M` compose gas) executed 6 Dec (`0xb91c...c43c`, Base block `66,725,330`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), and Morpho Blue 86% market (`0xfd1b...826e`) are live on chain. `FRV-BASE-02` Part 1 (`300k` rate gas) is queued for execution from 6 Dec (`21:31 UTC`); all Base frontend switches remain OFF pending final web sign-off. |
+| **BNB Smart Chain** | Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`) live since 9 Nov 2026 (`ADR-0045`), with BSC Curve/Morpho staged and `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) queued for execution from 6 Dec (`21:32 UTC`; all BSC frontend switches OFF). The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |
+| **Solana Mainnet (Day-0 paused) & curator vault** | **Two distinct surfaces:** (1) Solana Native Stack Day-0 paused bridge programs (`susdfr_rate_receiver` `3aGd4sDx...`, paused `susdfr_oft` `9sdSA6pd...`, SPL `sUSDfr` mint `9NEJopis...` on 5-day Squads v4 Vault `4GTKuxTk...zk4P7`, plus 4 paused Sourcify-verified ETH contracts) deployed 2 Dec with timelocked proposal `FRV-SOL-01` queued 6 Dec (`0x3e01...f48b`, earliest execute 8 Dec `05:36 UTC`; all switches OFF); (2) the separate Solana curator subscription vault (`3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh`, ELF SHA-256 `c3f365f8...`) remains devnet-only. |
+| **LMV Stage 2 upgrade (`ee9b228a`)** | **LIVE ON ETHEREUM MAINNET (6 December 2026, `05:35:59 UTC`, block `26,569,101`, tx `0xdd4b...00f3`).** All 11 core UUPS proxies upgraded to audited `ee9b228a` runtimes (Corrovera delta re-audit `PASS` & hosted CI `66/66` green, 24 Nov; Sourcify `exact_match`) with `ConservativeExitImpairmentSource` (`0x4385...e8CC`) active as `sUSDfr.impairmentSource()`, **closing `LMV-09` and `LMV-18` on live Ethereum mainnet proxies**. Post-Stage-2 US 30/360 accrual candidate passed Corrovera fix-check (`0 C / 0 H / 0 M / 0 L`, 1 Dec) and awaits scheduled rollout. |
+| **Off-chain keepers** | Core Ethereum keeper upgrade wave (Multicall3 pinned reads, fail-closed secondary RPC failover support, self-clearing transient MTM risk-scan latch) cleared Corrovera Fix-Check #3 `GO_FOR_MERGE` (`0 C / 0 H / 0 M`) and rolled out live on 6 Dec. |
+| **Addresses & live ops** | Live addresses: `contracts/deployments/1-production-v2.json` and `https://forestroadvault.com/docs/addresses`. Operations manual (private repo): `docs/operations/OPERATIONS_MANUAL.md`. |
+| **Website** | Production deploys from `main` via Vercel Git integration (`https://forestroadvault.com`), bound to `VERCEL_GIT_COMMIT_SHA` via `/api/revision` and routing browser JSON-RPC through `/api/rpc` (including Stage 2 `ConservativeExitImpairmentSource` allowlist and patched dependency pins). Base, BSC, and Solana frontend switches remain default OFF pending final multi-chain web sign-off. |
 
 The configured **USD 100 million value is a bootstrap concentration floor, not a deposit cap**.
 While the real credit book is smaller, it supplies the reference size for borrower, state and
@@ -57,21 +58,24 @@ source for review scope, material findings and current dispositions, spanning:
 - **September 2026 dual-chain & curator reviews:** Corrovera dual-chain ensemble (`2026-09-13`, 317
   unverified single-file claims with recorded limits), diff reviews (`2026-09-17`), and Solana
   curator-vault audit + 2 re-verifications (`2026-09-20`);
-- **November 2026 Corrovera LMV reviews:** full-system 22-workstream pre-upgrade audit of
-  `1a26a72b` (`2026-11-21`, 0C/0H, `FRV-NEW-01` to `FRV-NEW-07`), delta audit of `58e651f1` (`2026-11-23`),
-  and independent delta re-audit `PASS` on `ee9b228a` (`2026-11-24`, alongside hosted CI Run #753
-  `66/66` green).
+- **November–December 2026 Corrovera LMV & keeper reviews:** full-system 22-workstream pre-upgrade
+  audit of `1a26a72b` (`2026-11-21`, 0C/0H, `FRV-NEW-01` to `FRV-NEW-07`), delta audit of `58e651f1`
+  (`2026-11-23`), independent delta re-audit `PASS` on `ee9b228a` (`2026-11-24`, alongside hosted CI
+  Run #753 `66/66` green — **executed on Ethereum mainnet 6 December 2026**), and Core Ethereum
+  Keeper Upgrade Wave Fix-Check #3 `GO_FOR_MERGE` (`2026-12-06`, 0C/0H/0M).
 
 Evidence reduces risk; it does not prove that contracts, governance, custody, keepers, signers or
 loan facts cannot fail. Material open items and retained limits include:
 
-- **`LMV-09` & `LMV-18` (Open on live pre-Stage-2 proxies):** fixed in `ee9b228a`; Stage 1
-  executed 29 November 2026, pending Stage 2 governance execution (earliest 5 December 2026
-  20:30 UTC) prior to 21 January 2027;
-- **`FRV-NEW-02` (Rolled out & live-verified 25 Nov; retained Open in external register):**
-  audited `ee9b228a` `liquidation-bot` (`9b678f0d`, `HV-01` `coldReliefGasOverride()` + `JO-08`,
-  Guard V2 & live RPC `stateOverride` verified) deployed on Railway; retained Open pending
-  independent Corrovera confirmation and live liquidation execution;
+- **`LMV-09` & `LMV-18` (Remediated on live Ethereum mainnet proxies, 6 December 2026):** Stage 1
+  executed 29 November 2026 (`0x8344...6b3e`) and Stage 2 executed 6 December 2026 (`0xdd4b...00f3`,
+  block `26,569,101`), upgrading all 11 core UUPS proxies to `ee9b228a` and activating
+  `ConservativeExitImpairmentSource` (`0x4385...e8CC`);
+- **`FRV-NEW-02` (Rolled out & live-verified 25 Nov; upgraded 6 Dec; retained Open in external
+  register):** audited `ee9b228a` liquidation bot (`HV-01` `coldReliefGasOverride()` + `JO-08`,
+  Guard V2 & live RPC `stateOverride` verified) live in production and upgraded 6 Dec with batched
+  scans and RPC failover support; retained Open pending independent Corrovera confirmation and live
+  liquidation execution;
 - after an extreme loss exhausts all three loss-bearing layers, a sub-USDC-unit rounding remainder
   (`roundingLossUnabsorbed()`) fails closed until supplied via the rate-limited correction path;
 - both marked-to-market keepers share Railway under an owner-accepted hosting topology; and
