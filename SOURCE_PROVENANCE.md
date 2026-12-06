@@ -4,6 +4,14 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 6 December 2026 Dependency Pins, Stage 2 Status & Public Docs Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` (`531/531` files), `README.md` | `b69a4e9e19e22de28646c2b7969f2697e20ebee6` | Exact allowlisted export (`--scope frontend`, parked KYC routes, `docs/operations/`, `tools/npm-audit-exceptions-frontend.json`, and `frontend/src/lib/bscDeploymentManifest.test.ts` excluded; `UNDECIDED: 0`, `Secret scan: clean`). Includes patched frontend dependency overrides (`e07e96b4`) and the 6 December documentation refresh (`b69a4e9e`: executed LMV Stage 2 on Ethereum mainnet, `FRV-BASE-02` Part 2 on Base, queued `FRV-SOL-01` / `FRV-BASE-02` Part 1 / `FRV-BSC-REDEEM-01`, and updated `/docs/status`, `/docs/security`, `/docs/audit`, `/docs/addresses`, and `README.md`). Existing verified `contracts/`, `ADR/`, `bsc/`, `solana/`, `audit-reports/`, and `tools/` files in this repository are preserved untouched. |
+
+Standalone verification inside this public repository tree (`b69a4e9e`): `tsc --noEmit` (`0`), `eslint` (`0`), `audit-logic-test.mts` (`ALL PASS`), docs Vitest (`64/64` PASS), and prior build verification (`62/62` static pages + `check-bundle-rpc-secrets --expect-proxy` `0` matches). Secret/allowlist scan: `0` leaks.
+
 ## 2 December 2026 Multi-Chain Frontend, Status & Allowlist Sync
 
 | Surface | Private Source Commit | Scope & Transformation |

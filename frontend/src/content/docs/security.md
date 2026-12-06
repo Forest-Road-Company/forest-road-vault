@@ -42,7 +42,7 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV remediation release in governance (updated 2 December 2026).** Commit `ee9b228a`
+**LMV remediation release live on Ethereum mainnet (updated 6 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
@@ -50,13 +50,13 @@ findings from Corrovera Security's November reviews, passed Corrovera's independ
 components, all 38 new Stage 2 contracts and libraries, and the post-Facility-16
 `LMVReleaseGuardV2` (`0xF0797B1014f147f9a76a261b373b6b3313eeAb88`) are finalized on Ethereum
 mainnet and verified `exact_match` on Sourcify. Stage 1 governance proposal
-`0xd14e120817bfd084d717dd230118014889c4909d51eb01ec3694a4255c102ce1` was executed on 29 November
-2026 ([execution tx](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)).
-Stage 2 governance proposal `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b16678045728d1875373c1a`
-was submitted on 30 November 2026 ([submission tx](https://etherscan.io/tx/0x6f4d05b8e61dcea66b2159c936fff929710afb71d95b80c137d2ef66c2671719))
-and voted **FOR** on 1 December 2026 ([vote tx](https://etherscan.io/tx/0x37832e6cbfbfab4e4fe66ae46dca82effd1fafae3821a5ef29263aed0507284a));
-earliest queue is 3 December (20:30 UTC) and earliest execution is 5 December 2026 (20:30 UTC).
-Live protocol proxies remain on their pre-LMV implementations until Stage 2 executes.
+`0xd14e120817bfd084d717dd230118014889c4909d51eb01ec3694a4255c102ce1` executed on 29 November
+2026 ([execution tx](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)),
+and **Stage 2 governance proposal `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b16678045728d1875373c1a`
+executed on 6 December 2026 at 05:35:59 UTC** at block `26,569,101`
+([execution tx](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
+upgrading all 11 core UUPS proxies, activating `ConservativeExitImpairmentSource` (`0x4385…e8CC`),
+and closing `LMV-09` and `LMV-18` on live Ethereum mainnet proxies.
 
 ## Continuous adversarial testing
 
@@ -100,11 +100,10 @@ pre-aged and precisely aligned queue positions, an existing recovery-bearing sta
 batches, and margins exposed to financing and gas. Neither party knows which loans will cure, and
 the attacker is an identifiable KYC participant exposed to monitoring and blacklisting. Those
 combined prerequisites drive the Medium rating; they do not refute the technical evidence. The
-[Audit Register](/docs/audit) carries the measurements and current disposition, and LMV-09 remains
-material until remediated and independently retested. The fix is verified in audited candidate
-`ee9b228a` (Corrovera re-audit `PASS`, 24 November 2026) and staged on Ethereum mainnet; LMV-09
-remains Open on live proxies until Stage 2 governance executes (see
-[Live Deployment Status](/docs/status)).
+[Audit Register](/docs/audit) carries the measurements and current disposition. The fix was
+verified in audited commit `ee9b228a` (Corrovera re-audit `PASS`, 24 November 2026) and activated
+on live Ethereum mainnet proxies via Stage 2 governance on 6 December 2026 (block `26,569,101`, tx
+`0xdd4b…00f3`; see [Live Deployment Status](/docs/status)).
 
 Round 34 also confirmed **Medium / Open LMV-11**. Under a conditional multi-class sequence, a
 global prepayment ledger can let a later realized credit loss consume junior capital previously
@@ -417,10 +416,9 @@ protection as performance and issued fee shares worth almost exactly **25,000 US
 current 10% rate. The independent queued position lost about **153.26 USDfr** of immediate value.
 The public caller received nothing, could not create the authenticated loss, and supply and backing
 remained protected. Those constraints keep the finding below High, but the depositor dilution is
-material and remains open pending remediation and independent retesting. The fix is verified in
-audited candidate `ee9b228a` (Corrovera re-audit `PASS`, 24 November 2026) and staged on Ethereum
-mainnet; LMV-18 remains Open on live proxies until Stage 2 governance executes (see
-[Live Deployment Status](/docs/status)).
+material. The fix was verified in audited commit `ee9b228a` (Corrovera re-audit `PASS`, 24
+November 2026) and activated on live Ethereum mainnet proxies via Stage 2 governance on 6 December
+2026 (block `26,569,101`, tx `0xdd4b…00f3`; see [Live Deployment Status](/docs/status)).
 
 Round 76 tested whether that fee behavior was a general consequence of junior protection absorbing
 losses. A separate **1,000,000-USDfr native custody loss** consumed **600,001 USDfr** of global
@@ -729,9 +727,10 @@ The following limits remain relevant:
   paused before an over-capacity loss attestation, with paths kept frozen through recapitalization
   or an independently reviewed accounting remedy. Round 59 did not establish a defect in that
   procedure.
-- LMV-09 permits material third-party loss through the live redemption queue under the conditions
-  described above. Its fix in `ee9b228a` passed Corrovera re-audit (`PASS`, 24 November 2026) and
-  is staged on Ethereum mainnet; it remains open on live proxies until Stage 2 governance executes.
+- LMV-09 permitted material third-party loss through the pre-Stage-2 redemption queue under the
+  conditions described above. Its fix in `ee9b228a` passed Corrovera re-audit (`PASS`, 24 November
+  2026) and was activated on live Ethereum mainnet proxies on 6 December 2026 (Stage 2 execution,
+  block `26,569,101`, tx `0xdd4b…00f3`, `ConservativeExitImpairmentSource` `0x4385…e8CC`).
 - LMV-11 can shift a later realized credit loss between curator classes after an unrelated
   reversible mark generated global prepaid absorption. The proof did not reduce depositor value or
   aggregate junior capital, but the class-specific loss promise remains open pending remediation
@@ -744,9 +743,10 @@ The following limits remain relevant:
 - LMV-16 can transfer value out of Forest Road-operated external liquidity around a severe,
   authorized credit-state change. It does not take depositor funds, but the external position
   should be protected as part of the operating procedure for material credit-state changes.
-- LMV-18 can charge sUSDfr holders a performance fee when curator and sGROVE protection absorbs a
-  genuine loss. Its fix in `ee9b228a` passed Corrovera re-audit (`PASS`, 24 November 2026) and is
-  staged on Ethereum mainnet; it remains open on live proxies until Stage 2 governance executes.
+- LMV-18 could charge sUSDfr holders a performance fee when curator and sGROVE protection absorbed
+  a genuine loss on pre-Stage-2 proxies. Its fix in `ee9b228a` passed Corrovera re-audit (`PASS`,
+  24 November 2026) and was activated on live Ethereum mainnet proxies on 6 December 2026 (Stage 2
+  execution, block `26,569,101`, tx `0xdd4b…00f3`).
 - FRV-NEW-02 (Corrovera 21 November 2026 full-system review, Medium / Open): the audited `ee9b228a`
   liquidation bot (`HV-01` + `JO-08`) was rolled out and live-verified on 25 November 2026 (startup
   guard, live RPC `stateOverride`, SEND/KMS/journal/singleton verified); retained Open in the

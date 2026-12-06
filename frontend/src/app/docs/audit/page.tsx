@@ -81,7 +81,7 @@ export default function AuditRegisterPage() {
             {
               value: openCount,
               label: "Open (all historical rounds)",
-              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09 and LMV-18 also remain open on live proxies until Stage 2 executes, see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
+              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09 and LMV-18 were remediated on live Ethereum mainnet proxies via Stage 2 on 6 December 2026, see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
             },
           ]}
         />
@@ -246,18 +246,19 @@ export default function AuditRegisterPage() {
             the attacker is an identifiable KYC participant exposed to
             monitoring and blacklisting. The proof nevertheless caused a
             material permanent loss to an unrelated queued depositor and stayed
-            gross-positive across the tested credit outcomes, so the finding
-            remains open on live proxies (the fix in audited commit ee9b228a
-            passed Corrovera re-audit on 24 November 2026; Stage 1 executed on
-            29 November in tx 0x8344…6b3e, and Stage 2 proposal 0x9392…3c1a was
-            voted FOR on 1 December in tx 0x3783…284a with earliest execution
-            5 December 2026 at 20:30 UTC). Likewise, LMV-18 (consumed junior
-            protection inflating performance-fee profit during realizeLoss) remains
-            open on live pre-Stage-2 proxies until Stage 2 executes, and FRV-NEW-02
+            gross-positive across the tested credit outcomes on pre-Stage-2
+            proxies. The fix in audited commit ee9b228a passed Corrovera
+            re-audit on 24 November 2026; Stage 1 executed on 29 November in tx
+            0x8344…6b3e, and Stage 2 proposal 0x9392…3c1a executed on Ethereum
+            mainnet on 6 December 2026 at 05:35:59 UTC (block 26,569,101, tx
+            0xdd4b…00f3), upgrading all 11 core proxies and closing both LMV-09
+            and LMV-18 (consumed junior protection inflating performance-fee
+            profit during realizeLoss) on live contracts. FRV-NEW-02
             (the ee9b228a liquidation-bot rollout, deployed and live-verified on
-            25 November 2026 with startup guard and live RPC stateOverride checks)
-            is retained open in the register pending independent Corrovera
-            confirmation and live liquidation execution.
+            25 November 2026 with startup guard and live RPC stateOverride checks,
+            and upgraded on 6 December with batched scans and RPC failover
+            support) is retained open in the register pending independent
+            Corrovera confirmation and live liquidation execution.
             Open findings and accepted risks elsewhere in the register still
             matter, and their assumptions are continuously challenged as the
             deployed state changes. Smart-contract, credit, liquidity, oracle,
@@ -603,9 +604,10 @@ export default function AuditRegisterPage() {
             153.26 USDfr of immediate value. The public caller received
             nothing, could not create the authenticated loss, and supply and
             backing remained protected; those constraints keep the finding
-            below High, but the depositor dilution is material and remains
-            open on live proxies until Stage 2 governance activates the
-            Corrovera-verified ee9b228a upgrade.
+            below High, and the depositor dilution was remediated on live
+            Ethereum mainnet proxies when Stage 2 governance activated the
+            Corrovera-verified ee9b228a upgrade on 6 December 2026 (block
+            26,569,101, tx 0xdd4b…00f3).
             Round 76 then tested whether the same fee behavior was a general
             consequence of junior protection absorbing losses. A separate
             one-million-USDfr native custody loss consumed 600,001 USDfr of
