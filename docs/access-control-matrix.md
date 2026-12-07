@@ -280,7 +280,7 @@ function cannot silently reduce the measured surface.
      contracts/src + contracts/script and the compiled artifacts' methodIdentifiers.
      DO NOT EDIT THIS BLOCK BY HAND — run the tool. Prose outside the block is human. -->
 
-_Generated from 25 modules_
+_Generated from 28 modules_
 
 ### Declared roles (from `src/libraries/Roles.sol`)
 
@@ -332,6 +332,7 @@ One row per `(module, external function, guard)`. Selector is the compiled selec
 | `ClaimBridge` | `pause()` | `0x8456cb59` | `GUARDIAN_ROLE` | onlyRole modifier | no |
 | `ClaimBridge` | `prepareMixedAmendment(uint256,bytes32,bytes)` | `0xc5afe6cf` | `ORIGINATOR_ROLE` | onlyRole modifier | yes |
 | `ClaimBridge` | `prepareMixedOrigination(bytes)` | `0x88c62f6d` | `ORIGINATOR_ROLE` | onlyRole modifier | yes |
+| `ClaimBridge` | `recordServicingReceipt(uint256)` | `0xbe0c21f8` | `CREDIT_ROLE` | onlyRole modifier | no |
 | `ClaimBridge` | `revokeRole(bytes32,address)` | `0xd547741f` | `DEFAULT_ADMIN_ROLE:via getRoleAdmin(role)` | onlyRole modifier | no |
 | `ClaimBridge` | `safeTransferFrom(address,address,uint256,bytes)` | `0xb88d4fde` | `DEFAULT_ADMIN_ROLE` | inline hasRole in ClaimBridge._update *(indirect)* | no |
 | `ClaimBridge` | `safeTransferFrom(address,address,uint256)` | `0x42842e0e` | `DEFAULT_ADMIN_ROLE` | inline hasRole in ClaimBridge._update *(indirect)* | no |
@@ -388,9 +389,11 @@ One row per `(module, external function, guard)`. Selector is the compiled selec
 | `DefaultManager` | `declareDefault(uint256,bytes32)` | `0x21c221d7` | `SERVICER_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `grantRole(bytes32,address)` | `0x2f2ff15d` | `DEFAULT_ADMIN_ROLE:via getRoleAdmin(role)` | onlyRole modifier | no |
 | `DefaultManager` | `initializeCommitmentLedger()` | `0x140fc2c1` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
+| `DefaultManager` | `initializeProtectedCapitalBasis(uint256,bytes32)` | `0xb30e5b28` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `liquidate(uint256)` | `0x415f1240` | `CREDIT_ROLE` | onlyRole modifier in ClaimBridge.transitionState *(indirect)* | yes |
 | `DefaultManager` | `onDefaultRecovery(uint256)` | `0xf3bc6321` | `CREDIT_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `onDefaultResolved(uint256)` | `0x6e00dfd7` | `CREDIT_ROLE` | onlyRole modifier | no |
+| `DefaultManager` | `onPerformingInterestPayment(uint256)` | `0x18f48e81` | `CREDIT_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `onPerformingRepayment(uint256)` | `0x3898cdfe` | `CREDIT_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `pause()` | `0x8456cb59` | `GUARDIAN_ROLE` | onlyRole modifier | no |
 | `DefaultManager` | `realizeLoss(uint256,uint256,bytes32)` | `0xc40b9521` | `SERVICER_ROLE` | onlyRole modifier | no |
@@ -421,7 +424,9 @@ One row per `(module, external function, guard)`. Selector is the compiled selec
 | `MintRedeemController` | `setYieldSink(address,bool)` | `0x4e8d0f87` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `MintRedeemController` | `unpause()` | `0x3f4ba83a` | `GUARDIAN_ROLE` | onlyRole modifier | no |
 | `MintRedeemController` | `upgradeToAndCall(address,bytes)` | `0x4f1ef286` | `UPGRADER_ROLE` | onlyRole modifier in MintRedeemController._authorizeUpgrade *(indirect)* | no |
+| `PointsModule` | `approveBscPointsCheckpoint((address,uint64,uint64,bytes32,bytes32,bytes32,uint256))` | `0xbccc04ff` | `UPGRADER_ROLE` | onlyRole modifier | no |
 | `PointsModule` | `grantRole(bytes32,address)` | `0x2f2ff15d` | `DEFAULT_ADMIN_ROLE:via getRoleAdmin(role)` | onlyRole modifier | no |
+| `PointsModule` | `retireProtocolCustodyPoints(address)` | `0xda1b944f` | `UPGRADER_ROLE` | onlyRole modifier | no |
 | `PointsModule` | `revokeRole(bytes32,address)` | `0xd547741f` | `DEFAULT_ADMIN_ROLE:via getRoleAdmin(role)` | onlyRole modifier | no |
 | `PointsModule` | `setCuratorModule(address)` | `0x9554e98c` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `PointsModule` | `setCuratorMultiplier(uint32)` | `0xd67d68e7` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
@@ -456,6 +461,8 @@ One row per `(module, external function, guard)`. Selector is the compiled selec
 | `ReserveManager` | `enableContinuousAccrual()` | `0x9655804e` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `ReserveManager` | `finalizeAndDisable(uint256,bytes32)` | `0x0adc4b6c` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `ReserveManager` | `grantRole(bytes32,address)` | `0x2f2ff15d` | `DEFAULT_ADMIN_ROLE:via getRoleAdmin(role)` | onlyRole modifier | no |
+| `ReserveManager` | `initializeMonitoredSettlementLiquidity((bytes32,uint256,uint256,uint256,uint256,uint256,uint256),bytes32)` | `0x31120760` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
+| `ReserveManager` | `initializeSettlementLiquidity(uint256,bytes32)` | `0xd88f8683` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `ReserveManager` | `openReserveLossIncident(uint256,bytes32)` | `0xd8b080c0` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `ReserveManager` | `pause()` | `0x8456cb59` | `GUARDIAN_ROLE` | onlyRole modifier | no |
 | `ReserveManager` | `prepareContinuousAccrualMigration(bytes)` | `0x02a24329` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
@@ -502,6 +509,7 @@ One row per `(module, external function, guard)`. Selector is the compiled selec
 | `SUSDfr` | `setPointsModule(address)` | `0xe8bf3999` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `SUSDfr` | `setRedemptionQueue(address)` | `0x3b4c46d0` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
 | `SUSDfr` | `setYieldVestingPeriod(uint64)` | `0xe2da4d42` | `DEFAULT_ADMIN_ROLE` | onlyRole modifier | no |
+| `SUSDfr` | `syncProtectedCapital(address)` | `0xf402783b` | `FEE_ACCOUNTING_ROLE` | onlyRole modifier | no |
 | `SUSDfr` | `unpause()` | `0x3f4ba83a` | `GUARDIAN_ROLE` | onlyRole modifier | no |
 | `SUSDfr` | `upgradeToAndCall(address,bytes)` | `0x4f1ef286` | `UPGRADER_ROLE` | onlyRole modifier in SUSDfr._authorizeUpgrade *(indirect)* | no |
 | `TimelockControllerUpgradeable` | `cancel(bytes32)` | `0xc4d252f5` | `CANCELLER_ROLE` | onlyRole modifier | no |
@@ -597,6 +605,7 @@ Derived, not asserted: every non-`view`/`pure` external function with no role, g
 | `AttestationOracle` | `attest((uint256,uint8,bytes32,uint64,uint64,uint256),bytes[])` | `0xa23c287e` | yes |  |
 | `AttestationOracle` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
 | `ClaimBridge` | `approve(address,uint256)` | `0x095ea7b3` | no |  |
+| `ClaimBridge` | `bootstrapFundingBook(uint256)` | `0x90b153ca` | no |  |
 | `ClaimBridge` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
 | `ClaimBridge` | `setApprovalForAll(address,bool)` | `0xa22cb465` | no |  |
 | `CollateralRegistry` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
@@ -610,6 +619,7 @@ Derived, not asserted: every non-`view`/`pure` external function with no role, g
 | `DefaultManager` | `clearMarginCall(uint256)` | `0x4954fac6` | yes |  |
 | `DefaultManager` | `marginCall(uint256)` | `0xdedeaae6` | yes |  |
 | `DefaultManager` | `markPastDue(uint256)` | `0x34615eec` | no |  |
+| `DefaultManager` | `prepareReliefPricing()` | `0xfc2b5011` | no |  |
 | `DefaultManager` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
 | `FRGovernor` | `cancel(address[],uint256[],bytes[],bytes32)` | `0x452115d6` | no | self-scoped: proposer-scoped; Pending state only |
 | `FRGovernor` | `castVote(uint256,uint8)` | `0x56781388` | no |  |
@@ -637,6 +647,7 @@ Derived, not asserted: every non-`view`/`pure` external function with no role, g
 | `MintRedeemController` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
 | `MtmAtomicExecutor` | `execute((uint256,uint8,bytes32,uint64,uint64,uint256),bytes[])` | `0x71860e0e` | no |  |
 | `PointsModule` | `checkpoint(address)` | `0xa972985e` | no |  |
+| `PointsModule` | `creditBscPoints(address,uint256,bytes32[])` | `0x1bcd4368` | no |  |
 | `PointsModule` | `reconcile(address)` | `0x09a18635` | no |  |
 | `PointsModule` | `renounceRole(bytes32,address)` | `0x36568abe` | no | self-scoped: callerConfirmation != _msgSender() |
 | `RecoveryTopUpDistributor` | `claim(uint256,uint256,uint256,address,uint256,bytes32[])` | `0x0c3a0fff` | yes |  |
