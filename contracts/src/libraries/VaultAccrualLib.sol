@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IPointsModule} from "../interfaces/IPointsModule.sol";
 import {PointsHookGas} from "./PointsHookGas.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IContinuousAccrual, IAccrualToken, IReliefPricingCache} from "../interfaces/IContinuousAccrual.sol";
 import {IImpairmentSource} from "../interfaces/IImpairmentSource.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
@@ -20,7 +21,13 @@ library VaultAccrualLib {
         bool cached;
         bool materializationRequested;
         uint256 grossShares;
+        // -- append-only: passive multiplicative accounting telemetry (1e27 RAY, 0 == uninitialized == 1e27) --
+        uint256 feeDilutionIndexRay;
+        uint256 exitForfeitureIndexRay;
     }
+
+    uint256 internal constant ACCOUNTING_INDEX_RAY = 1e27;
+    uint256 internal constant VIRTUAL_SHARES = 1e6;
 
     bytes32 private constant VAULT_ACCRUAL_STORAGE_LOCATION =
         0x0a3fe45ec0c706c92dec0dc11a11f80ca1f2f84db6d7d4d4986a86500415b200;
@@ -257,6 +264,95 @@ library VaultAccrualLib {
     /// @notice Ends the host's local callback-price snapshot after all balance effects.
     function end() public {
         state().cached = false;
+    }
+
+    /// @notice Ends a `_withdraw()` callback snapshot and records exact conservative-NAV exit forfeiture uplift.
+    /// @dev Monotonic non-decreasing in `[1e27, type(uint256).max]`, rounded UP so conservative-NAV exit forfeiture is
+    ///      never misattributed as performing-book yield. Saturating bounds ensure telemetry can never revert a valid
+    ///      redemption even under extreme synthetic fuzz states.
+    function endWithdraw(
+        address token,
+        uint256 unvested,
+        uint256 assetsBefore,
+        uint256 supplyBefore,
+        uint256 supplyAfter
+    ) public {
+        State storage s = state();
+        s.cached = false;
+        uint256 assetsAfter = pricedAssets(token, unvested, address(0), 0);
+        if (supplyAfter == 0 || assetsBefore == 0 || assetsAfter > assetsBefore || supplyBefore < supplyAfter) {
+            return;
+        }
+        uint256 assetRatioRay =
+            Math.mulDiv(ACCOUNTING_INDEX_RAY, assetsAfter + 1, assetsBefore + 1, Math.Rounding.Ceil);
+        uint256 preEffSupply = supplyBefore + VIRTUAL_SHARES;
+        uint256 postEffSupply = supplyAfter + VIRTUAL_SHARES;
+        uint256 maxSafeAssetRatio = Math.mulDiv(type(uint256).max, postEffSupply, preEffSupply);
+        uint256 rateRatioRay = assetRatioRay >= maxSafeAssetRatio
+            ? type(uint256).max
+            : Math.mulDiv(assetRatioRay, preEffSupply, postEffSupply, Math.Rounding.Ceil);
+        if (rateRatioRay <= ACCOUNTING_INDEX_RAY) return;
+
+        uint256 cur = s.exitForfeitureIndexRay;
+        if (cur == 0) cur = ACCOUNTING_INDEX_RAY;
+        uint256 maxSafeCur = Math.mulDiv(type(uint256).max, ACCOUNTING_INDEX_RAY, rateRatioRay);
+        s.exitForfeitureIndexRay = cur >= maxSafeCur
+            ? type(uint256).max
+            : Math.mulDiv(cur, rateRatioRay, ACCOUNTING_INDEX_RAY, Math.Rounding.Ceil);
+    }
+
+    /// @notice Records exact cumulative share-dilution factor from `_accrueFees()` minting `totalFeeShares` and,
+    ///         when bound to a continuous reserve, opens the coherent callback-pricing snapshot around `_mint`.
+    /// @dev Monotonic non-increasing in `[1, 1e27]`, rounded DOWN so cumulative fee retention is never overstated.
+    ///      Passive read-only telemetry; never alters vault share/asset accounting and never reverts on valid supply.
+    function beginFeeMint(
+        address token,
+        uint256 unvested,
+        address impairment,
+        uint256 supplyBefore,
+        uint256 totalFeeShares
+    ) public {
+        if (totalFeeShares == 0) return;
+        State storage s = state();
+        uint256 cur = s.feeDilutionIndexRay;
+        if (cur == 0) cur = ACCOUNTING_INDEX_RAY;
+        uint256 denom = supplyBefore + totalFeeShares + VIRTUAL_SHARES;
+        if (denom != 0) {
+            uint256 next = Math.mulDiv(cur, supplyBefore + VIRTUAL_SHARES, denom, Math.Rounding.Floor);
+            s.feeDilutionIndexRay = next == 0 ? 1 : next;
+        }
+        if (address(s.reserve) != address(0)) {
+            uint256 postSupply = supplyBefore + totalFeeShares;
+            IContinuousAccrual.PricingState memory pricing = capture(token, unvested, impairment, postSupply, false);
+            pricing.feeAdjustedShares = postSupply;
+            begin(pricing, postSupply);
+        }
+    }
+
+    /// @notice Current passive cumulative fee-dilution and exit-forfeiture indices (1e27 RAY scale).
+    /// @dev Projects pending unaccrued fee dilution identically to `sUSDfr.currentExchangeRate()` across idle reads
+    ///      and Stage-2 neutral reserve delivery callbacks (`!s.cached && d.active`), while using `0` pending fees
+    ///      during local share-accounting callbacks (`s.cached == true`, where fees are already crystallized or
+    ///      recorded in `beginFeeMint`).
+    function accountingIndices(uint256 currentSupply, uint256 pendingOrCached, bool cached)
+        public
+        view
+        returns (uint256 feeDilutionIndexRay, uint256 exitForfeitureIndexRay)
+    {
+        State storage s = state();
+        feeDilutionIndexRay = s.feeDilutionIndexRay == 0 ? ACCOUNTING_INDEX_RAY : s.feeDilutionIndexRay;
+        exitForfeitureIndexRay = s.exitForfeitureIndexRay == 0 ? ACCOUNTING_INDEX_RAY : s.exitForfeitureIndexRay;
+        uint256 pendingFeeShares = cached
+            ? (s.cached || pendingOrCached <= currentSupply ? 0 : pendingOrCached - currentSupply)
+            : pendingOrCached;
+        if (pendingFeeShares != 0) {
+            uint256 denom = currentSupply + pendingFeeShares + VIRTUAL_SHARES;
+            if (denom != 0) {
+                uint256 projected =
+                    Math.mulDiv(feeDilutionIndexRay, currentSupply + VIRTUAL_SHARES, denom, Math.Rounding.Floor);
+                feeDilutionIndexRay = projected == 0 ? 1 : projected;
+            }
+        }
     }
 
     /// @notice Requests delivery from an already guarded withdrawal, without a vault write callback.

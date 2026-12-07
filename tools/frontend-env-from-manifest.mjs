@@ -94,6 +94,10 @@ const SOLANA_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deploym
 const SOLANA_MAINNET_MANIFEST_SHA256 = "32ccc994852ad6366162ee456e6db24abdccff62a851ff7a7bbc559ade9f7d49";
 const BSC_CURVE_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "56-bsc-curve-mainnet.json");
 const BSC_CURVE_MAINNET_MANIFEST_SHA256 = "022e15fb02b0bbb32b2f2315f16782a713ad30c0722854fd7faf049abcbdd7f5";
+// CRV-YN-FE-02: Mainnet YieldNetworkVault manifest pin (null until an audited mainnet deployment
+// manifest is committed at contracts/deployments/1-yield-network-vault-mainnet.json).
+const YN_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "1-yield-network-vault-mainnet.json");
+const YN_APPROVED_MANIFEST_SHA256 = null;
 let pendingMultichainLiveChecks = null;
 
 // CRV-FC-01 / CRV-FC2-12: validate canonical multichain boolean syntax on EVERY build profile (including Sepolia/31337).
@@ -112,6 +116,7 @@ const MULTICHAIN_BOOL_FLAGS = [
   "NEXT_PUBLIC_SOLANA_REDEEM",
   "NEXT_PUBLIC_SOLANA_KAMINO_MARKET",
   "NEXT_PUBLIC_SOLANA_JUPITER_MARKET",
+  "NEXT_PUBLIC_YN_VAULT_ENABLED",
   "BASE_CURVE_ENABLED",
 ];
 const flags = Object.create(null);
@@ -860,7 +865,114 @@ if (verifyBuildEnv && buildChainId === 1) {
       }
     }
   }
-  if (baseOn || solOn || (bscOn && bscCurve)) {
+  // CRV-YN-FE-02 / CRV-YN4-FE-06: Strict YieldNetworkVault mainnet activation gate — enforces zero-whitespace
+  // EIP-55 checksums, ALL 18 canonical V2 + DeFi address collision rejection, committed SHA-256 manifest
+  // pinning (YN_APPROVED_MANIFEST_SHA256), and live chain-1 bytecode + 7-binding + ComplianceRegistry checks.
+  const YN_FORBIDDEN_COLLISION_ADDRS = new Set([
+    ...ETH_RESERVED_ADDRS,
+    // Complete canonical Ethereum mainnet V2 contracts from contracts/deployments/1-production-v2.json
+    "0x02c7608407e1a2f55e795bbf4ee69a0f18a59066", // anchorCurator
+    "0x37b71fec40b5dd04f29c5698b4112ef2ad0c980e", // bridge (ClaimBridge)
+    "0x867e888afc76f8b20c27698d886ea4180b555214", // curator (CuratorModule)
+    "0xd08fa0dc72232c9cf5c8c6a0c4ed9e0074037263", // defaultManager
+    "0x9fa085bfd15e5f80d7df056e7cd654c1dea4d297", // feeRecipient
+    "0x6cbb4ca6769dd4b57f51d1e62a000110b7fd2d1b", // governor (FRGovernor)
+    "0x24e7181c9ad81049cedda99bb124e13e54065b3c", // grove (GROVE)
+    "0x953866914ce71bda67d860204255c1bf370522f6", // mtmExecutor
+    "0xb53977a70d755a56d3ce26926acb4c33f7861c61", // oracle (RateOracle)
+    "0xef80f6b70fd91f162c2f1be533fc1d270cdea9fa", // points (PointsModule)
+    "0x1df7adb9911e59d78c023b09e68711f97e05f4cc", // queueKeeper
+    "0xe5621a5c6760dbcd76ac94012769a2d604844f7d", // registry (CollateralRegistry)
+    "0x5608144285eab640df97937a772a8737c1f88a72", // sGrove (sGROVE)
+    "0x297ab97621b8b7734bbb0da6a4047ea873da5b04", // votesAggregator
+    "0xed7f98103ef13d27d572cb4b790e6cf54c27b063", // waterfall (WaterfallEngine)
+    "0xca11bde05977b3631167028862be2a173976ca11", // Multicall3
+    "0x000000000022d473030f116ddee9f6b43ac78ba3", // Permit2
+    "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb", // Morpho Blue
+    "0x870ac11d48b15db9a138cf899d20f13f79ba00bc", // Morpho IRM
+    "0x000000000004444c5dc75cb358380d2e3de08a90", // Uniswap v4 PoolManager
+    "0x66a9893cc07d91d95644aedd05d03f95e1dba8af", // Uniswap UniversalRouter
+    "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e", // Uniswap v4 PositionManager
+    "0x7ffe42c4a5deea5b0fec41c94c136cf115597227", // Uniswap v4 StateView
+    "0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203", // Uniswap v4 Quoter
+    "0x7a250d5630b4cf539739df2c5dacb4c659f2488d", // Uniswap v2 Router
+    "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f", // Uniswap v2 Factory
+    "0x8317736611b542ddb4a820fe344b621a904bdd48", // ReserveManager
+    "0x171e4fc4cc6f39fc6f9813ff93992db573ec00eb", // AssessedImpairmentSource (v1)
+    "0x43854ee26d293d9f5e4b01045ed4c2013964e8cc", // ConservativeExitImpairmentSource (Stage 2)
+    "0xdac17f958d2ee523a2206206994597c13d831ec7", // USDT
+    "0x40a2accbd92bca938b02010e17a5b8929b49130d", // Safe MultiSendCallOnly
+    "0x7fde637d685a5486ccb1b0a8ef658ad1a08e8337", // Liquidity / Facility Funding Operator
+  ]);
+  let ynLiveCheck = null;
+  const rawYnVaultAddr = process.env.NEXT_PUBLIC_YN_VAULT_ADDRESS;
+  const rawYnSylvaAddr = process.env.NEXT_PUBLIC_YN_SYLVA_ADDRESS;
+  const hasYnConfig = Boolean(
+    flags.NEXT_PUBLIC_YN_VAULT_ENABLED ||
+      (rawYnVaultAddr !== undefined && rawYnVaultAddr !== "") ||
+      (rawYnSylvaAddr !== undefined && rawYnSylvaAddr !== "") ||
+      process.env.YN_APPROVED_MANIFEST_SHA256?.trim(),
+  );
+  if (hasYnConfig) {
+    if (!rawYnVaultAddr || rawYnVaultAddr !== rawYnVaultAddr.trim() || !isEvmAddr(rawYnVaultAddr)) {
+      throw new Error(
+        "NEXT_PUBLIC_YN_VAULT_ADDRESS must be a strict EIP-55 checksummed non-zero EVM address with no leading/trailing whitespace",
+      );
+    }
+    if (YN_FORBIDDEN_COLLISION_ADDRS.has(rawYnVaultAddr.toLowerCase())) {
+      throw new Error(
+        "NEXT_PUBLIC_YN_VAULT_ADDRESS must not collide with any core protocol, Multicall3, Permit2, Morpho, Curve, or Uniswap contract",
+      );
+    }
+    if (rawYnSylvaAddr !== undefined && rawYnSylvaAddr !== "") {
+      if (rawYnSylvaAddr !== rawYnSylvaAddr.trim() || !isEvmAddr(rawYnSylvaAddr)) {
+        throw new Error(
+          "NEXT_PUBLIC_YN_SYLVA_ADDRESS must be a strict EIP-55 checksummed non-zero EVM address with no leading/trailing whitespace",
+        );
+      }
+      if (
+        rawYnSylvaAddr.toLowerCase() === rawYnVaultAddr.toLowerCase() ||
+        YN_FORBIDDEN_COLLISION_ADDRS.has(rawYnSylvaAddr.toLowerCase())
+      ) {
+        throw new Error(
+          "NEXT_PUBLIC_YN_SYLVA_ADDRESS must not collide with NEXT_PUBLIC_YN_VAULT_ADDRESS or any reserved protocol/DeFi address",
+        );
+      }
+    }
+    if (!YN_APPROVED_MANIFEST_SHA256) {
+      throw new Error(
+        "YieldNetworkVault mainnet manifest SHA-256 pin (YN_APPROVED_MANIFEST_SHA256) is not committed; commit contracts/deployments/1-yield-network-vault-mainnet.json and pin its SHA-256 before enabling NEXT_PUBLIC_YN_VAULT_ENABLED on Ethereum mainnet",
+      );
+    }
+    const ynManifest = loadPinnedManifest(
+      "YieldNetworkVault",
+      YN_MAINNET_MANIFEST_PATH,
+      YN_APPROVED_MANIFEST_SHA256,
+      "YN_APPROVED_MANIFEST_SHA256",
+      Boolean(flags.NEXT_PUBLIC_YN_VAULT_ENABLED),
+    );
+    if (
+      Number(ynManifest.chainId) !== 1 ||
+      ynManifest.vault !== rawYnVaultAddr ||
+      !isCodeHash(ynManifest.vaultCodeHash)
+    ) {
+      throw new Error(
+        "NEXT_PUBLIC_YN_VAULT_ADDRESS or vaultCodeHash does not match the pinned 1-yield-network-vault-mainnet.json manifest",
+      );
+    }
+    if (rawYnSylvaAddr && (!ynManifest.sylva || ynManifest.sylva !== rawYnSylvaAddr)) {
+      throw new Error("NEXT_PUBLIC_YN_SYLVA_ADDRESS does not match the pinned 1-yield-network-vault-mainnet.json manifest");
+    }
+    checkedExtra.push("NEXT_PUBLIC_YN_VAULT_ADDRESS");
+    if (rawYnSylvaAddr) checkedExtra.push("NEXT_PUBLIC_YN_SYLVA_ADDRESS");
+    if (flags.NEXT_PUBLIC_YN_VAULT_ENABLED) {
+      ynLiveCheck = {
+        vault: rawYnVaultAddr,
+        expectedCodeHash: ynManifest.vaultCodeHash,
+      };
+    }
+  }
+  if (baseOn || solOn || (bscOn && bscCurve) || ynLiveCheck) {
     pendingMultichainLiveChecks = {
       bscCurve: bscOn && bscCurve && bscCurveManifest ? {bscRpcUrl: process.env.BSC_BUY_BSC_RPC_URL.trim(), pin: bscCurveManifest} : null,
       base: baseOn && baseManifest ? {
@@ -874,6 +986,7 @@ if (verifyBuildEnv && buildChainId === 1) {
         ethRpcUrl: process.env.RPC_PROXY_UPSTREAM_URL?.trim() || process.env.BASE_ETHEREUM_RPC_URL?.trim() || null,
         manifest: solManifest,
       } : null,
+      ynVault: ynLiveCheck,
     };
   }
   if (checkedExtra.length > 0) {
@@ -1053,7 +1166,113 @@ async function verifyMainnetArchiveRpc(rpcUrl, deployment) {
   }
 }
 
-async function verifyMultichainLiveRpcs(checks) {
+async function verifyYnVaultMainnetRpc(ethRpcUrl, ynCheck, deployment) {
+  if (!ynCheck) return;
+  const {keccak256, toFunctionSelector} = requireFromFrontend("viem");
+  const code = await rpcCall(ethRpcUrl, "eth_getCode", [ynCheck.vault, "latest"]);
+  if (typeof code !== "string" || !/^0x[0-9a-fA-F]*$/.test(code) || /^0x0*$/i.test(code)) {
+    throw new Error(`YieldNetworkVault has no deployed runtime bytecode at ${ynCheck.vault}`);
+  }
+  if (ynCheck.expectedCodeHash && keccak256(code).toLowerCase() !== ynCheck.expectedCodeHash.toLowerCase()) {
+    throw new Error(`YieldNetworkVault runtime bytecode hash at ${ynCheck.vault} does not match pinned manifest`);
+  }
+  const decodeWordAddr = (raw) =>
+    typeof raw === "string" && /^0x0{24}[0-9a-fA-F]{40}$/.test(raw) ? `0x${raw.slice(26).toLowerCase()}` : null;
+  const expectedBindings = [
+    ["usdc()", deployment.stable],
+    ["usdfr()", deployment.usdfr],
+    ["susdfr()", deployment.vault],
+    ["controller()", deployment.controller],
+    ["queue()", deployment.queue],
+    ["compliance()", deployment.compliance],
+    ["reserves()", deployment.reserves],
+  ];
+  await Promise.all(
+    expectedBindings.map(async ([sig, expectedAddr]) => {
+      const sel = toFunctionSelector(sig);
+      const raw = await rpcCall(ethRpcUrl, "eth_call", [{to: ynCheck.vault, data: sel}, "latest"]);
+      if (decodeWordAddr(raw) !== String(expectedAddr).toLowerCase()) {
+        throw new Error(`Live YieldNetworkVault.${sig} does not match canonical mainnet deployment manifest`);
+      }
+    }),
+  );
+  // CRV-YN4-08: Verify YieldNetworkVault is both KYC-allowlisted and protocol-exempt on ComplianceRegistry
+  // before mainnet activation so PointsModule never accrues stranded points on address(yn).
+  const paddedVault = ynCheck.vault.toLowerCase().slice(2).padStart(64, "0");
+  const decodeBoolTrue = (raw) => typeof raw === "string" && /^0x0{63}1$/.test(raw);
+  const [allowedRaw, exemptRaw] = await Promise.all([
+    rpcCall(ethRpcUrl, "eth_call", [
+      {to: deployment.compliance, data: `${toFunctionSelector("isAllowed(address)")}${paddedVault}`},
+      "latest",
+    ]),
+    rpcCall(ethRpcUrl, "eth_call", [
+      {to: deployment.compliance, data: `${toFunctionSelector("isProtocolExempt(address)")}${paddedVault}`},
+      "latest",
+    ]),
+  ]);
+  if (!decodeBoolTrue(allowedRaw)) {
+    throw new Error(`Live ComplianceRegistry.isAllowed(${ynCheck.vault}) is not true`);
+  }
+  if (!decodeBoolTrue(exemptRaw)) {
+    throw new Error(`Live ComplianceRegistry.isProtocolExempt(${ynCheck.vault}) is not true`);
+  }
+  // CRV-YN41-07: Verify PointsModule.trackedBalances(yn) == (0, 0) across both sUSDfr.pointsModule() and
+  // USDfr.pointsModule() whenever wired so pre-exemption dust transfers cannot leave stale phantom points on yn.
+  const pointsModules = new Set();
+  for (const [label, target] of [
+    ["sUSDfr", deployment.vault],
+    ["USDfr", deployment.usdfr],
+  ]) {
+    const pointsRaw = await rpcCall(ethRpcUrl, "eth_call", [
+      {to: target, data: toFunctionSelector("pointsModule()")},
+      "latest",
+    ]);
+    const pm = decodeWordAddr(pointsRaw);
+    if (!pm) {
+      throw new Error(`Live ${label}.pointsModule() returned an invalid address`);
+    }
+    if (pm !== "0x0000000000000000000000000000000000000000") {
+      pointsModules.add(pm);
+    }
+  }
+  for (const pointsModule of pointsModules) {
+    const trackedRaw = await rpcCall(ethRpcUrl, "eth_call", [
+      {to: pointsModule, data: `${toFunctionSelector("trackedBalances(address)")}${paddedVault}`},
+      "latest",
+    ]);
+    if (typeof trackedRaw !== "string" || !/^0x0{128}$/.test(trackedRaw)) {
+      throw new Error(
+        `Live PointsModule.trackedBalances(${ynCheck.vault}) is non-zero; run PointsModule.reconcile(${ynCheck.vault}) before mainnet activation`,
+      );
+    }
+  }
+  // Option 1 prerequisite: Verify live sUSDfr exposes passive accountingIndices() with valid RAY indices.
+  let indicesRaw;
+  try {
+    indicesRaw = await rpcCall(ethRpcUrl, "eth_call", [
+      {to: deployment.vault, data: toFunctionSelector("accountingIndices()")},
+      "latest",
+    ]);
+  } catch (err) {
+    throw new Error(
+      `Live sUSDfr (${deployment.vault}) accountingIndices() call reverted or failed (${err instanceof Error ? err.message : String(err)}); complete the Timelock sUSDfr UUPS upgrade before YieldNetworkVault mainnet activation`,
+    );
+  }
+  if (typeof indicesRaw !== "string" || !/^0x[0-9a-fA-F]{128}$/.test(indicesRaw)) {
+    throw new Error(
+      `Live sUSDfr (${deployment.vault}) does not expose valid accountingIndices(); complete the Timelock sUSDfr UUPS upgrade before YieldNetworkVault mainnet activation`,
+    );
+  }
+  const feeIdx = BigInt(`0x${indicesRaw.slice(2, 66)}`);
+  const exitIdx = BigInt(`0x${indicesRaw.slice(66, 130)}`);
+  if (feeIdx === 0n || feeIdx > 10n ** 27n || exitIdx < 10n ** 27n) {
+    throw new Error(
+      `Live sUSDfr (${deployment.vault}) accountingIndices() returned out-of-range values (${feeIdx}, ${exitIdx})`,
+    );
+  }
+}
+
+async function verifyMultichainLiveRpcs(checks, mainnetRpcUrl = null, mainnetDeployment = null) {
   if (!checks) return;
   const {keccak256} = requireFromFrontend("viem");
   const verifyEvmCode = async (rpcUrl, label, address, expectedCodeHash, enforceHash) => {
@@ -1168,6 +1387,12 @@ async function verifyMultichainLiveRpcs(checks) {
         throw new Error("Live SolanaCctpDepositComposer.primaryPolicyHash() does not match pinned solana-mainnet.json");
       }
     }
+  }
+  if (checks.ynVault) {
+    if (!mainnetRpcUrl || !mainnetDeployment) {
+      throw new Error("RPC_PROXY_UPSTREAM_URL and mainnet deployment manifest are required for live YieldNetworkVault verification");
+    }
+    await verifyYnVaultMainnetRpc(mainnetRpcUrl, checks.ynVault, mainnetDeployment);
   }
 }
 
@@ -1541,7 +1766,7 @@ if (verifyBuildEnv) {
   // time: the site publishes all of them on its deployed-addresses page.
   await verifyMainnetRpc(mainnetRpcUrl, deployment, mappings);
   await verifyMainnetArchiveRpc(archiveRpcUrl, deployment);
-  await verifyMultichainLiveRpcs(pendingMultichainLiveChecks);
+  await verifyMultichainLiveRpcs(pendingMultichainLiveChecks, mainnetRpcUrl, deployment);
   process.stdout.write(
     `Frontend manifest gate: ${manifestPath} matches its independent approvals, every mainnet build variable, live chain-1 contract code, and an archive log/state read.\n`,
   );

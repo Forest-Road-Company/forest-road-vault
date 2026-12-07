@@ -37,7 +37,7 @@ export const SUPPORTS_VAULT_FEE_ACCOUNTING = vaultFeeAbi.supportsFeeAccounting;
 export const NETWORK_NAME = IS_MAINNET
   ? "Ethereum mainnet"
   : IS_LOCAL_FORK
-    ? "local Sepolia fork"
+    ? process.env.NEXT_PUBLIC_NETWORK_NAME?.trim() || "local Sepolia fork"
     : "Sepolia testnet";
 export const STABLE_SYMBOL = IS_MAINNET ? "USDC" : "tUSDC";
 export const RPC_URL = process.env.NEXT_PUBLIC_RPC_URL ?? "";

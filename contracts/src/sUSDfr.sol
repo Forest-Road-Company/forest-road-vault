@@ -298,7 +298,7 @@ contract SUSDfr is
         feeCheckpointEntry
         nonReentrant
     {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         SUSDfrStorage storage $ = _storage();
         LossProtectionLib.sync($, asset(), controller, totalSupply(), 10 ** _decimalsOffset(), 10 ** decimals());
     }
@@ -332,6 +332,17 @@ contract SUSDfr is
     ///      share units, accounting for the virtual-share decimals offset).
     function currentExchangeRate() external view returns (uint256) {
         return convertToAssets(10 ** decimals());
+    }
+
+    /// @inheritdoc IsUSDfr
+    function accountingIndices()
+        external
+        view
+        returns (uint256 feeDilutionIndexRay, uint256 exitForfeitureIndexRay)
+    {
+        uint256 supply = totalSupply();
+        (bool cached, uint256 cachedSupply) = VaultAccrualLib.cachedPrice(4);
+        return VaultAccrualLib.accountingIndices(supply, cached ? cachedSupply : _pendingFeeShares(_storage()), cached);
     }
 
     /// @inheritdoc IsUSDfr
@@ -449,7 +460,7 @@ contract SUSDfr is
 
     /// @inheritdoc IsUSDfr
     function clearStaleFeeOperation() external onlyRole(DEFAULT_ADMIN_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         SUSDfrStorage storage $ = _storage();
         address caller = $.feeOperationCaller;
         uint8 kind = $.feeOperationKind;
@@ -714,7 +725,7 @@ contract SUSDfr is
     ///      guard and the bricked state it prevents.
     /// @param module The points ledger, or zero to disable the hook entirely.
     function setPointsModule(address module) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         if (module != address(0) && module.code.length == 0) revert SUSDfr_PointsModuleNotAContract(module);
         _storage().pointsModule = IPointsModule(module);
         emit PointsModuleUpdated(module);
@@ -755,7 +766,7 @@ contract SUSDfr is
     ///      This permanently waives any performance fee embedded in the lift; governance
     ///      must treat the call as an incident response, not a normal valuation update.
     function clearUnreadableImpairmentSource() external onlyRole(DEFAULT_ADMIN_ROLE) nonReentrant {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         SUSDfrStorage storage $ = _storage();
         address source = address($.impairmentSource);
         bytes32 failureHash = VaultAccrualLib.impairmentRecoveryFailure(source);
@@ -863,7 +874,7 @@ contract SUSDfr is
 
     /// @inheritdoc IsUSDfr
     function setRedemptionQueue(address queue) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         if (queue == address(0)) revert SUSDfr_ZeroAddress();
         _storage().redemptionQueue = queue;
         emit RedemptionQueueUpdated(queue);
@@ -871,13 +882,13 @@ contract SUSDfr is
 
     /// @notice Pauses deposits and exits. Emergency use only.
     function pause() external onlyRole(Roles.GUARDIAN_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         _pause();
     }
 
     /// @notice Unpauses.
     function unpause() external onlyRole(Roles.GUARDIAN_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         _unpause();
     }
 
@@ -927,9 +938,10 @@ contract SUSDfr is
         // R16-02: cap against the post-outflow physical balance before the ERC-4626 burn and
         // transfer. This keeps the stream boundary true throughout the transfer's hooks.
         uint256 recognized = _capStreamToBase(assets);
+        uint256 assetsBefore = totalAssets();
         _beginAccrualPricing();
         super._withdraw(caller, receiver, owner, assets, shares);
-        VaultAccrualLib.end();
+        VaultAccrualLib.endWithdraw(asset(), unvestedYield(), assetsBefore, supplyBefore, totalSupply());
         // Preserve both sides of the dual-NAV exit law. The asset carry protects stayers
         // during a genuine drawdown; the pro-rata carry prevents a leaver priced on
         // junior-supported redemption NAV from shedding deferred performance-fee exposure.
@@ -1008,11 +1020,9 @@ contract SUSDfr is
         // defence in depth; if minting fails, the whole transaction (including these writes)
         // rolls back.
         if (totalFeeShares != 0) {
-            if (address(VaultAccrualLib.state().reserve) != address(0)) {
-                IContinuousAccrual.PricingState memory pricing = _accrualPricingState();
-                pricing.feeAdjustedShares = totalSupply() + totalFeeShares;
-                VaultAccrualLib.begin(pricing, pricing.feeAdjustedShares);
-            }
+            VaultAccrualLib.beginFeeMint(
+                asset(), unvestedYield(), address($.impairmentSource), totalSupply(), totalFeeShares
+            );
             _mint($.feeRecipient, totalFeeShares);
             VaultAccrualLib.end();
         }
@@ -1042,16 +1052,18 @@ contract SUSDfr is
     ///      quote the gross pre-fee rate even though the transaction checkpoints first.
     ///      During an actual share update or fee mint, use the concrete supply: exposing a
     ///      recursively simulated supply to a callback would describe a transient state.
+    function _pendingFeeShares(SUSDfrStorage storage $) private view returns (uint256) {
+        if ($.feeAccrualInProgress || $.shareUpdateInProgress || $.feeOperationKind != FEE_OPERATION_NONE) {
+            return 0;
+        }
+        VaultFeeMath.Calculation memory calc = _calculateFees($);
+        return calc.managementShares + calc.performanceShares;
+    }
+
     function _feeAdjustedSupply() private view returns (uint256 supply) {
         (bool cached, uint256 value) = VaultAccrualLib.cachedPrice(4);
         if (cached) return value;
-        supply = totalSupply();
-        SUSDfrStorage storage $ = _storage();
-        if ($.feeAccrualInProgress || $.shareUpdateInProgress || $.feeOperationKind != FEE_OPERATION_NONE) {
-            return supply;
-        }
-        VaultFeeMath.Calculation memory calc = _calculateFees($);
-        return supply + calc.managementShares + calc.performanceShares;
+        return totalSupply() + _pendingFeeShares(_storage());
     }
 
     /// @dev Generic realized-NAV conversion, net of all fee shares due at this timestamp.
@@ -1210,7 +1222,7 @@ contract SUSDfr is
     ///      inflated window. A bound continuous-accrual vault freezes complete price ratios
     ///      across both balance effects, including the separate gross fee-rate denominator.
     function _update(address from, address to, uint256 value) internal override {
-        if (from != address(0) && to != address(0)) VaultAccrualLib.requireIdle();
+        if (from != address(0) && to != address(0)) _requireIdle();
         SUSDfrStorage storage $ = _storage();
         // Block a trusted points callback from entering `accrueFees()` while ERC-20 supply
         // and vault assets can be in a transiently inconsistent state.
@@ -1239,29 +1251,33 @@ contract SUSDfr is
 
     /// @dev A callback cannot leave new share allowances behind during a frozen operation.
     function _approve(address owner, address spender, uint256 value, bool emitEvent) internal override {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         super._approve(owner, spender, value, emitEvent);
     }
 
     /// @dev Governance membership remains stable throughout a frozen share or delivery operation.
     function _grantRole(bytes32 role, address account) internal override returns (bool) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         return super._grantRole(role, account);
     }
 
     /// @dev Includes both governed revocation and holder-initiated renunciation.
     function _revokeRole(bytes32 role, address account) internal override returns (bool) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         return super._revokeRole(role, account);
     }
 
     function _authorizeUpgrade(address) internal view override onlyRole(Roles.UPGRADER_ROLE) {
-        VaultAccrualLib.requireIdle();
+        _requireIdle();
         // Executable ordering constraint for the dual-NAV dependency: the installed
         // impairment-source proxy must expose both selectors before the vault can move
         // to another implementation. Upgrade DefaultManager, then its assessed wrapper,
         // then this vault in one timelock batch.
         VaultAccrualLib.validateImpairmentSource(address(_storage().impairmentSource));
+    }
+
+    function _requireIdle() private view {
+        VaultAccrualLib.requireIdle();
     }
 
     function _storage() private pure returns (SUSDfrStorage storage $) {

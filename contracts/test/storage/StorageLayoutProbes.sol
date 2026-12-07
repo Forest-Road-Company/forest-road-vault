@@ -36,6 +36,7 @@ import {AccrualSegments} from "../../src/libraries/AccrualSegments.sol";
 import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib.sol";
 import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {VaultAccrualLib} from "../../src/libraries/VaultAccrualLib.sol";
+import {YieldNetworkVaultMath} from "../../src/partners/YieldNetworkVaultMath.sol";
 
 /// @dev Compiler-visible probe for ReserveManager's ERC-7201 storage root. Production contracts
 ///      intentionally hold this struct at a namespaced assembly slot, which makes their ordinary
@@ -113,4 +114,8 @@ contract StorageLayoutAggregateProbe {
     BridgeMixedInterestLib.State internal mixedInterestState;
     BorrowerPayoutLib.PayoutStorage internal borrowerPayoutStorage;
     VaultAccrualLib.State internal accrualVaultState;
+    YieldNetworkVaultMath.Layout internal ynLayout;
+    YieldNetworkVaultMath.LossEvent internal ynLossEvent;
+    YieldNetworkVaultMath.UserAccount internal ynUserAccount;
+    YieldNetworkVaultMath.WithdrawalRecord internal ynWithdrawalRecord;
 }

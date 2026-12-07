@@ -98,6 +98,16 @@ interface IsUSDfr is IERC4626 {
     /// @dev Simulates fee shares due at this timestamp even before a checkpoint transaction.
     function currentExchangeRate() external view returns (uint256);
 
+    /// @notice Cumulative passive fee-dilution and conservative-exit-forfeiture indices (1e27 RAY scale).
+    /// @dev `feeDilutionIndexRay` is monotonic non-increasing in `[1, 1e27]` and projects unaccrued pending
+    ///      fee dilution identically to `currentExchangeRate()`. `exitForfeitureIndexRay` is monotonic
+    ///      non-decreasing in `[1e27, type(uint256).max]` and tracks cumulative realized-NAV uplift from
+    ///      conservative-NAV queue exits.
+    function accountingIndices()
+        external
+        view
+        returns (uint256 feeDilutionIndexRay, uint256 exitForfeitureIndexRay);
+
     /// @notice Crystallizes management and global high-water-mark performance fees.
     /// @dev Permissionless. Fee shares mint to `feeRecipient`; no backing assets leave.
     /// @return managementShares Shares minted for the time-based management fee.

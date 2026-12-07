@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import {IS_TESTNET} from "@/config/contracts";
+import {IS_LOCAL_FORK, IS_TESTNET} from "@/config/contracts";
 
 /**
  * The closing navy moment: the Vault lockup on a navy band, with the
@@ -107,9 +107,11 @@ export function SiteFooter() {
             Forest Road Vault
           </p>
           <p className="max-w-3xl text-[13px] leading-relaxed text-on-navy-faint md:text-right">
-            {IS_TESTNET
-              ? "SEPOLIA PREVIEW: test assets have no value. A separate Ethereum mainnet contract deployment exists; this preview does not establish that any product or entry path is open."
-              : "ETHEREUM CONTRACTS DEPLOYED: deployment does not mean every product or entry path is open. Smart-contract, liquidity, credit, legal, oracle, governance, and operational risks remain."}
+            {IS_LOCAL_FORK
+              ? "LOCAL FORK PREVIEW: local sandbox transactions have no real-world value. A separate Ethereum mainnet contract deployment exists; this local preview does not establish that any product or entry path is open."
+              : IS_TESTNET
+                ? "SEPOLIA PREVIEW: test assets have no value. A separate Ethereum mainnet contract deployment exists; this preview does not establish that any product or entry path is open."
+                : "ETHEREUM CONTRACTS DEPLOYED: deployment does not mean every product or entry path is open. Smart-contract, liquidity, credit, legal, oracle, governance, and operational risks remain."}
           </p>
         </div>
       </div>

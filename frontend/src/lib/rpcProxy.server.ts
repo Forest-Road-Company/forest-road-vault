@@ -38,6 +38,8 @@
 import {
   decodeAbiParameters,
   decodeFunctionData,
+  getAddress,
+  isAddress,
   multicall3Abi,
   parseAbi,
   parseAbiParameters,
@@ -55,6 +57,7 @@ import {
   RPC_PROXY_UPSTREAM_TIMEOUT_MS,
 } from "@/lib/rpcProxyShared";
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
+import {YN_VAULT_READ_SIGNATURES, YN_VAULT_WRITE_SIGNATURES} from "@/lib/yieldNetworkVault";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MORPHO_BLUE_MAINNET = "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb";
@@ -228,6 +231,7 @@ const PROTOCOL_CONTRACT_SELECTORS: Readonly<Record<string, ReadonlySet<string>>>
     "epochEndsAt()",
     "isSettling()",
     "redeemCooldown()",
+    "minRedemptionValue()",
     "eligibleToSettleAt(uint256)",
     "availableLiquidity()",
     "totalQueuedShares()",
@@ -292,6 +296,47 @@ const PROTOCOL_CONTRACT_SELECTORS: Readonly<Record<string, ReadonlySet<string>>>
     "coverageReserve()",
   ]),
 };
+
+/**
+ * CRV-YN-FE-01 / CRV-YN-FE-02: Optional YieldNetworkVault partner wrapper selectors.
+ * Least-privilege: exact 22 reads + 7 browser-simulated writes used by `/yn` (NO `checkpoint()`,
+ * NO `getUserRequestIds(address)`, NO unused view surface). Active ONLY when
+ * `NEXT_PUBLIC_YN_VAULT_ENABLED === "true"` with a strict EIP-55 checksummed, unpadded address.
+ */
+const YIELD_NETWORK_VAULT_READ_SELECTORS: ReadonlySet<string> = selectorSet(YN_VAULT_READ_SIGNATURES);
+const YIELD_NETWORK_VAULT_WRITE_SELECTORS: ReadonlySet<string> = selectorSet(YN_VAULT_WRITE_SIGNATURES);
+const YIELD_NETWORK_VAULT_SELECTORS: ReadonlySet<string> = new Set([
+  ...YIELD_NETWORK_VAULT_READ_SELECTORS,
+  ...YIELD_NETWORK_VAULT_WRITE_SELECTORS,
+]);
+const YN_RESERVED_NON_VAULT_TARGETS: ReadonlySet<string> = new Set([
+  MULTICALL3_MAINNET,
+  TREASURY_SAFE_MAINNET,
+  MORPHO_BLUE_MAINNET,
+  MORPHO_ORACLE_MAINNET,
+  MORPHO_IRM_MAINNET,
+  V4_QUOTER_MAINNET,
+  UNIVERSAL_ROUTER_MAINNET,
+  V4_POSITION_MANAGER_MAINNET,
+  V4_STATE_VIEW_MAINNET,
+  PERMIT2_MAINNET,
+  V2_FACTORY_MAINNET,
+  V2_ROUTER_MAINNET,
+  TOKEN_MESSENGER_V2_MAINNET,
+  MESSAGE_TRANSMITTER_V2_MAINNET,
+]);
+
+function enabledYnVaultAddress(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string | null {
+  if (env.NEXT_PUBLIC_YN_VAULT_ENABLED !== "true") return null;
+  const raw = env.NEXT_PUBLIC_YN_VAULT_ADDRESS;
+  if (!raw || raw !== raw.trim()) return null;
+  if (!isAddress(raw, {strict: true}) || getAddress(raw) !== raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower === ZERO_ADDRESS || YN_RESERVED_NON_VAULT_TARGETS.has(lower)) return null;
+  return lower;
+}
 
 const MORPHO_BLUE_READ_SELECTORS = selectorSet([
   "idToMarketParams(bytes32)",
@@ -408,6 +453,9 @@ const DEPTH_ZERO_ONLY_SELECTORS: ReadonlySet<string> = new Set([
     "reconcile(address)",
   ]),
   ...BRIDGE_COMPOSER_WRITE_OR_SIM_SELECTORS,
+  // CRV-YN-FE-01: all 7 YieldNetworkVault write selectors are permitted strictly at depth === 0
+  // (top-level pre-wallet simulation / eth_estimateGas) and FORBIDDEN inside Multicall3.aggregate3.
+  ...YIELD_NETWORK_VAULT_WRITE_SELECTORS,
 ]);
 
 const SAFE_SIM_ABI = parseAbi([
@@ -1439,6 +1487,10 @@ function buildProtocolSelectorMap(
     ]);
     for (const addr of bridgeAddrs) map.set(addr, BRIDGE_COMPOSER_SELECTORS);
   }
+  const ynAddr = enabledYnVaultAddress(env);
+  if (ynAddr && !map.has(ynAddr)) {
+    map.set(ynAddr, YIELD_NETWORK_VAULT_SELECTORS);
+  }
   return map;
 }
 
@@ -1517,6 +1569,7 @@ function callShapeRefusal(
   chainId?: number,
   allowedCallAddresses?: ReadonlySet<string> | null,
   customCallAllowlist = false,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): JsonRpcError | null {
   if (!params || params.length < 1 || params.length > 2) return {...ENTRY_REFUSALS.callShape};
   const [transaction, block] = params;
@@ -1540,7 +1593,7 @@ function callShapeRefusal(
     if (!allowedCallAddresses.has(target)) {
       return {...ENTRY_REFUSALS.callDisallowedTarget};
     }
-    const selectorMap = buildProtocolSelectorMap(chainId ?? CHAIN_ID);
+    const selectorMap = buildProtocolSelectorMap(chainId ?? CHAIN_ID, env);
     // For custom caller-provided test allowlists with unknown synthetic addresses, enforce selector rules
     // whenever the target is a known protocol/third-party contract; for default public chains, fail closed.
     const from = typeof transaction.from === "string" ? transaction.from : undefined;
@@ -1624,6 +1677,8 @@ export function defaultAllowedCallAddresses(
       "ethereumRedeemComposer",
     ]);
   }
+  const ynAddr = enabledYnVaultAddress(env);
+  if (ynAddr) addresses.add(ynAddr);
   return addresses;
 }
 
@@ -1634,9 +1689,11 @@ export function rpcProxyEntryRefusal(
     allowedLogAddresses?: ReadonlySet<string> | null;
     allowedCallAddresses?: ReadonlySet<string> | null;
     chainId?: number;
+    env?: Readonly<Record<string, string | undefined>>;
   },
 ): JsonRpcError | null {
   const chainId = options?.chainId;
+  const env = options?.env ?? process.env;
   if (!RPC_PROXY_ALLOWED_METHODS.has(entry.method)) return {...ENTRY_REFUSALS.methodNotFound};
   if (entry.method === "eth_getLogs") {
     const addresses = logsFilterAddresses(entry.params);
@@ -1670,9 +1727,9 @@ export function rpcProxyEntryRefusal(
     const allowedCalls = customAllowlist
       ? options.allowedCallAddresses
       : chainId !== undefined
-        ? defaultAllowedCallAddresses(chainId)
+        ? defaultAllowedCallAddresses(chainId, env)
         : null;
-    return callShapeRefusal(entry.method, entry.params, chainId, allowedCalls, customAllowlist);
+    return callShapeRefusal(entry.method, entry.params, chainId, allowedCalls, customAllowlist, env);
   }
   if (entry.method === "eth_getStorageAt" && !storageShapeAllowed(entry.params)) {
     return {...ENTRY_REFUSALS.storageShape};
@@ -2190,6 +2247,8 @@ export type RpcProxyOptions = {
   allowedCallAddresses?: ReadonlySet<string> | null;
   /** In-process per-IP fallback rate limit per minute (defaults to RPC_PROXY_DEFAULT_RATE_LIMIT_MAX). */
   rateLimitMaxPerMinute?: number;
+  /** Optional environment map override (defaults to process.env) for hermetic testing. */
+  env?: Readonly<Record<string, string | undefined>>;
 };
 
 export async function handleRpcProxyRequest(request: Request, options: RpcProxyOptions = {}): Promise<Response> {
@@ -2239,6 +2298,7 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   }
 
   const chainId = options.chainId ?? CHAIN_ID;
+  const env = options.env ?? process.env;
   const allowedLogAddresses =
     options.allowedLogAddresses !== undefined
       ? options.allowedLogAddresses
@@ -2246,13 +2306,14 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   const allowedCallAddresses =
     options.allowedCallAddresses !== undefined
       ? options.allowedCallAddresses
-      : defaultAllowedCallAddresses(chainId);
+      : defaultAllowedCallAddresses(chainId, env);
   let fullBlockCount = 0;
   const refusals = entries.map((entry) => {
     const refusal = rpcProxyEntryRefusal(entry, {
       allowedLogAddresses,
       ...(options.allowedCallAddresses !== undefined ? {allowedCallAddresses} : {}),
       chainId,
+      env,
     });
     if (refusal) return refusal;
     if (entry.method === "eth_getBlockByNumber" && entry.params?.[1] === true) {
