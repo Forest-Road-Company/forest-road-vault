@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 6 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 7 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -9,11 +9,13 @@ all 11 core UUPS proxies to audited commit `ee9b228a`, activating `ConservativeE
 (`0x4385…e8CC`), and **closing `LMV-09` and `LMV-18` on live proxies** (`sUSDfr` share price
 `$1.049204` and `$8,042,032.80` vault assets at block `26,569,114`, zero exchange-rate discontinuity).
 The same morning, `FRV-BASE-02` Part 2 executed on Base (`3,000,000` compose gas, Base block
-`66,725,330`), `FRV-SOL-01` was queued on Ethereum (unlocks 8 December 2026, `05:36 UTC`), and
-`FRV-BASE-02` Part 1 and `FRV-BSC-REDEEM-01` remain queued for execution from 6 December 2026
-(`21:31–21:32 UTC`). Later on 6 December, the Corrovera-cleared Core Ethereum Keeper Upgrade Wave
-(`GO_FOR_MERGE`, `0 C / 0 H / 0 M`) rolled out live with distinct-origin secondary RPC failover
-active across the core Ethereum keepers. Detailed loan-book, queue, collateral and
+`66,725,330`), `FRV-SOL-01` was queued on Ethereum (unlocks 8 December 2026, `05:36 UTC`), and later
+on 6 December the Corrovera-cleared Core Ethereum Keeper Upgrade Wave (`GO_FOR_MERGE`, `0 C / 0 H /
+0 M`) rolled out live with distinct-origin secondary RPC failover active across the core Ethereum
+keepers. On **7 December 2026 (`06:11-06:12 UTC`)**, timelocked proposals **`FRV-BASE-02` Part 1**
+(`300,000` ETH-to-Base rate-feed gas, block `26,576,462`) and **`FRV-BSC-REDEEM-01`** (unpausing
+`BscRedeemComposer` and granting `EXECUTOR_ROLE`, block `26,576,465`) executed on Ethereum mainnet,
+and all three BSC off-chain keepers are now live in active send mode. Detailed loan-book, queue, collateral and
 Morpho figures below reflect the finalized snapshot at block 26,530,474 (20:25 UTC, 30 November
 2026): `11,198,150 USDfr` supply, USD 37.88 million Gross Collateral & Reserves (`343.22%` of
 loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr market live with `50,009.87 USDC` lent
@@ -201,6 +203,7 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 7 Dec | **`FRV-BASE-02` Part 1** (`300,000` ETH-to-Base rate-feed gas, block `26,576,462`, [`0x30c0…75e6`](https://etherscan.io/tx/0x30c0e4d4ea2536e26885ba0bca9e7015b43abb2bffaaa0fe42f79df4237e75e6)) and **`FRV-BSC-REDEEM-01`** (unpausing `BscRedeemComposer` `0x3bbe…530C` and granting `EXECUTOR_ROLE`, block `26,576,465`, [`0x7633…88d3`](https://etherscan.io/tx/0x763336a523a835389b75a44e6091f37f5716baa236fcee060c8ab1c4d73a88d3)) executed on Ethereum mainnet, and the BSC redemption executor transitioned to active send mode alongside the BSC rate pusher and liquidation bot. Base, BSC, and Solana website switches remain OFF pending final web sign-off. |
 | 6 Dec | **LMV Stage 2 (`0x9392…3c1a`) executed on Ethereum mainnet** at `05:35:59 UTC` (block `26,569,101`, [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)), upgrading all 11 core UUPS proxies to `ee9b228a`, activating `ConservativeExitImpairmentSource` (`0x4385…e8CC`), and closing `LMV-09` & `LMV-18` on live proxies. `FRV-BASE-02` Part 2 executed on Base ([`0xb91c…c43c`](https://basescan.org/tx/0xb91c79aada7a6ab1fb5cc51cb1d44d9401d1ae15d069c6424f9cbb896f19c43c), raising compose gas to `3,000,000`), and `FRV-SOL-01` was queued on Ethereum ([`0x3e01…f48b`](https://etherscan.io/tx/0x3e01b58a4d4f3458fb631009099ac8dc369ababb39da27abdc2911d0f311f48b), unlocks 8 Dec `05:36 UTC`). Frontend dependency advisory pins deployed to `forestroadvault.com` (`e07e96b4`), and the Corrovera-cleared Core Ethereum Keeper Upgrade Wave (`GO_FOR_MERGE`, `0 C / 0 H / 0 M`) rolled out live with distinct-origin secondary RPC failover active across the core Ethereum keepers. |
 | 5 Dec | `forestroadvault.com` deployed the Stage 2 `ConservativeExitImpairmentSource` (`0x4385…e8CC`) `/api/rpc` allowlist update (`7563bee7`) ahead of Stage 2 cutover. |
 | 4 Dec | `FRV-BASE-02` Part 1 ([`0x811d…793d`](https://etherscan.io/tx/0x811dfd7ecf9dc322328093eeb8cbcf370e2cab6597161a0bd1cedc6bf42f793d)) and `FRV-BSC-REDEEM-01` ([`0x0aef…0ec3`](https://etherscan.io/tx/0x0aefbf7b533928166727daefa39bd456c485458c4327289ecd7e7fce24a00ec3)) queued on Ethereum mainnet (earliest execution 6 Dec `21:31–21:32 UTC`). |

@@ -4,6 +4,14 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 7 December 2026 Live Status & Public Docs Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` (`531/531` files), `README.md` | `207093995e8e7323ff29393c6c252237f80e265f` | Exact allowlisted export (`--scope frontend`, `docs/operations/` and withheld fixtures excluded; `UNDECIDED: 0`, `Secret scan: clean`). Refreshes `README.md` and `frontend/src/content/docs/status.md` for the 7 December 2026 mainnet executions (`FRV-BASE-02` Part 1 `0x30c0...75e6`, `FRV-BSC-REDEEM-01` `0x7633...88d3`, and all 3 BSC keepers live in send mode). Existing verified `contracts/`, `ADR/`, `bsc/`, `solana/`, `audit-reports/`, and `tools/` files in this repository are preserved untouched. |
+
+Verification before export (`20709399`): `tsc --noEmit` (`0`), `eslint --max-warnings 0` (`0`), `audit-logic-test.mts` (`ALL PASS`), production webpack build (`62/62` static pages) + `check-bundle-rpc-secrets --expect-proxy` (`0` matches). Secret/allowlist scan: `0` leaks.
+
 ## 6 December 2026 Dependency Pins, Stage 2 Status & Public Docs Sync
 
 | Surface | Private Source Commit | Scope & Transformation |
