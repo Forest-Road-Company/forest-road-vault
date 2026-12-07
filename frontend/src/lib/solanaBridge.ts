@@ -5,9 +5,11 @@
  * Every build switch defaults strictly OFF (`=== "true"` on Ethereum mainnet `NEXT_PUBLIC_CHAIN_ID=1` only).
  * Zero wallet, transport, or deployment side effects.
  */
-import {PublicKey} from "@solana/web3.js";
+import {PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, SYSVAR_REWARDS_PUBKEY} from "@solana/web3.js";
 import {bytesToHex, encodeAbiParameters, getAddress, isAddress, zeroAddress, type Address, type Hex} from "viem";
-import {BASE_BRIDGE} from "./baseBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN} from "./baseBridge";
+import {BRIDGE} from "./bscBridge";
+import {MAINNET_BSC_REDEEM_COMPOSER} from "./bscRedeem";
 import {getAssociatedTokenAddressSync} from "./solanaToken";
 export {
   solanaBuyBuildEnabled,
@@ -152,7 +154,8 @@ export function assertSafePlainOftRecipient(
   const lower = checked.toLowerCase();
   const forbidden = new Set<string>([
     ...CANONICAL_ETH_RESERVED_ADDRS,
-    // CRV-FC3-06: Unconditionally deny all deployed mainnet composers/senders even when optional runtime bindings omit them.
+    // CRV-FC3-06 / CRV-FC5-09: Unconditionally deny all deployed mainnet composers/senders, Base/BSC
+    // composers, core contracts, 0xdead, and precompiles even when optional runtime bindings omit them.
     SOLANA_MAINNET_PIN.ethereumDepositComposer.toLowerCase(),
     SOLANA_MAINNET_PIN.ethereumBuyComposer.toLowerCase(),
     SOLANA_MAINNET_PIN.ethereumRedeemComposer.toLowerCase(),
@@ -162,7 +165,7 @@ export function assertSafePlainOftRecipient(
     bindings.ethereumRedeemComposer.toLowerCase(),
     bindings.ethereumRateSender.toLowerCase(),
   ]);
-  if (forbidden.has(lower)) {
+  if (forbidden.has(lower) || isEvmPrecompileOrReservedLowAddress(lower)) {
     throw new Error("Plain sUSDfr bridge transfers cannot target a protocol composer or bridge contract.");
   }
   return checked;
@@ -175,6 +178,10 @@ export function solanaBytes32Hash(value: unknown, label = "hash"): Hex {
   return value.toLowerCase() as Hex;
 }
 
+function isForbiddenSolanaRecipient(pubkey: string): boolean {
+  return SOLANA_NON_RECIPIENT_PROGRAMS.has(pubkey) || SOLANA_PINNED_PROTOCOL_ADDRS.has(pubkey);
+}
+
 /**
  * Derives the canonical Classic SPL USDC ATA for a Solana wallet owner or Squads vault PDA
  * (D-S9 invariant: CCTP V2 Domain 5 `mintRecipient` MUST always be the derived USDC ATA,
@@ -183,7 +190,7 @@ export function solanaBytes32Hash(value: unknown, label = "hash"): Hex {
  */
 export function deriveSolanaUsdcAta(ownerPubkey: string): string {
   const validated = solanaPubkey(ownerPubkey, "wallet");
-  if (SOLANA_NON_RECIPIENT_PROGRAMS.has(validated)) {
+  if (isForbiddenSolanaRecipient(validated)) {
     throw new Error("Solana USDC recipient owner cannot be a program, sysvar, or canonical mint address.");
   }
   const owner = new PublicKey(validated);
@@ -191,9 +198,18 @@ export function deriveSolanaUsdcAta(ownerPubkey: string): string {
   return getAssociatedTokenAddressSync(usdcMint, owner, true).toBase58();
 }
 
+function isEvmPrecompileOrReservedLowAddress(lowerAddr: string): boolean {
+  try {
+    return BigInt(lowerAddr) <= 0x100n;
+  } catch {
+    return true;
+  }
+}
+
 function isForbiddenEvmRecoveryAddress(addr: Address): boolean {
   const lower = addr.toLowerCase();
   return (
+    isEvmPrecompileOrReservedLowAddress(lower) ||
     CANONICAL_ETH_RESERVED_ADDRS.has(lower) ||
     lower === SOLANA_MAINNET_PIN.ethereumDepositComposer.toLowerCase() ||
     lower === SOLANA_MAINNET_PIN.ethereumBuyComposer.toLowerCase() ||
@@ -224,7 +240,7 @@ export function encodeSolanaDepositHookData(params: {
     throw new Error("Minimum shares must align to 6-decimal Solana OFT granularity.");
   }
   const recipientValidated = solanaPubkey(params.solanaRecipient, "solanaRecipient");
-  if (SOLANA_NON_RECIPIENT_PROGRAMS.has(recipientValidated)) {
+  if (isForbiddenSolanaRecipient(recipientValidated)) {
     throw new Error("Solana recipient cannot be a program, sysvar, or canonical mint address.");
   }
   const refundUsdcAta = deriveSolanaUsdcAta(params.refundWalletOwner);
@@ -405,7 +421,7 @@ export function decodeSolanaRateState(bytes: Uint8Array): DecodedSolanaRateState
 }
 
 /** Program, sysvar, and canonical mint addresses that can never hold user sUSDfr as a Solana deposit recipient. */
-const SOLANA_NON_RECIPIENT_PROGRAMS = new Set<string>([
+export const SOLANA_NON_RECIPIENT_PROGRAMS: ReadonlySet<string> = new Set<string>([
   SOLANA_BRIDGE.solanaUsdcMint,
   SOLANA_BRIDGE.solanaMessageTransmitterV2,
   SOLANA_BRIDGE.solanaTokenMessengerMinterV2,
@@ -423,10 +439,53 @@ const SOLANA_NON_RECIPIENT_PROGRAMS = new Set<string>([
   "ComputeBudget111111111111111111111111111111",
   "SysvarRent111111111111111111111111111111111",
   "SysvarC1ock11111111111111111111111111111111",
+  "SysvarS1otHashes111111111111111111111111111",
+  "SysvarRecentB1ockHashes11111111111111111111",
+  // CRV-FC6-07: Canonical `@solana/web3.js` sysvar constants + omitted built-in native programs.
+  SYSVAR_INSTRUCTIONS_PUBKEY.toBase58(),
+  "SysvarEpochSchedu1e111111111111111111111111",
+  "SysvarFees111111111111111111111111111111111",
+  SYSVAR_REWARDS_PUBKEY.toBase58(),
+  "SysvarS1otHistory11111111111111111111111111",
+  "SysvarStakeHistory1111111111111111111111111",
+  "SysvarEpochRewards1111111111111111111111111",
+  "SysvarLastRestartS1ot1111111111111111111111",
+  "AddressLookupTab1e1111111111111111111111111",
+  "Config1111111111111111111111111111111111111",
+  "NativeLoader1111111111111111111111111111111",
+  "BPFLoader1111111111111111111111111111111111",
+  "BPFLoader2111111111111111111111111111111111",
+  "Vote111111111111111111111111111111111111111",
+  "Stake11111111111111111111111111111111111111",
+  "BPFLoaderUpgradeab1e11111111111111111111111",
+  "Ed25519SigVerify111111111111111111111111111",
+  "KeccakSecp256k11111111111111111111111111111",
+  "Secp256r1SigVerify1111111111111111111111111",
   "76y77prsiCMvXMjuoZ5VRrhG5qYBrUMYTE5WgHqgjEn6", // LayerZero EndpointV2
   "7a4WjyR8VZ7yZz5XJAKm39BUGn5iT9CKcv2pmG9tdXVH", // LayerZero ULN302
   "6doghB248px58JSSwG4qejQ46kFMW4AMj7vzJnWZHNZn", // LayerZero Executor
   "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf", // Squads v4 program
+  // CRV-FC7-03: Remaining canonical Solana Mainnet-Beta native programs, burn/sysvar/stake-config
+  // IDs, wrapped-SOL mints, SPL Memo programs, and Squads v4 Multisig config PDA.
+  "LoaderV411111111111111111111111111111111111", // BPF Loader v4
+  "ZkTokenProof1111111111111111111111111111111", // ZK Token Proof Program
+  "ZkE1Gama1Proof11111111111111111111111111111", // ZK ElGamal Proof Program
+  "Feature111111111111111111111111111111111111", // Feature Gate Program
+  "Sysvar1111111111111111111111111111111111111", // Sysvar Owner ID
+  "StakeConfig11111111111111111111111111111111", // Stake Config Account
+  "1nc1nerator11111111111111111111111111111111", // Solana Incinerator burn address
+  "Va1idator1nfo111111111111111111111111111111", // Validator Info Program
+  "So11111111111111111111111111111111111111112", // SPL Wrapped SOL (NATIVE_MINT)
+  "9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP", // Token-2022 Wrapped SOL (NATIVE_MINT_2022)
+  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", // SPL Memo Program v2
+  "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo", // SPL Memo Program v1
+  SOLANA_BRIDGE.solanaOpsSafeMultisig, // Squads v4 Multisig config PDA (non-signing)
+  // CRV-FC8-08: 5-day Squads v4 Multisig config PDA + adjacent canonical Mainnet-Beta program/mint IDs.
+  "29Ant5XHekfJrx9m51LST3qmdnZcL9g3Je2R1EuJaURq", // 5-day Squads v4 Timelock Multisig config PDA (non-signing)
+  "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s", // Metaplex Token Metadata Program
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // Solana Mainnet USDT Mint
+  "CCTPmbSD7gX1bxKPAmg77w8oFzNFpaQiQUWD43TKaecd", // Circle CCTP V1 MessageTransmitter
+  "CCTPiPYPc6AsJuwueEnWgSgucamXDZwBd53dQ11YiKX3", // Circle CCTP V1 TokenMessengerMinter
 ]);
 
 const CANONICAL_SOLANA_RESERVED_ADDRS = new Set<string>([
@@ -439,6 +498,7 @@ const CANONICAL_SOLANA_RESERVED_ADDRS = new Set<string>([
 const CANONICAL_ETH_RESERVED_ADDRS = new Set<string>([
   SOLANA_BRIDGE.ethereumShareAdapter.toLowerCase(),
   SOLANA_BRIDGE.ethereumUsdc.toLowerCase(),
+  BRIDGE.usdt.toLowerCase(),
   SOLANA_BRIDGE.ethereumTokenMessengerV2.toLowerCase(),
   SOLANA_BRIDGE.ethereumMessageTransmitterV2.toLowerCase(),
   BASE_BRIDGE.usdfr.toLowerCase(),
@@ -451,6 +511,17 @@ const CANONICAL_ETH_RESERVED_ADDRS = new Set<string>([
   BASE_BRIDGE.ethereumTimelock.toLowerCase(),
   BASE_BRIDGE.opsAdmin.toLowerCase(),
   BASE_BRIDGE.treasurySafe.toLowerCase(),
+  BASE_BRIDGE.v4PoolManager.toLowerCase(),
+  BASE_BRIDGE.morphoBlue.toLowerCase(),
+  "0x8317736611b542ddb4a820fe344b621a904bdd48", // ReserveManager
+  // CRV-FC5-09: Deny all 6 pinned Base & BSC Ethereum composers (incl. no-sweep redeem composers) and 0xdead.
+  BASE_MAINNET_PIN.buyComposer.toLowerCase(),
+  BASE_MAINNET_PIN.depositComposer.toLowerCase(),
+  BASE_MAINNET_PIN.redeemComposer.toLowerCase(),
+  "0xaeb2bb8604315143b86a5a9518655b3a3a0a67e7", // BSC buyComposer
+  "0x7756a05d04ff368e8a3fc46d97395db7e5306de1", // BSC depositComposer
+  MAINNET_BSC_REDEEM_COMPOSER.toLowerCase(),
+  "0x000000000000000000000000000000000000dead",
 ]);
 
 /**
@@ -471,6 +542,19 @@ export const SOLANA_MAINNET_PIN = {
   ethereumRateSender: getAddress("0x47037b3e051f1b2162e79cDE52ab83B877Ed0347"),
   primaryPolicyHash: "0x9443d33bec89313f6193dd857a5ba28c580e4b583491a31923cf6c2d4df9cd42" as Hex,
 } as const;
+
+/** CRV-FC5-09 / CRV-FC8-08: Pinned Solana protocol program/PDA/mint addresses (incl. non-signing ProgramData & PeerConfig PDAs) that must never be deposit or refund recipients. */
+const SOLANA_PINNED_PROTOCOL_ADDRS = new Set<string>([
+  SOLANA_MAINNET_PIN.susdfrMint,
+  SOLANA_MAINNET_PIN.oftProgram,
+  SOLANA_MAINNET_PIN.oftStorePda,
+  SOLANA_MAINNET_PIN.rateReceiverProgram,
+  SOLANA_MAINNET_PIN.rateStatePda,
+  "29Ant5XHekfJrx9m51LST3qmdnZcL9g3Je2R1EuJaURq", // governance.squads5dMultisig
+  "HECsB1a1YnWFivnyS9WykXZEuYCNrynkE6c8MvWw68dG", // solana.oftProgramData
+  "Bb9MDQxAZLakG7Y3dFVhV76MJgEczRGaoZxih6VgsD4P", // solana.rateReceiverProgramData
+  "Bwz2hk5zMq3WRzVrTSdiEhtC9XNGjux7QdzwnG9oZCWw", // solana.ethPeerConfigPda
+]);
 
 export function parseSolanaBindings(value: unknown): SolanaBridgeBindings {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

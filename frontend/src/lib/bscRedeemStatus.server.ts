@@ -95,6 +95,10 @@ export async function readRedeemStatus(config: Pick<BscRedeemConfig, "bindings" 
     if (input.guid && input.guid !== guid) throw new Error("The transaction and the redemption id do not match.");
     status.guid = guid;
     const head = await r.bsc.block();
+    const bscNow = BigInt(Date.now());
+    if (head.timestamp * 1000n < bscNow - 90_000n || head.timestamp * 1000n > bscNow + 15_000n) {
+      throw new Error("Stale BNB Chain head.");
+    }
     const confirmations = head.number >= receipt.blockNumber ? head.number - receipt.blockNumber : 0n;
     status.source = {hash: sourceHash, status: confirmations >= BSC_CONFIRMATIONS ? "sent" : "confirming", block: receipt.blockNumber, confirmations, amount: sent[0]!.amountSentLD};
     if (status.source.status === "confirming") return status;
@@ -161,26 +165,27 @@ export async function readRedeemStatus(config: Pick<BscRedeemConfig, "bindings" 
   }
   status.ethereum = {block: e.number, timestamp: e.timestamp, request, floor, soldAtMarket, settledSeenAt, lastUnpausedAt, queue, par, parError, returnFee,
     returnCredit, parUsdt, settlement, queuePaused, composerPaused, ownerAllowed, composerAllowed};
-  if (request.state === "Completed") await findDelivery(config, guid, request.returnGuid, e.number, status, r);
+  if (request.state === "Completed") await findDelivery(config, guid, request.returnGuid, request.owner, e.number, status, r);
   return status;
 }
 
 /** Ethereum completion block, then the BNB Chain block of that time, then Stargate's `OFTReceived` for the return. */
-async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">, guid: Hex, returnGuid: Hex, ethHead: bigint, status: RedeemStatus, r: RedeemStatusReader) {
+async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">, guid: Hex, returnGuid: Hex, owner: Address, ethHead: bigint, status: RedeemStatus, r: RedeemStatusReader) {
   const c = status.cursor;
   const ethStart = config.redeem.ethereumStartBlock;
   const bscStart = BigInt(config.bindings.bscStartBlock);
-  if (c.ethFrom !== undefined && c.ethFrom < ethStart) c.ethFrom = ethStart;
-  if (c.completionBlock !== undefined && (c.completionBlock < ethStart || c.completionBlock > ethHead)) c.completionBlock = undefined;
-  if (c.bscFrom !== undefined && c.bscFrom < bscStart) c.bscFrom = bscStart;
   const ETH_FINALITY_LAG = 2n;
   const BSC_FINALITY_LAG = 15n;
+  const safeEthHead = ethHead > ETH_FINALITY_LAG ? ethHead - ETH_FINALITY_LAG : 0n;
+  if (c.ethFrom !== undefined && c.ethFrom < ethStart) c.ethFrom = ethStart;
+  // CRV-FC5-11: Clamp client-supplied `completionBlock` against `safeEthHead` (not unfinalized `ethHead`).
+  if (c.completionBlock !== undefined && (c.completionBlock < ethStart || c.completionBlock > safeEthHead)) c.completionBlock = undefined;
+  if (c.bscFrom !== undefined && c.bscFrom < bscStart) c.bscFrom = bscStart;
   if (c.completionBlock === undefined && c.bscFrom === undefined) {
     const completionTopics = [toEventSelector(REDEEM_EVENTS_ABI[4]), toEventSelector(REDEEM_EVENTS_ABI[5])] as const;
     const completionTopicSet = new Set(completionTopics.map(t => t.toLowerCase()));
     const topics = [completionTopics, guid] as const;
     let from = c.ethFrom ?? ethStart;
-    const safeEthHead = ethHead > ETH_FINALITY_LAG ? ethHead - ETH_FINALITY_LAG : 0n;
     for (let i = 0; i < 4 && from <= ethHead; i++) {
       const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
       const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
@@ -221,7 +226,12 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const at = (await r.eth.block(c.completionBlock!)).timestamp;
     c.bscFrom = await bscBlockAtOrBefore(r.bsc, at > 600n ? at - 600n : 0n, bscStart);
   }
-  const head = (await r.bsc.block()).number;
+  const bscHeadBlock = await r.bsc.block();
+  const bscNow = BigInt(Date.now());
+  if (bscHeadBlock.timestamp * 1000n < bscNow - 90_000n || bscHeadBlock.timestamp * 1000n > bscNow + 15_000n) {
+    throw new Error("Stale BNB Chain head.");
+  }
+  const head = bscHeadBlock.number;
   const safeBscHead = head > BSC_FINALITY_LAG ? head - BSC_FINALITY_LAG : 0n;
   const topic0 = toEventSelector(STARGATE_ABI.find(x => x.type === "event" && x.name === "OFTReceived")!);
   let cursor = c.bscFrom!;
@@ -229,27 +239,45 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const from: bigint = cursor;
     const to: bigint = from + BSC_LOG_WINDOW - 1n < head ? from + BSC_LOG_WINDOW - 1n : head;
     const logs = await r.logs("bsc", BSC_USDT_POOL, [topic0, returnGuid], from, to);
-    // CRV-FC3-07 / CRV-FC4-08: Assert topics[0] matches OFTReceived and prefer finalized logs
-    // (`blockNumber <= safeBscHead`) over unfinalized hits in the same window.
-    const matching = logs.filter(
-      l => l.topics[0]?.toLowerCase() === topic0.toLowerCase() && l.topics[1]?.toLowerCase() === returnGuid.toLowerCase(),
-    );
+    // CRV-FC3-07 / CRV-FC4-08 / CRV-FC5-11: Decode & validate `OFTReceived` fields (`srcEid === 30101`,
+    // `toAddress === owner`, `amountReceivedLD > 0n`) inside try/catch, ignoring malformed logs, and
+    // prefer finalized hits (`blockNumber <= safeBscHead`) over unfinalized hits in the same window.
+    const matching: Array<{log: RawLog; amountReceivedLD: bigint}> = [];
+    for (const l of logs) {
+      if (l.topics[0]?.toLowerCase() !== topic0.toLowerCase() || l.topics[1]?.toLowerCase() !== returnGuid.toLowerCase()) {
+        continue;
+      }
+      try {
+        const decoded = decodeEventLog({
+          abi: STARGATE_ABI,
+          eventName: "OFTReceived",
+          data: l.data,
+          topics: l.topics as [Hex, ...Hex[]],
+          strict: true,
+        }).args;
+        if (
+          decoded.srcEid === BRIDGE.ethereumEid &&
+          decoded.toAddress.toLowerCase() === owner.toLowerCase() &&
+          decoded.amountReceivedLD > 0n
+        ) {
+          matching.push({log: l, amountReceivedLD: decoded.amountReceivedLD});
+        }
+      } catch {
+        // Ignore malformed/non-matching logs rather than failing the whole poll.
+      }
+    }
     const finalizedHit = matching
-      .filter(l => l.blockNumber <= safeBscHead)
-      .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];
+      .filter(m => m.log.blockNumber <= safeBscHead)
+      .sort((a, b) => (a.log.blockNumber < b.log.blockNumber ? -1 : a.log.blockNumber > b.log.blockNumber ? 1 : 0))[0];
     const hit = finalizedHit ?? matching[0];
     if (hit) {
-      // CRV-FC-14 / CRV-FC2-09: Wait for BSC finality lag (`safeBscHead`) before reporting terminal delivery
-      // AND never advance `c.bscFrom` past `safeBscHead + 1n` on an unfinalized hit, so a shallow BSC reorg
-      // moving the canonical delivery earlier in the unfinalized window is never skipped on subsequent polls.
-      if (hit.blockNumber > safeBscHead) {
+      if (hit.log.blockNumber > safeBscHead) {
         const safeResume = safeBscHead + 1n;
-        const clamped = hit.blockNumber < safeResume ? hit.blockNumber : safeResume;
+        const clamped = hit.log.blockNumber < safeResume ? hit.log.blockNumber : safeResume;
         c.bscFrom = c.bscFrom !== undefined && c.bscFrom > clamped ? c.bscFrom : clamped;
         return;
       }
-      const decoded = decodeEventLog({abi: STARGATE_ABI, eventName: "OFTReceived", data: hit.data, topics: hit.topics as [Hex, ...Hex[]], strict: true}).args;
-      status.delivery = {hash: hit.transactionHash, amount: decoded.amountReceivedLD, block: hit.blockNumber};
+      status.delivery = {hash: hit.log.transactionHash, amount: hit.amountReceivedLD, block: hit.log.blockNumber};
       return;
     }
     cursor = to + 1n;
@@ -294,12 +322,26 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
           clients.bsc.getBlock({blockNumber: receipt.blockNumber}),
           clients.bsc.getTransaction({hash: tx}),
         ]);
-        if (!block.hash || block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) {
+        if (
+          block.number !== receipt.blockNumber ||
+          !block.hash ||
+          block.hash.toLowerCase() !== receipt.blockHash.toLowerCase()
+        ) {
           throw new Error("Receipt block hash is not canonical.");
+        }
+        if (
+          rawTx.hash.toLowerCase() !== tx.toLowerCase() ||
+          rawTx.from.toLowerCase() !== receipt.from.toLowerCase() ||
+          (rawTx.to ?? null)?.toLowerCase() !== (receipt.to ?? null)?.toLowerCase()
+        ) {
+          throw new Error("Transaction does not match its receipt.");
         }
         return {status: receipt.status, from: getAddress(receipt.from), to: receipt.to ? getAddress(receipt.to) : null, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash, input: rawTx.input,
           logs: receipt.logs.map(l => {
             if (l.removed) throw new Error("Reorged receipt log.");
+            if (l.transactionHash.toLowerCase() !== tx.toLowerCase() || l.blockNumber !== receipt.blockNumber) {
+              throw new Error("Receipt log does not match its transaction.");
+            }
             return {address: getAddress(l.address), data: l.data, topics: l.topics as Hex[], transactionHash: l.transactionHash, blockNumber: l.blockNumber};
           })};
       } catch (error) {if (error instanceof TransactionReceiptNotFoundError) return null; throw error;}

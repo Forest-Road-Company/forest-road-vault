@@ -19,6 +19,7 @@
     "test:mutations:bsc": "node scripts/mutation-controls.mjs --bsc",
     "test:bsc:tools": "node --test scripts/mutation-selection.test.mjs && node scripts/check-bsc-vitest-listing.mjs && node scripts/check-vercelignore-manifest.mjs",
     "test:server": "node --test points-route-server-test.mts rpc-route-server-test.mts",
+    "test:scan-control": "node scripts/bundle-scan-positive-control.mjs",
     "test:fork": "vitest run --config vitest.fork.config.ts",
     "build:e2e:fork": "NEXT_PUBLIC_CHAIN_ID=31337 NEXT_PUBLIC_RPC_URL=${SEPOLIA_FORK_RPC_URL:-http://127.0.0.1:8547} NEXT_PUBLIC_PROTOCOL_DEPLOYMENT_BLOCK=${E2E_DEPLOYMENT_BLOCK:-11489206} NEXT_PUBLIC_SUSDFR_FEE_ABI_VERSION=1 npm run build",
     "test:e2e:fork": "playwright test --config playwright.config.ts"

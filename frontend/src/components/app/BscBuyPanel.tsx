@@ -262,7 +262,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
           curve:curveQuote,
           direct:rawDirectQuote,
           stake:rawStakeQuote,
-        });
+        },{sourceDecimals:sourceAsset(i.asset).decimals});
         const stargateFact=(q:BscBuyQuote|null)=>q?{
           expectedOut:q.expectedBscShares,
           minOut:q.minimumBscShares,
@@ -309,7 +309,10 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
         if(gen===generation.current && !controller.signal.aborted){
           const parsed=parseBuyQuote(value.quote,bindings,i,requestedAt,Date.now());
           const implied=parsed.quotedUsdc>0n && parsed.expectedBscShares>0n ? (parsed.quotedUsdc*10n**30n)/parsed.expectedBscShares : 0n;
-          if(implied<=0n || !isValidSharePriceUsd18(implied)){
+          const inputDecimals=sourceAsset(parsed.asset).decimals;
+          const inputUsd18=inputDecimals===18 ? parsed.amountIn : parsed.amountIn*10n**BigInt(18-inputDecimals);
+          const impliedFromInput=inputUsd18>0n && parsed.expectedBscShares>0n ? (inputUsd18*10n**18n)/parsed.expectedBscShares : 0n;
+          if(implied<=0n || !isValidSharePriceUsd18(implied) || impliedFromInput<=0n || !isValidSharePriceUsd18(impliedFromInput)){
             throw new Error("BNB Chain quote share price is outside acceptable NAV bounds. Refresh the quote.");
           }
           setQuote(parsed);setNow(Date.now());

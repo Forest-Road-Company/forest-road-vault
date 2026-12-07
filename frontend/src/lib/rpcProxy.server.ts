@@ -91,7 +91,16 @@ export const RPC_PROXY_MAX_CALL_GAS = 5_000_000n;
 export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
 /** Covers up to 36 facilities in useBookFacilities' single atomic aggregate3 read (within 32 KiB calldata cap). */
 export const RPC_PROXY_MAX_MULTICALL_CALLS = 160;
+const MULTICALL3_AGGREGATE3_SELECTOR = toFunctionSelector("aggregate3((address,bool,bytes)[])").toLowerCase();
 const MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR = toFunctionSelector("getCurrentBlockTimestamp()").toLowerCase();
+const V4_PM_MULTICALL_SELECTOR = toFunctionSelector("multicall(bytes[])").toLowerCase();
+const V4_PM_INIT_POOL_SELECTOR = toFunctionSelector(
+  "initializePool((address,address,uint24,int24,address),uint160)",
+).toLowerCase();
+const V4_PM_PERMIT_BATCH_SELECTOR = toFunctionSelector(
+  "permitBatch(address,((address,uint160,uint48,uint48)[],address,uint256),bytes)",
+).toLowerCase();
+const V4_PM_MODIFY_LIQUIDITIES_SELECTOR = toFunctionSelector("modifyLiquidities(bytes,uint256)").toLowerCase();
 export const RPC_PROXY_MAINNET_MIN_HISTORY_BLOCK = 25_000_000n;
 export const RPC_PROXY_MAX_LOG_ADDRESSES = 8;
 export const RPC_PROXY_MAX_TOPIC_ENTRIES = 16;
@@ -340,18 +349,12 @@ const V2_ROUTER_ADD_LIQ_SELECTOR = toFunctionSelector(
 ).toLowerCase();
 const TOKEN_MESSENGER_SELECTORS = selectorSet(["localMessageTransmitter()"]);
 const MESSAGE_TRANSMITTER_SELECTORS = selectorSet(["usedNonces(bytes32)", "localDomain()"]);
-const BRIDGE_COMPOSER_SELECTORS = selectorSet([
+const BRIDGE_COMPOSER_WRITE_OR_SIM_SELECTORS = selectorSet([
   "execute(bytes,bytes)",
   "refundToBase(bytes,bytes)",
   "recoverViaCctp(bytes,bytes)",
   "quoteSend((uint32,bytes32,uint256,uint256,bytes,bytes,bytes),bool)",
   "quoteOFT((uint32,bytes32,uint256,uint256,bytes,bytes,bytes))",
-  "enforcedOptions(uint32,uint16)",
-  // CRV-FC2-01: SUSDfrOFTAdapter.send (0xc7c7f5b3) removed — browser never submits OFT.send on Ethereum,
-  // and LayerZero excess-ETH refund to arbitrary _refundAddress enables arbitrary contract execution.
-  "paused()",
-  "senderAllowed(address)",
-  "routes(uint256)",
   "complete(bytes32)",
   "completeFunded(bytes32)",
   "completeWithMarketFallback(bytes32)",
@@ -362,6 +365,14 @@ const BRIDGE_COMPOSER_SELECTORS = selectorSet([
   "recoverHeldShares(bytes32)",
   "recoverSettledUsdfr(bytes32)",
   "quoteParOnBsc(bytes32)",
+]);
+const BRIDGE_COMPOSER_READ_SELECTORS = selectorSet([
+  "enforcedOptions(uint32,uint16)",
+  // CRV-FC2-01: SUSDfrOFTAdapter.send (0xc7c7f5b3) removed — browser never submits OFT.send on Ethereum,
+  // and LayerZero excess-ETH refund to arbitrary _refundAddress enables arbitrary contract execution.
+  "paused()",
+  "senderAllowed(address)",
+  "routes(uint256)",
   "requests(bytes32)",
   "soldAtMarket(bytes32)",
   "settledSeenAt(bytes32)",
@@ -371,6 +382,32 @@ const BRIDGE_COMPOSER_SELECTORS = selectorSet([
   "owner()",
   "endpoint()",
   "peers(uint32)",
+]);
+const BRIDGE_COMPOSER_SELECTORS: ReadonlySet<string> = new Set([
+  ...BRIDGE_COMPOSER_READ_SELECTORS,
+  ...BRIDGE_COMPOSER_WRITE_OR_SIM_SELECTORS,
+]);
+/**
+ * CRV-FC5-04: Selectors that mutate state or run heavy non-view swap/bridge simulations.
+ * Permitted at top-level (`depth === 0`) for pre-wallet simulation / `eth_estimateGas`,
+ * strictly refused at `depth > 0` inside `Multicall3.aggregate3`.
+ */
+const DEPTH_ZERO_ONLY_SELECTORS: ReadonlySet<string> = new Set([
+  ...selectorSet([
+    "approve(address,uint256)",
+    "mint(address,uint256)",
+    "deposit(uint256,address)",
+    "mint(uint256)",
+    "redeem(uint256)",
+    "redeem(uint256,uint256,uint256)",
+    "requestRedeem(uint256)",
+    "claim(uint256)",
+    "postFirstLoss(uint256,uint256)",
+    "withdrawFirstLoss(uint256,uint256)",
+    "claimClosedRound(uint256,address)",
+    "reconcile(address)",
+  ]),
+  ...BRIDGE_COMPOSER_WRITE_OR_SIM_SELECTORS,
 ]);
 
 const SAFE_SIM_ABI = parseAbi([
@@ -774,7 +811,6 @@ const CALL_TX_KEYS = new Set([
   "maxFeePerGas",
   "maxPriorityFeePerGas",
   "type",
-  "accessList",
   "chainId",
   "nonce",
 ]);
@@ -869,6 +905,188 @@ function isHooklessAllowedPoolKey(
   );
 }
 
+const ZERO_56 = "0".repeat(56);
+
+/**
+ * CRV-FC5-02 / CRV-FC5-04: O(1)-memory raw-hex ABI word reader and canonical non-overlapping
+ * pre-validators executed BEFORE calling viem `decodeFunctionData` / `decodeAbiParameters`,
+ * preventing pre-validation ABI offset-aliasing CPU/memory zip-bombs (~1,015x amplification)
+ * and post-validation zero-padding amplification.
+ */
+function readAbiUintWord(hexNo0x: string, byteOffset: number, totalBytes: number): number | null {
+  if (byteOffset < 0 || byteOffset + 32 > totalBytes) return null;
+  const start = byteOffset * 2;
+  if (hexNo0x.slice(start, start + 56) !== ZERO_56) return null;
+  const val = Number.parseInt(hexNo0x.slice(start + 56, start + 64), 16);
+  return Number.isSafeInteger(val) && val >= 0 ? val : null;
+}
+
+function abiPad32(byteLen: number): number {
+  return Math.ceil(byteLen / 32) * 32;
+}
+
+function isCanonicalBytesArray(
+  bodyHexNo0x: string,
+  arrStartByte: number,
+  bodyBytes: number,
+  minItems: number,
+  maxItems: number,
+  maxTotalBytes: number,
+  minItemBytes = 0,
+): {ok: true; endByte: number} | {ok: false} {
+  const n = readAbiUintWord(bodyHexNo0x, arrStartByte, bodyBytes);
+  if (n === null || n < minItems || n > maxItems) return {ok: false};
+  const arrDataBase = arrStartByte + 32;
+  if (arrDataBase + n * 32 > bodyBytes) return {ok: false};
+  let expectedRelOff = n * 32;
+  let totalItemBytes = 0;
+  for (let i = 0; i < n; i += 1) {
+    const relOff = readAbiUintWord(bodyHexNo0x, arrDataBase + i * 32, bodyBytes);
+    if (relOff !== expectedRelOff) return {ok: false};
+    const itemStart = arrDataBase + relOff;
+    const itemLen = readAbiUintWord(bodyHexNo0x, itemStart, bodyBytes);
+    if (itemLen === null || itemLen < minItemBytes || itemLen > maxTotalBytes) return {ok: false};
+    const itemPadded = abiPad32(itemLen);
+    if (itemStart + 32 + itemPadded > bodyBytes) return {ok: false};
+    totalItemBytes += itemLen;
+    if (totalItemBytes > maxTotalBytes) return {ok: false};
+    expectedRelOff += 32 + itemPadded;
+  }
+  return {ok: true, endByte: arrDataBase + expectedRelOff};
+}
+
+function isCanonicalMulticall3Aggregate3(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== MULTICALL3_AGGREGATE3_SELECTOR) {
+    return false;
+  }
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 64 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 32) return false;
+  const n = readAbiUintWord(bodyHex, 32, bodyBytes);
+  if (n === null || n < 1 || n > RPC_PROXY_MAX_MULTICALL_CALLS) return false;
+  const arrBase = 64;
+  if (arrBase + n * 32 > bodyBytes) return false;
+  let expectedTupleRelOff = n * 32;
+  let totalInnerBytes = 0;
+  for (let i = 0; i < n; i += 1) {
+    const relOff = readAbiUintWord(bodyHex, arrBase + i * 32, bodyBytes);
+    if (relOff !== expectedTupleRelOff) return false;
+    const tStart = arrBase + relOff;
+    if (tStart + 128 > bodyBytes) return false;
+    if (readAbiUintWord(bodyHex, tStart + 64, bodyBytes) !== 96) return false;
+    const cdLen = readAbiUintWord(bodyHex, tStart + 96, bodyBytes);
+    if (cdLen === null || cdLen < 4 || cdLen > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+    const cdPadded = abiPad32(cdLen);
+    if (tStart + 128 + cdPadded > bodyBytes) return false;
+    totalInnerBytes += cdLen;
+    if (totalInnerBytes > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+    expectedTupleRelOff += 128 + cdPadded;
+  }
+  return arrBase + expectedTupleRelOff === bodyBytes;
+}
+
+function isCanonicalV4PmMulticall(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== V4_PM_MULTICALL_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 64 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 32) return false;
+  const res = isCanonicalBytesArray(bodyHex, 32, bodyBytes, 1, 4, RPC_PROXY_MAX_CALL_DATA_BYTES, 4);
+  return res.ok && res.endByte === bodyBytes;
+}
+
+function isCanonicalUniversalRouterExecute(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 128 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 96) return false;
+  const inputsOff = readAbiUintWord(bodyHex, 32, bodyBytes);
+  const cmdLen = readAbiUintWord(bodyHex, 96, bodyBytes);
+  if (cmdLen === null || cmdLen < 1 || cmdLen > 2) return false;
+  const expectedInputsOff = 96 + 32 + abiPad32(cmdLen);
+  if (inputsOff !== expectedInputsOff) return false;
+  const res = isCanonicalBytesArray(bodyHex, inputsOff, bodyBytes, 1, 2, RPC_PROXY_MAX_CALL_DATA_BYTES, 0);
+  return res.ok && res.endByte === bodyBytes;
+}
+
+function isCanonicalV4ActionPayload(hexData: Hex, maxParams: number): boolean {
+  const bodyHex = hexData.slice(2);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 96 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 64) return false;
+  const actionsLen = readAbiUintWord(bodyHex, 64, bodyBytes);
+  if (actionsLen === null || actionsLen < 1 || actionsLen > 4) return false;
+  const paramsOff = readAbiUintWord(bodyHex, 32, bodyBytes);
+  const expectedParamsOff = 64 + 32 + abiPad32(actionsLen);
+  if (paramsOff !== expectedParamsOff) return false;
+  const res = isCanonicalBytesArray(bodyHex, paramsOff, bodyBytes, 1, maxParams, RPC_PROXY_MAX_CALL_DATA_BYTES, 0);
+  return res.ok && res.endByte === bodyBytes;
+}
+
+function isCanonicalV4PmPermitBatch(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== V4_PM_PERMIT_BATCH_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 256 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 32, bodyBytes) !== 96) return false;
+  const sigOff = readAbiUintWord(bodyHex, 64, bodyBytes);
+  if (readAbiUintWord(bodyHex, 96, bodyBytes) !== 96) return false;
+  const detailsLen = readAbiUintWord(bodyHex, 192, bodyBytes);
+  if (detailsLen === null || detailsLen < 1 || detailsLen > 2) return false;
+  const expectedSigOff = 192 + 32 + detailsLen * 128;
+  if (sigOff !== expectedSigOff) return false;
+  const sigLen = readAbiUintWord(bodyHex, sigOff, bodyBytes);
+  if (sigLen === null || sigLen > 128) return false;
+  return sigOff + 32 + abiPad32(sigLen) === bodyBytes;
+}
+
+function isCanonicalV4PmModifyLiquidities(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== V4_PM_MODIFY_LIQUIDITIES_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 96 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 64) return false;
+  const unlockLen = readAbiUintWord(bodyHex, 64, bodyBytes);
+  if (unlockLen === null || unlockLen < 96 || unlockLen > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+  return 64 + 32 + abiPad32(unlockLen) === bodyBytes;
+}
+
+function isCanonicalSafeSimulateAndRevert(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== SAFE_SIMULATE_AND_REVERT_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 96 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 32, bodyBytes) !== 64) return false;
+  const payLen = readAbiUintWord(bodyHex, 64, bodyBytes);
+  if (payLen === null || payLen < 4 || payLen > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+  return 64 + 32 + abiPad32(payLen) === bodyBytes;
+}
+
+function isCanonicalMultiSend(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== MULTISEND_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 64 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 32) return false;
+  const txLen = readAbiUintWord(bodyHex, 32, bodyBytes);
+  if (txLen === null || txLen < 1 || txLen > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+  return 32 + 32 + abiPad32(txLen) === bodyBytes;
+}
+
+function isCanonicalV4QuoteSingle(hexData: Hex): boolean {
+  if (hexData.length < 10 || hexData.slice(0, 10).toLowerCase() !== V4_QUOTER_QUOTE_SELECTOR) return false;
+  const bodyHex = hexData.slice(10);
+  const bodyBytes = bodyHex.length / 2;
+  if (bodyBytes < 320 || bodyBytes % 32 !== 0) return false;
+  if (readAbiUintWord(bodyHex, 0, bodyBytes) !== 32) return false;
+  if (readAbiUintWord(bodyHex, 32 + 224, bodyBytes) !== 256) return false;
+  const hookLen = readAbiUintWord(bodyHex, 32 + 256, bodyBytes);
+  if (hookLen === null || hookLen > RPC_PROXY_MAX_CALL_DATA_BYTES) return false;
+  return 32 + 256 + 32 + abiPad32(hookLen) === bodyBytes;
+}
+
 function decodePackedMultiSend(txHex: Hex): Array<{operation: number; to: string; value: bigint; data: Hex}> | null {
   if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(txHex)) return null;
   const raw = txHex.slice(2);
@@ -899,6 +1117,7 @@ function morphoBlueCallAllowed(data: Hex, selector: string, depth = 0): boolean 
   // never nested inside Multicall3.aggregate3 (depth >= 1).
   if (depth > 0) return false;
   if (!MORPHO_BLUE_ACTION_SELECTORS.has(selector)) return false;
+  if ((data.length - 2) / 2 > 512) return false;
   try {
     const decoded = decodeFunctionData({abi: MORPHO_MARKET_ABI, data});
     switch (decoded.functionName) {
@@ -938,12 +1157,13 @@ function morphoIrmCallAllowed(data: Hex, selector: string): boolean {
 function treasurySafeCallAllowed(data: Hex, selector: string, depth: number): boolean {
   if (SAFE_VIEW_SELECTORS.has(selector)) return true;
   if (depth > 0 || selector !== SAFE_SIMULATE_AND_REVERT_SELECTOR) return false;
+  if (!isCanonicalSafeSimulateAndRevert(data)) return false;
   try {
     const sim = decodeFunctionData({abi: SAFE_SIM_ABI, data});
     if (sim.functionName !== "simulateAndRevert") return false;
     const [targetContract, payload] = sim.args;
     if (targetContract.toLowerCase() !== SAFE_MULTISEND_CALL_ONLY_MAINNET) return false;
-    if (payload.length < 10 || payload.slice(0, 10).toLowerCase() !== MULTISEND_SELECTOR) return false;
+    if (!isCanonicalMultiSend(payload)) return false;
     const ms = decodeFunctionData({abi: SAFE_SIM_ABI, data: payload});
     if (ms.functionName !== "multiSend") return false;
     const packed = decodePackedMultiSend(ms.args[0]);
@@ -960,9 +1180,11 @@ function treasurySafeCallAllowed(data: Hex, selector: string, depth: number): bo
   }
 }
 
-function v4QuoterCallAllowed(data: Hex, selector: string): boolean {
+function v4QuoterCallAllowed(data: Hex, selector: string, depth = 0): boolean {
   if (selector === V4_QUOTER_POOL_MANAGER_SELECTOR) return true;
-  if (selector !== V4_QUOTER_QUOTE_SELECTOR) return false;
+  // CRV-FC5-04: non-view swap simulation `quoteExactInputSingle` is allowed only at depth === 0.
+  if (depth > 0 || selector !== V4_QUOTER_QUOTE_SELECTOR) return false;
+  if (!isCanonicalV4QuoteSingle(data)) return false;
   try {
     const decoded = decodeFunctionData({abi: V4_QUOTER_DECODE_ABI, data});
     if (decoded.functionName !== "quoteExactInputSingle") return false;
@@ -1025,7 +1247,7 @@ function extractUniversalRouterPermit2(
   }
   const hexData = callDataHex(tx);
   if (!hexData || hexData.length < 10) return null;
-  if (hexData.slice(0, 10).toLowerCase() !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return null;
+  if (!isCanonicalUniversalRouterExecute(hexData as Hex)) return null;
   try {
     const decoded = decodeFunctionData({abi: UNIVERSAL_ROUTER_DECODE_ABI, data: hexData as Hex});
     if (decoded.functionName !== "execute") return null;
@@ -1060,6 +1282,8 @@ function extractUniversalRouterPermit2(
 function universalRouterCallAllowed(data: Hex, selector: string, from: string | undefined, depth: number): boolean {
   if (depth > 0) return false;
   if (selector !== UNIVERSAL_ROUTER_EXECUTE_SELECTOR) return false;
+  // CRV-FC5-02: Validate canonical non-overlapping ABI offsets BEFORE invoking viem decodeFunctionData.
+  if (!isCanonicalUniversalRouterExecute(data)) return false;
   try {
     const decoded = decodeFunctionData({abi: UNIVERSAL_ROUTER_DECODE_ABI, data});
     if (decoded.functionName !== "execute") return false;
@@ -1078,6 +1302,7 @@ function universalRouterCallAllowed(data: Hex, selector: string, from: string | 
       if (typeof from !== "string" || !ADDRESS.test(from) || from.toLowerCase() === ZERO_ADDRESS) {
         return false;
       }
+      if ((inputs[0]!.length - 2) / 2 > 512) return false;
       const [permitSingle, signature] = decodeAbiParameters(PERMIT2_PERMIT_SINGLE_PARAMS, inputs[0]!);
       if (
         permitSingle.details.token.toLowerCase() !== ETH_USDC_MAINNET ||
@@ -1089,6 +1314,7 @@ function universalRouterCallAllowed(data: Hex, selector: string, from: string | 
       }
       swapInput = inputs[1]!;
     }
+    if (!isCanonicalV4ActionPayload(swapInput, 3)) return false;
     const [actions, params] = decodeAbiParameters(V4_ACTION_PAYLOAD_PARAMS, swapInput);
     if (actions.toLowerCase() !== "0x060c0f" || params.length !== 3) return false;
     const [swapParams] = decodeAbiParameters(V4_SWAP_EXACT_IN_SINGLE_PARAMS, params[0]!);
@@ -1100,6 +1326,17 @@ function universalRouterCallAllowed(data: Hex, selector: string, from: string | 
 
 function v4PositionManagerSingleCallAllowed(data: Hex): boolean {
   if (data.length < 10) return false;
+  const sel = data.slice(0, 10).toLowerCase();
+  // CRV-FC5-02: Pre-check selector and canonical ABI layout BEFORE invoking viem decodeFunctionData.
+  if (sel === V4_PM_INIT_POOL_SELECTOR) {
+    if ((data.length - 2) / 2 !== 4 + 6 * 32) return false;
+  } else if (sel === V4_PM_PERMIT_BATCH_SELECTOR) {
+    if (!isCanonicalV4PmPermitBatch(data)) return false;
+  } else if (sel === V4_PM_MODIFY_LIQUIDITIES_SELECTOR) {
+    if (!isCanonicalV4PmModifyLiquidities(data)) return false;
+  } else {
+    return false;
+  }
   try {
     const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
     if (decoded.functionName === "initializePool") {
@@ -1116,6 +1353,7 @@ function v4PositionManagerSingleCallAllowed(data: Hex): boolean {
       );
     }
     if (decoded.functionName === "modifyLiquidities") {
+      if (!isCanonicalV4ActionPayload(decoded.args[0], 2)) return false;
       const [actions, params] = decodeAbiParameters(V4_ACTION_PAYLOAD_PARAMS, decoded.args[0]);
       if (actions.toLowerCase() !== "0x020d" || params.length !== 2) return false;
       const [mintPoolKey] = decodeAbiParameters(V4_MINT_POSITION_PARAMS, params[0]!);
@@ -1131,16 +1369,20 @@ function v4PositionManagerCallAllowed(data: Hex, selector: string, depth: number
   if (V4_PM_READ_SELECTORS.has(selector)) return true;
   // CRV-FC4-07: restrict Multicall3 depth >= 1 inner V4 PositionManager calls strictly to read selectors.
   if (depth > 0) return false;
-  try {
-    const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
-    if (decoded.functionName === "multicall") {
+  // CRV-FC5-02 / CRV-FC5-04: Pre-check selector and canonical non-overlapping ABI intervals BEFORE
+  // invoking viem decodeFunctionData (blocks >33 MB ~1,015x self-overlapping V4 multicall zip-bombs).
+  if (selector === V4_PM_MULTICALL_SELECTOR) {
+    if (!isCanonicalV4PmMulticall(data)) return false;
+    try {
+      const decoded = decodeFunctionData({abi: V4_PM_DECODE_ABI, data});
+      if (decoded.functionName !== "multicall") return false;
       const items = decoded.args[0];
       return items.length > 0 && items.length <= 4 && items.every(v4PositionManagerSingleCallAllowed);
+    } catch {
+      return false;
     }
-    return v4PositionManagerSingleCallAllowed(data);
-  } catch {
-    return false;
   }
+  return v4PositionManagerSingleCallAllowed(data);
 }
 
 function v2RouterCallAllowed(data: Hex, selector: string): boolean {
@@ -1213,15 +1455,17 @@ function targetCallDataAllowed(
   const selector = data.slice(0, 10).toLowerCase();
   const hexData = data as Hex;
   if (target === MULTICALL3_MAINNET) {
-    // CRV-FC4-07: allow Multicall3.aggregate3 strictly on eth_call (never eth_estimateGas) and never nested.
+    // CRV-FC4-07 / CRV-FC5-02 / CRV-FC5-04: allow Multicall3.aggregate3 strictly on eth_call
+    // (never eth_estimateGas), never nested, and ONLY after O(N) canonical non-overlapping ABI
+    // pre-validation passes (zero aliasing, zero trailing bytes, <=160 calls, <=32 KiB inner bytes)
+    // BEFORE invoking viem `decodeFunctionData`.
     if (depth > 0 || method !== "eth_call") return false;
+    if (!isCanonicalMulticall3Aggregate3(hexData)) return false;
     try {
       const decoded = decodeFunctionData({abi: multicall3Abi, data: hexData});
       if (decoded.functionName !== "aggregate3") return false;
       const calls = decoded.args[0];
       if (!Array.isArray(calls) || calls.length === 0 || calls.length > RPC_PROXY_MAX_MULTICALL_CALLS) return false;
-      // CRV-FC4-07: cap cumulative decoded inner calldata bytes to both the wire calldata length and
-      // RPC_PROXY_MAX_CALL_DATA_BYTES so overlapping ABI tuple offsets cannot amplify payload size.
       const outerBytes = (hexData.length - 2) / 2;
       let totalInnerBytes = 0;
       return calls.every((c) => {
@@ -1254,14 +1498,15 @@ function targetCallDataAllowed(
     if (target === TREASURY_SAFE_MAINNET) return treasurySafeCallAllowed(hexData, selector, depth);
     if (target === MORPHO_BLUE_MAINNET) return morphoBlueCallAllowed(hexData, selector, depth);
     if (target === MORPHO_IRM_MAINNET) return morphoIrmCallAllowed(hexData, selector);
-    if (target === V4_QUOTER_MAINNET) return v4QuoterCallAllowed(hexData, selector);
+    if (target === V4_QUOTER_MAINNET) return v4QuoterCallAllowed(hexData, selector, depth);
     if (target === UNIVERSAL_ROUTER_MAINNET) return universalRouterCallAllowed(hexData, selector, from, depth);
     if (target === V4_POSITION_MANAGER_MAINNET) return v4PositionManagerCallAllowed(hexData, selector, depth);
     if (target === V2_ROUTER_MAINNET) return depth === 0 && v2RouterCallAllowed(hexData, selector);
   }
   const allowedSelectors = selectorMap.get(target);
-  if (!allowedSelectors) return false;
-  return allowedSelectors.has(selector);
+  if (!allowedSelectors || !allowedSelectors.has(selector)) return false;
+  if (depth > 0 && DEPTH_ZERO_ONLY_SELECTORS.has(selector)) return false;
+  return true;
 }
 
 function callShapeRefusal(
@@ -2048,38 +2293,90 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     if (verdict.status === "rateLimited") return failure("upstreamRateLimited", known, verdict.retryAfter);
     if (verdict.status === "unavailable") return failure("upstreamUnavailable", known);
     if (permit2Checks.size > 0) {
+      // CRV-FC5-11: Deduplicate and batch `eth_getCode` checks for 0x8a10 Permit2 entries into one upstream call.
       const codeCache = new Map<string, boolean>();
       const timeoutMs = options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS;
-      for (const [index, p2] of permit2Checks) {
+      const uniqueTargets: Array<{cacheKey: string; from: Address; blockTag: string}> = [];
+      const seenKeys = new Set<string>();
+      for (const p2 of permit2Checks.values()) {
         const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
-        let isEoa = codeCache.get(cacheKey);
-        if (isEoa === undefined) {
-          const codeRes = await postUpstream(
-            upstream.url,
-            {jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [p2.from, p2.blockTag]},
-            timeoutMs,
-            request.signal,
-          );
-          if (!codeRes.ok) {
-            if (codeRes.failure === "tooBig") {
-              // An oversized eth_getCode response guarantees non-empty contract bytecode (not an EOA).
-              isEoa = false;
-              codeCache.set(cacheKey, false);
-            } else if (codeRes.failure === "upstreamRateLimited") {
-              return failure("upstreamRateLimited", known, codeRes.retryAfter);
-            } else {
-              return failure(codeRes.failure, known);
+        if (!seenKeys.has(cacheKey)) {
+          seenKeys.add(cacheKey);
+          uniqueTargets.push({cacheKey, from: p2.from, blockTag: p2.blockTag});
+        }
+      }
+      const rpcPayload =
+        uniqueTargets.length === 1
+          ? {jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [uniqueTargets[0]!.from, uniqueTargets[0]!.blockTag]}
+          : uniqueTargets.map((t, idx) => ({
+              jsonrpc: "2.0",
+              id: idx + 1,
+              method: "eth_getCode",
+              params: [t.from, t.blockTag],
+            }));
+      const codeRes = await postUpstream(upstream.url, rpcPayload, timeoutMs, request.signal);
+      if (!codeRes.ok) {
+        if (codeRes.failure === "tooBig") {
+          for (const t of uniqueTargets) codeCache.set(t.cacheKey, false);
+        } else if (codeRes.failure === "upstreamRateLimited") {
+          return failure("upstreamRateLimited", known, codeRes.retryAfter);
+        } else {
+          return failure(codeRes.failure, known);
+        }
+      } else if (uniqueTargets.length === 1) {
+        // CRV-FC6-10: Strict JSON-RPC 2.0 envelope check matching `upstreamEntry` (rejects non-"2.0",
+        // wrong id, and malformed objects containing both `error` and `result`).
+        const parsed = upstreamEntry(codeRes.body);
+        const hasBoth =
+          isPlainObject(codeRes.body) &&
+          "error" in codeRes.body &&
+          codeRes.body.error !== undefined &&
+          codeRes.body.error !== null &&
+          "result" in codeRes.body;
+        const isEoa =
+          !hasBoth &&
+          parsed !== null &&
+          parsed.id === 1 &&
+          "result" in parsed.outcome &&
+          typeof parsed.outcome.result === "string" &&
+          parsed.outcome.result.toLowerCase() === "0x";
+        codeCache.set(uniqueTargets[0]!.cacheKey, isEoa);
+      } else {
+        // CRV-FC6-10: Strict batch JSON-RPC 2.0 validation — exact length, unique integer IDs
+        // 1..uniqueTargets.length, mutually exclusive `result`/`error`, fail-closed on anomalies.
+        const rows = Array.isArray(codeRes.body) ? codeRes.body : null;
+        const byId = new Map<number, unknown>();
+        let envelopeValid = rows !== null && rows.length === uniqueTargets.length;
+        if (envelopeValid && rows) {
+          for (const row of rows) {
+            const parsed = upstreamEntry(row);
+            const hasBoth =
+              isPlainObject(row) &&
+              "error" in row &&
+              row.error !== undefined &&
+              row.error !== null &&
+              "result" in row;
+            if (
+              hasBoth ||
+              parsed === null ||
+              parsed.id < 1 ||
+              parsed.id > uniqueTargets.length ||
+              byId.has(parsed.id)
+            ) {
+              envelopeValid = false;
+              break;
             }
-          } else {
-            isEoa =
-              isPlainObject(codeRes.body) &&
-              codeRes.body.id === 1 &&
-              typeof codeRes.body.result === "string" &&
-              codeRes.body.result.toLowerCase() === "0x";
-            codeCache.set(cacheKey, isEoa);
+            byId.set(parsed.id, "result" in parsed.outcome ? parsed.outcome.result : undefined);
           }
         }
-        if (!isEoa) {
+        for (let idx = 0; idx < uniqueTargets.length; idx += 1) {
+          const resVal = envelopeValid ? byId.get(idx + 1) : undefined;
+          codeCache.set(uniqueTargets[idx]!.cacheKey, typeof resVal === "string" && resVal.toLowerCase() === "0x");
+        }
+      }
+      for (const [index, p2] of permit2Checks) {
+        const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
+        if (!codeCache.get(cacheKey)) {
           refusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
         }
       }

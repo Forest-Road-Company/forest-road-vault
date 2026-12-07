@@ -12,6 +12,7 @@ import {
 } from "@/lib/baseBridge";
 import {baseBuyBuildEnabled, basePrimaryMintBuildEnabled} from "@/lib/multichainFlags";
 import {
+  assertBaseJournalWritable,
   baseBuyStorageKey,
   loadBaseBuyRecords,
   removeBaseBuyRecord,
@@ -57,6 +58,7 @@ import {
   type CurveSwapQuote,
 } from "@/lib/curvePoolQuote";
 import {BaseBuyTracker} from "./BaseCctpTrackers";
+import {BaseJournalUnsavedNotice} from "./BaseJournalUnsavedNotice";
 import {SmartRouteComparison} from "./SmartRouteComparison";
 import {BaseStatusLine, useBaseWriteFlow} from "./useBaseWriteFlow";
 import {useReportBusy} from "./useReportBusy";
@@ -124,7 +126,6 @@ export function BaseBuyPanel({
   const requestKey = allowed && active ? `${mode}:active` : null;
   const id = useId();
   const {address: owner, chainId, connector} = useAccount();
-  const flow = useBaseWriteFlow(owner, chainId);
   const [trackerBusy, setTrackerBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BuyApiResult | null>(null);
@@ -144,9 +145,8 @@ export function BaseBuyPanel({
   const submittingRef = useRef(false);
   const submitGenRef = useRef(0);
   const ownerRef = useRef(owner);
-
-  const busy = flow.busy || submitting || trackerBusy;
-  useReportBusy(busy, onBusyChange);
+  const activeRef = useRef(active);
+  const readyRef = useRef(false);
 
   const current = requestKey !== null && result?.key === requestKey ? result : null;
   const bindings = current?.status === "ready" ? current.bindings : null;
@@ -155,7 +155,11 @@ export function BaseBuyPanel({
 
   // Clear stale quotes, in-flight quote spinner, and errors whenever wallet address, chain, venue flags, or active tab change.
   const walletScope = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
-  const venueScope = `${mode}:${curveEnabled}:${primaryMintEnabled}`;
+  const venueScope = `${mode}:${Boolean(bindings)}:${curveEnabled}:${primaryMintEnabled}`;
+  const flow = useBaseWriteFlow(owner, chainId, venueScope);
+
+  const busy = flow.busy || submitting || trackerBusy;
+  useReportBusy(busy, onBusyChange);
   const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
   const [prevVenueScope, setPrevVenueScope] = useState(venueScope);
   const [prevOwner, setPrevOwner] = useState(owner?.toLowerCase() ?? "");
@@ -170,6 +174,7 @@ export function BaseBuyPanel({
   }
   if (prevVenueScope !== venueScope) {
     setPrevVenueScope(venueScope);
+    setSubmitting(false);
     setQuoting(false);
     setSmart(null);
     setSelectedVenue(null);
@@ -179,16 +184,27 @@ export function BaseBuyPanel({
   }
   if (prevActive !== active) {
     setPrevActive(active);
-    if (!active) setQuoting(false);
+    if (!active) {
+      setSubmitting(false);
+      setQuoting(false);
+    }
   }
   useEffect(() => {
+    activeRef.current = active;
     if (!active) {
       generation.current++;
+      submitGenRef.current++;
+      submittingRef.current = false;
       quoteAbortRef.current?.abort();
     }
   }, [active]);
   useEffect(() => {
+    readyRef.current = Boolean(bindings);
+  }, [bindings]);
+  useEffect(() => {
     generation.current++;
+    submitGenRef.current++;
+    submittingRef.current = false;
     quoteAbortRef.current?.abort();
   }, [venueScope]);
   useEffect(() => {
@@ -208,7 +224,7 @@ export function BaseBuyPanel({
     const loadFromStorageEvent = (event: StorageEvent) => {
       if (!owner || !expectedStorageKey) return;
       if (event.key !== null && event.key !== expectedStorageKey) return;
-      setRecords(loadBaseBuyRecords(owner, {fromStorageEvent: true}));
+      setRecords(loadBaseBuyRecords(owner));
     };
     const onLocalChange = (event: Event) => {
       if (!owner) return;
@@ -416,7 +432,8 @@ export function BaseBuyPanel({
           ? parseBaseCctpBuyQuote(quotesRaw.mint, bindings, mintInput, requestedAt, checkedAt)
           : null;
 
-      // CRV-FC4-03: independently cross-check BOTH stake and mint against Curve's oracleRate18 (and each other).
+      // CRV-FC4-03 / CRV-FC5-06: independently cross-check ALL venue pairs `(curve, stake)`, `(curve, mint)`,
+      // AND `(stake, mint)` (never `else if`), and anchor `refSharePrice18` on `curve?.oracleRate18` first.
       if (curve) {
         if (stake && !sharePricesConsistent(curve.oracleRate18, stake.sharePriceUsd18, 2_500n)) {
           throw new Error("Base route oracle prices disagreed. Refresh the quote.");
@@ -424,10 +441,11 @@ export function BaseBuyPanel({
         if (mint && !sharePricesConsistent(curve.oracleRate18, mint.sharePriceUsd18, 2_500n)) {
           throw new Error("Base route oracle prices disagreed. Refresh the quote.");
         }
-      } else if (stake && mint && !sharePricesConsistent(stake.sharePriceUsd18, mint.sharePriceUsd18, 2_500n)) {
+      }
+      if (stake && mint && !sharePricesConsistent(stake.sharePriceUsd18, mint.sharePriceUsd18, 2_500n)) {
         throw new Error("Base route oracle prices disagreed. Refresh the quote.");
       }
-      const refSharePrice18 = stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? curve?.oracleRate18 ?? 10n ** 18n;
+      const refSharePrice18 = curve?.oracleRate18 ?? stake?.sharePriceUsd18 ?? mint?.sharePriceUsd18 ?? 10n ** 18n;
       const cctpFact = (q: BaseCctpBuyQuote | null) => {
         if (!q) return null;
         const maxFeeUsd18 = normalizeTo18(q.maxFeeUsdc, BASE_BRIDGE.usdcDecimals);
@@ -543,7 +561,15 @@ export function BaseBuyPanel({
     const account = owner;
     const submitGen = ++submitGenRef.current;
     const isCurrentOwner = () =>
-      ownerRef.current?.toLowerCase() === account.toLowerCase() && submitGenRef.current === submitGen;
+      activeRef.current &&
+      readyRef.current &&
+      ownerRef.current?.toLowerCase() === account.toLowerCase() &&
+      submitGenRef.current === submitGen;
+    const assertCurrentSubmission = () => {
+      if (!isCurrentOwner()) {
+        throw new Error("Selected venue or wallet configuration changed before signing.");
+      }
+    };
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -589,6 +615,7 @@ export function BaseBuyPanel({
               account,
               provider: p,
               checkResult: assertErc20ApproveResult,
+              assertBeforeWallet: assertCurrentSubmission,
             });
             if (!approveHash || !isCurrentOwner()) return;
           }
@@ -599,6 +626,7 @@ export function BaseBuyPanel({
             provider: p,
             checkResult: (simData) => assertCurveExchangeResult(simData, q.minOut),
             assertBeforeWallet: () => {
+              assertCurrentSubmission();
               assertCurveSwapQuote(q, expectedCurve, {
                 account,
                 direction: "buy",
@@ -627,6 +655,8 @@ export function BaseBuyPanel({
           // Pre-approve guards: verify quote integrity, liveness, USDC balance & Base ETH gas BEFORE approve().
           assertBaseCctpBuyQuote(q, bindings, input);
           assertBaseQuoteLive(q.validUntil, Date.now());
+          // A burn this browser cannot record is not started (baseJournal storage rule).
+          assertBaseJournalWritable("buy", account);
           const [usdcBal, ethBal, currentAllowance] = await Promise.all([
             readBaseTokenBalance(BASE_BRIDGE.baseUsdc, account),
             readBaseNativeBalance(account),
@@ -643,6 +673,7 @@ export function BaseBuyPanel({
               account,
               provider: p,
               checkResult: assertErc20ApproveResult,
+              assertBeforeWallet: assertCurrentSubmission,
             });
             if (!approveHash || !isCurrentOwner()) return;
           }
@@ -673,8 +704,10 @@ export function BaseBuyPanel({
             account,
             provider: p,
             assertBeforeWallet: () => {
+              assertCurrentSubmission();
               assertBaseCctpBuyQuote(q, bindings, input);
               assertBaseQuoteLive(q.validUntil, Date.now());
+              assertBaseJournalWritable("buy", account);
             },
             onSubmitted: persistBurn,
             onReverted: (txHash) => {
@@ -883,6 +916,7 @@ export function BaseBuyPanel({
         </>
       ) : null}
 
+      {owner ? <BaseJournalUnsavedNotice owner={owner} kind="buy" /> : null}
       {owner ? (
         <BaseBuyTracker
           owner={owner}

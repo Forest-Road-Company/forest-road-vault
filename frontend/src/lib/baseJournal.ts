@@ -3,7 +3,49 @@
  *  - Base CCTP V2 Buy/Mint (Step-1 Base burn -> Step-2 Ethereum `execute{value}` or `recoverViaCctp`)
  *  - Base 1:1 FIFO Queue Redemption (Base `OFT.send` -> Ethereum settle -> Base `receiveMessage` self-claim)
  *
- * Scoped per wallet address and resilient to corrupted/unavailable browser storage.
+ * Scoped per wallet address.
+ *
+ * Storage rule (6 December 2026). `localStorage` holds the only copy of the journal. No version of a
+ * record is kept in memory between calls, so two tabs never hold different versions that later have
+ * to be reconciled. The one thing kept in memory is the list of unsaved-transfer notices described
+ * below. Every change is one synchronous read, merge and write of the stored list:
+ *   - a read that fails changes nothing and writes nothing;
+ *   - a write that fails changes nothing in storage. The function still returns the list the caller
+ *     should show now, and a failed save is reported (`listBaseJournalUnsaved`,
+ *     `BASE_JOURNAL_UNSAVED_EVENT`) so the panel can show the transaction hash to copy. That list is
+ *     storage plus this one change: a record that was only ever shown, never stored, is not in the
+ *     list any later call returns, and its card can leave the page. The notice keeps its hash;
+ *   - a new Base burn or OFT send is refused up front while the journal cannot be written
+ *     (`assertBaseJournalWritable`), so a transfer is not started that this browser cannot track.
+ * The journal is a convenience record. The chain and Circle Iris decide every status, and any burn
+ * can be tracked again from its Base transaction hash, in this browser or another.
+ *
+ * What a save can and cannot do to a stored record:
+ *   - it never removes a finalized hash (`executedEthTxHash`, `recoveredEthTxHash`,
+ *     `refundBaseClaimTxHash`, `ethSettleTxHash`, `baseClaimTxHash`);
+ *   - it never replaces a known burn fact with the "0" placeholder of a paste-recovery record;
+ *   - it sets `pendingEthTxHash` only when the caller names one, and removes it only by finalizing
+ *     the record. `clearBaseBuyPendingEthTx` is the one other way to remove it, and only when the
+ *     stored hash is the hash the caller expects.
+ *
+ * Accepted limits:
+ *   - Browsers do not make a `localStorage` read-then-write atomic across tabs, so two tabs that
+ *     write the same wallet's list within the same few milliseconds can lose one of the two writes.
+ *     Every tracker update is derived again from the chain on its next poll.
+ *   - The unsaved-transfer notice lives in this tab's memory and is gone on reload. It shows the
+ *     record's own hash (the Base burn or OFT send, which is what tracking again takes), also when
+ *     the save that failed carried a later Ethereum hash.
+ *   - The writability check runs before the wallet opens. Storage can still fill between that check
+ *     and the save after broadcast; the save then fails and the notice is shown.
+ *   - The list keeps `MAX_RECORDS` (20). Finalized records are evicted first. If all 20 are still in
+ *     flight, a 21st evicts the oldest of them, which can then only be tracked again from its hash.
+ *   - Compared with the overlay this replaced, a record whose write failed is no longer carried in
+ *     memory for the rest of the session, and a browser with site storage blocked cannot start a
+ *     Base buy or redemption here at all.
+ *   - A stored list this build cannot parse (not JSON, or not a list) is read as empty, and the
+ *     next write replaces it. Only this module writes these keys, and it writes whole lists, so
+ *     that takes outside damage to the stored text. A transfer lost that way is tracked again from
+ *     its hash.
  */
 import type {Address, Hex} from "viem";
 import {baseAddress, baseHash} from "./baseBridge";
@@ -169,24 +211,144 @@ function parseRedeemRecord(raw: unknown): BaseRedeemJournalRecord | null {
   }
 }
 
-type JournalFallbackEntry<T> = {
-  storage: Storage | null;
-  /**
-   * CRV-FC4-01: Track ONLY locally written dirty per-record deltas that failed to persist to
-   * `localStorage` (keyed by lowercased txHash, insertion-ordered oldest -> newest), never
-   * whole-account snapshots. Untouched records remain owned by `localStorage` so sibling tabs'
-   * updates and dismissals are never clobbered or resurrected.
-   */
-  dirty: Map<string, T>;
-  /** Lowercased txHashes explicitly removed in this tab while storage writes are failing (CRV-FC3-03). */
-  removed: Set<string>;
-};
+type JournalKind = "buy" | "redeem";
 
-const buyMemoryFallback = new Map<string, JournalFallbackEntry<BaseBuyJournalRecord>>();
-const redeemMemoryFallback = new Map<string, JournalFallbackEntry<BaseRedeemJournalRecord>>();
+function storageKeyFor(kind: JournalKind, account: Address): string {
+  return kind === "buy" ? baseBuyStorageKey(account) : baseRedeemStorageKey(account);
+}
 
-function dirtyRecordsNewestFirst<T>(dirty: ReadonlyMap<string, T>): T[] {
-  return [...dirty.values()].reverse();
+/** One stored list, as read just now. `ok` is false when storage is missing or the read threw. */
+type StoredRead<T> = {ok: boolean; records: T[]};
+
+function readStored<T extends {txHash: Hex; account: Address}>(
+  storage: Storage | null,
+  storageKey: string,
+  account: Address,
+  parse: (raw: unknown) => T | null,
+): StoredRead<T> {
+  if (!storage) return {ok: false, records: []};
+  let raw: string | null;
+  try {
+    raw = storage.getItem(storageKey);
+  } catch {
+    return {ok: false, records: []};
+  }
+  if (!raw) return {ok: true, records: []};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Storage works; the value is damaged. The next write replaces it.
+    return {ok: true, records: []};
+  }
+  if (!Array.isArray(parsed)) return {ok: true, records: []};
+  const owner = account.toLowerCase();
+  const seen = new Set<string>();
+  const records: T[] = [];
+  for (const item of parsed) {
+    const record = parse(item);
+    if (!record || record.account.toLowerCase() !== owner) continue;
+    const txLower = record.txHash.toLowerCase();
+    if (seen.has(txLower)) continue;
+    seen.add(txLower);
+    records.push(record);
+    if (records.length === MAX_RECORDS) break;
+  }
+  return {ok: true, records};
+}
+
+function writeStored<T>(storage: Storage | null, storageKey: string, records: T[]): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(storageKey, JSON.stringify(records));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A save that did not reach storage. Display only: it is never merged back into the journal. */
+export type BaseJournalUnsaved = {kind: JournalKind; account: Address; txHash: Hex};
+
+/** Fired on `window` whenever the list returned by {@link listBaseJournalUnsaved} changes. */
+export const BASE_JOURNAL_UNSAVED_EVENT = "frv-base-journal-unsaved";
+
+export const BASE_JOURNAL_UNAVAILABLE_MESSAGE =
+  "This browser cannot save the record of a cross-chain transfer (site storage is blocked or full), so a new transfer is not started here. Allow storage for this site or use another browser, then try again.";
+
+const unsavedNotices = new Map<string, BaseJournalUnsaved>();
+
+function unsavedId(kind: JournalKind, account: Address, txHash: Hex): string {
+  return `${kind}:${account.toLowerCase()}:${txHash.toLowerCase()}`;
+}
+
+function announceUnsavedChange(): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(new Event(BASE_JOURNAL_UNSAVED_EVENT));
+  } catch {
+    // A notice is best effort; it never affects the journal.
+  }
+}
+
+function noteSaveResult(kind: JournalKind, account: Address, txHash: Hex, persisted: boolean): void {
+  const id = unsavedId(kind, account, txHash);
+  if (persisted) {
+    if (unsavedNotices.delete(id)) announceUnsavedChange();
+    return;
+  }
+  if (unsavedNotices.has(id)) return;
+  unsavedNotices.set(id, {kind, account, txHash});
+  announceUnsavedChange();
+}
+
+/** Transfers of this wallet whose latest save did not reach storage, oldest first. */
+export function listBaseJournalUnsaved(account: Address): BaseJournalUnsaved[] {
+  const owner = account.toLowerCase();
+  return [...unsavedNotices.values()].filter((entry) => entry.account.toLowerCase() === owner);
+}
+
+/** Drops one notice (the user has copied the hash) or, with no arguments, every notice. */
+export function dismissBaseJournalUnsaved(entry?: BaseJournalUnsaved): void {
+  if (!entry) {
+    if (unsavedNotices.size === 0) return;
+    unsavedNotices.clear();
+    announceUnsavedChange();
+    return;
+  }
+  if (unsavedNotices.delete(unsavedId(entry.kind, entry.account, entry.txHash))) announceUnsavedChange();
+}
+
+/** Room for one more record and its later updates; a stored record is under 1 KB. */
+const WRITE_PROBE_VALUE = "0".repeat(2_048);
+
+/**
+ * True when this browser can read the wallet's journal and has room to add to it. Checked before a
+ * new Base burn or OFT send, so a transfer is never started that cannot be recorded.
+ */
+export function isBaseJournalWritable(kind: JournalKind, account: Address): boolean {
+  const storage = safeStorage();
+  if (!storage) return false;
+  const storageKey = storageKeyFor(kind, account);
+  const probeKey = `${storageKey}:write-probe`;
+  try {
+    storage.getItem(storageKey);
+    storage.setItem(probeKey, WRITE_PROBE_VALUE);
+    storage.removeItem(probeKey);
+    return true;
+  } catch {
+    try {
+      storage.removeItem(probeKey);
+    } catch {
+      // Nothing more to do: the probe key holds no journal data.
+    }
+    return false;
+  }
+}
+
+/** Throws {@link BASE_JOURNAL_UNAVAILABLE_MESSAGE} unless {@link isBaseJournalWritable}. */
+export function assertBaseJournalWritable(kind: JournalKind, account: Address): void {
+  if (!isBaseJournalWritable(kind, account)) throw new Error(BASE_JOURNAL_UNAVAILABLE_MESSAGE);
 }
 
 function isBuyRecordTerminal(r: BaseBuyJournalRecord): boolean {
@@ -195,6 +357,22 @@ function isBuyRecordTerminal(r: BaseBuyJournalRecord): boolean {
       r.refundBaseClaimTxHash ||
       (r.recoveredEthTxHash && r.recoveryMode === "recoverViaCctp"),
   );
+}
+
+/**
+ * True once the Ethereum Step-2 leg of a Base buy is finalized (execute, recoverViaCctp,
+ * refundToBase, or the Base refund claim). A finalized record carries no pending hash.
+ */
+function isBuyEthFinalized(r: BaseBuyJournalRecord): boolean {
+  return Boolean(r.executedEthTxHash || r.recoveredEthTxHash || r.refundBaseClaimTxHash);
+}
+
+function stripBuyPending(r: BaseBuyJournalRecord): BaseBuyJournalRecord {
+  if (!r.pendingEthTxHash && !r.pendingEthAction) return r;
+  const {pendingEthTxHash: _dropH, pendingEthAction: _dropA, ...rest} = r;
+  void _dropH;
+  void _dropA;
+  return rest;
 }
 
 function isRedeemRecordTerminal(r: BaseRedeemJournalRecord): boolean {
@@ -218,133 +396,52 @@ function trimRecords<T>(items: T[], isTerminal: (item: T) => boolean): T[] {
   return copy;
 }
 
-function readStorageBuyRecords(storage: Storage | null, account: Address): BaseBuyJournalRecord[] {
-  if (!storage) return [];
-  const key = account.toLowerCase();
-  try {
-    const raw = storage.getItem(baseBuyStorageKey(account));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(parseBuyRecord)
-      .filter((x): x is BaseBuyJournalRecord => x !== null && x.account.toLowerCase() === key)
-      .slice(0, MAX_RECORDS);
-  } catch {
-    return [];
-  }
-}
-
-function readStorageRedeemRecords(storage: Storage | null, account: Address): BaseRedeemJournalRecord[] {
-  if (!storage) return [];
-  const key = account.toLowerCase();
-  try {
-    const raw = storage.getItem(baseRedeemStorageKey(account));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(parseRedeemRecord)
-      .filter((x): x is BaseRedeemJournalRecord => x !== null && x.account.toLowerCase() === key)
-      .slice(0, MAX_RECORDS);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * CRV-FC3-03: Layer unpersisted in-memory fallback records OVER the `localStorage` snapshot so
- * newer in-tab writes (including `pendingEthTxHash`, `pendingEthAction`, and updated terms) are
- * never clobbered by stale storage when consecutive `QuotaExceededError` writes occur, while still
- * preserving terminal hashes persisted by sibling tabs and honoring in-memory deletion tombstones.
- */
-function mergeRecordSnapshots<T extends {txHash: Hex}>(
-  storageRecords: readonly T[],
-  fallbackRecords: readonly T[],
-  merge: (prev: T | undefined, incoming: T) => T,
-  removed?: ReadonlySet<string>,
-): T[] {
-  const byHash = new Map<string, T>();
-  // Base layer: persisted localStorage snapshot (excluding tombstoned hashes).
-  for (const item of storageRecords) {
-    const h = item.txHash.toLowerCase();
-    if (removed?.has(h)) continue;
-    byHash.set(h, merge(byHash.get(h), item));
-  }
-  // Overlay layer: newer unpersisted in-memory fallback takes precedence.
-  for (const item of fallbackRecords) {
-    const h = item.txHash.toLowerCase();
-    if (removed?.has(h)) continue;
-    byHash.set(h, merge(byHash.get(h), item));
-  }
-  // Recency order: fallback order first, then any storage-only records.
-  const order: string[] = [];
-  const seen = new Set<string>();
-  for (const item of fallbackRecords) {
-    const h = item.txHash.toLowerCase();
-    if (removed?.has(h) || seen.has(h)) continue;
-    seen.add(h);
-    order.push(h);
-  }
-  for (const item of storageRecords) {
-    const h = item.txHash.toLowerCase();
-    if (removed?.has(h) || seen.has(h)) continue;
-    seen.add(h);
-    order.push(h);
-  }
-  return order.map((h) => byHash.get(h)!);
-}
-
-export function loadBaseBuyRecords(account: Address, options?: {fromStorageEvent?: boolean}): BaseBuyJournalRecord[] {
-  const key = account.toLowerCase();
-  const storage = safeStorage();
-  const storageSnapshot = readStorageBuyRecords(storage, account);
-  const fb = buyMemoryFallback.get(key);
-  if (fb && fb.storage === storage) {
-    if (options?.fromStorageEvent) {
-      // CRV-FC4-01: Prune tombstones already absent from storage so sibling-tab re-tracks work,
-      // and never copy untouched storageSnapshot records into `fb.dirty`.
-      const storageHashes = new Set(storageSnapshot.map((r) => r.txHash.toLowerCase()));
-      for (const h of [...fb.removed]) {
-        if (!storageHashes.has(h)) fb.removed.delete(h);
-      }
-      if (fb.dirty.size === 0 && fb.removed.size === 0) {
-        buyMemoryFallback.delete(key);
-        return storageSnapshot;
-      }
-    }
-    const merged = trimRecords(
-      mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(fb.dirty), mergeBuyRecords, fb.removed),
-      isBuyRecordTerminal,
-    );
-    return [...merged];
-  }
-  if (options?.fromStorageEvent) {
-    buyMemoryFallback.delete(key);
-  }
-  return storageSnapshot;
+/** A burn fact recorded by paste recovery before the chain has been read: the "0" placeholder. */
+function knownFact(prev: string, incoming: string): string {
+  return incoming === "0" && prev !== "0" ? prev : incoming;
 }
 
 function mergeBuyRecords(prev: BaseBuyJournalRecord | undefined, incoming: BaseBuyJournalRecord): BaseBuyJournalRecord {
-  if (!prev) return incoming;
+  if (!prev) return isBuyEthFinalized(incoming) ? stripBuyPending(incoming) : incoming;
   const executedEthTxHash = incoming.executedEthTxHash ?? prev.executedEthTxHash;
   const recoveredEthTxHash = incoming.recoveredEthTxHash ?? prev.recoveredEthTxHash;
   const recoveryMode = incoming.recoveryMode ?? prev.recoveryMode;
   const refundBaseClaimTxHash = incoming.refundBaseClaimTxHash ?? prev.refundBaseClaimTxHash;
-  const ethFinalized = Boolean(executedEthTxHash || recoveredEthTxHash);
-  const {pendingEthTxHash: _dropHash, pendingEthAction: _dropAction, ...incomingBase} = incoming;
-  void _dropHash;
-  void _dropAction;
+  const ethFinalized = Boolean(executedEthTxHash || recoveredEthTxHash || refundBaseClaimTxHash);
+  // CRV-FC5-05 / CRV-FC6-10: keep the stored pending hash whenever an incoming save names none, and
+  // carry the stored action onto an incoming hash only when both name the same transaction.
+  const pendingEthTxHash = ethFinalized ? undefined : (incoming.pendingEthTxHash ?? prev.pendingEthTxHash);
+  const samePendingHash = Boolean(
+    incoming.pendingEthTxHash &&
+      prev.pendingEthTxHash &&
+      incoming.pendingEthTxHash.toLowerCase() === prev.pendingEthTxHash.toLowerCase(),
+  );
+  const pendingEthAction = ethFinalized
+    ? undefined
+    : incoming.pendingEthTxHash
+      ? (incoming.pendingEthAction ?? (samePendingHash ? prev.pendingEthAction : undefined))
+      : prev.pendingEthAction;
+  // A paste-recovery record (amount "0") from a tab that has not read the burn yet never replaces
+  // burn facts another tab has already stored.
+  const placeholderOverKnown = incoming.amountUsdc === "0" && prev.amountUsdc !== "0";
+  const facts = placeholderOverKnown ? prev : incoming;
+  const composer = facts.composer ?? (placeholderOverKnown ? incoming.composer : prev.composer);
   return {
-    ...incomingBase,
-    ...(incoming.composer ?? prev.composer ? {composer: incoming.composer ?? prev.composer} : {}),
+    txHash: incoming.txHash,
+    account: incoming.account,
+    route: facts.route,
+    ...(composer ? {composer} : {}),
+    amountUsdc: knownFact(prev.amountUsdc, incoming.amountUsdc),
+    expectedBaseShares18: knownFact(prev.expectedBaseShares18, incoming.expectedBaseShares18),
+    returnNativeFeeWei: knownFact(prev.returnNativeFeeWei, incoming.returnNativeFeeWei),
+    deadline: knownFact(prev.deadline, incoming.deadline),
+    finality: facts.finality,
+    createdAt: facts.createdAt,
     ...(executedEthTxHash ? {executedEthTxHash} : {}),
     ...(recoveredEthTxHash ? {recoveredEthTxHash} : {}),
     ...(recoveryMode ? {recoveryMode} : {}),
-    ...(!ethFinalized && incoming.pendingEthTxHash ? {pendingEthTxHash: incoming.pendingEthTxHash} : {}),
-    ...(!ethFinalized && incoming.pendingEthTxHash && incoming.pendingEthAction
-      ? {pendingEthAction: incoming.pendingEthAction}
-      : {}),
+    ...(pendingEthTxHash ? {pendingEthTxHash} : {}),
+    ...(pendingEthTxHash && pendingEthAction ? {pendingEthAction} : {}),
     ...(refundBaseClaimTxHash ? {refundBaseClaimTxHash} : {}),
   };
 }
@@ -362,171 +459,104 @@ function mergeRedeemRecords(prev: BaseRedeemJournalRecord | undefined, incoming:
   };
 }
 
-export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalRecord[] {
-  const key = record.account.toLowerCase();
-  const txLower = record.txHash.toLowerCase();
+/**
+ * One read, merge and write. Returns the list to show now: the stored list with `record` merged in,
+ * whether or not the write reached storage. A failed read is never followed by a write, so a list
+ * this call could not see is never replaced.
+ */
+function saveRecord<T extends {txHash: Hex; account: Address}>(
+  kind: JournalKind,
+  record: T,
+  parse: (raw: unknown) => T | null,
+  merge: (prev: T | undefined, incoming: T) => T,
+  isTerminal: (item: T) => boolean,
+): T[] {
   const storage = safeStorage();
-  // CRV-FC-14 / CRV-FC2-09 / CRV-FC3-03 / CRV-FC4-01: Merge fresh cross-tab localStorage snapshot
-  // beneath ONLY unpersisted dirty per-record deltas (honoring tombstones), never resurrecting
-  // deleted optional fields when re-tracking a tombstoned key, and clearing fallback once persisted.
-  const storageSnapshot = readStorageBuyRecords(storage, record.account);
-  const fb = buyMemoryFallback.get(key);
-  const validFb = fb && fb.storage === storage ? fb : null;
-  const dirty = new Map<string, BaseBuyJournalRecord>(validFb ? validFb.dirty : []);
-  const removed = new Set<string>(validFb ? validFb.removed : []);
-  const wasTombstoned = removed.has(txLower);
-  removed.delete(txLower);
-  if (wasTombstoned) dirty.delete(txLower);
-  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeBuyRecords, removed);
-  const prior = wasTombstoned ? undefined : latest.find((item) => item.txHash.toLowerCase() === txLower);
-  const existing = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
-  const merged = mergeBuyRecords(prior, record);
-  const next = trimRecords([merged, ...existing], isBuyRecordTerminal);
-  if (storage) {
-    try {
-      storage.setItem(baseBuyStorageKey(record.account), JSON.stringify(next));
-      buyMemoryFallback.delete(key);
-      return next;
-    } catch {
-      // Fall back to dirty per-record delta cache when storage quota/access fails.
-    }
-  }
-  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
-  for (const h of [...dirty.keys()]) {
-    if (!kept.has(h)) dirty.delete(h);
-  }
-  dirty.delete(txLower);
-  if (kept.has(txLower)) dirty.set(txLower, merged);
-  buyMemoryFallback.set(key, {storage, dirty, removed});
+  const storageKey = storageKeyFor(kind, record.account);
+  const stored = readStored(storage, storageKey, record.account, parse);
+  const txLower = record.txHash.toLowerCase();
+  const prior = stored.records.find((item) => item.txHash.toLowerCase() === txLower);
+  const merged = merge(prior, record);
+  const next = trimRecords(
+    [merged, ...stored.records.filter((item) => item.txHash.toLowerCase() !== txLower)],
+    isTerminal,
+  );
+  const persisted = stored.ok && writeStored(storage, storageKey, next);
+  noteSaveResult(kind, record.account, record.txHash, persisted);
+  return next;
+}
+
+/** One read, filter and write. Returns the list to show now. */
+function removeRecord<T extends {txHash: Hex; account: Address}>(
+  kind: JournalKind,
+  account: Address,
+  txHash: Hex,
+  parse: (raw: unknown) => T | null,
+): T[] {
+  const storage = safeStorage();
+  const storageKey = storageKeyFor(kind, account);
+  const stored = readStored(storage, storageKey, account, parse);
+  const txLower = txHash.toLowerCase();
+  // The user has dismissed this transfer, so a "not saved" notice for it has nothing left to say.
+  noteSaveResult(kind, account, txHash, true);
+  const next = stored.records.filter((item) => item.txHash.toLowerCase() !== txLower);
+  if (!stored.ok || next.length === stored.records.length) return stored.records;
+  writeStored(storage, storageKey, next);
+  return next;
+}
+
+export function loadBaseBuyRecords(account: Address): BaseBuyJournalRecord[] {
+  return readStored(safeStorage(), baseBuyStorageKey(account), account, parseBuyRecord).records;
+}
+
+export function saveBaseBuyRecord(record: BaseBuyJournalRecord): BaseBuyJournalRecord[] {
+  return saveRecord("buy", record, parseBuyRecord, mergeBuyRecords, isBuyRecordTerminal);
+}
+
+/**
+ * Clears `pendingEthTxHash` / `pendingEthAction` from one stored Base buy record by compare-and-swap:
+ * only when `expectedPendingHash` is a 32-byte hash and the stored record holds exactly that hash.
+ * A missing or different stored hash (another tab's newer Step-2 transaction) is left alone.
+ */
+export function clearBaseBuyPendingEthTx(
+  account: Address,
+  txHash: Hex,
+  expectedPendingHash?: Hex,
+): BaseBuyJournalRecord[] {
+  const storage = safeStorage();
+  const storageKey = baseBuyStorageKey(account);
+  const stored = readStored(storage, storageKey, account, parseBuyRecord);
+  const expectedLower =
+    typeof expectedPendingHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(expectedPendingHash)
+      ? expectedPendingHash.toLowerCase()
+      : undefined;
+  if (!stored.ok || !expectedLower) return stored.records;
+  const txLower = txHash.toLowerCase();
+  let changed = false;
+  const next = stored.records.map((item) => {
+    if (item.txHash.toLowerCase() !== txLower) return item;
+    if (item.pendingEthTxHash?.toLowerCase() !== expectedLower) return item;
+    changed = true;
+    return stripBuyPending(item);
+  });
+  if (!changed) return stored.records;
+  // If this write fails the stored hash stays, and the tracker's next receipt check clears it again.
+  writeStored(storage, storageKey, next);
   return next;
 }
 
 export function removeBaseBuyRecord(account: Address, txHash: Hex): BaseBuyJournalRecord[] {
-  const key = account.toLowerCase();
-  const txLower = txHash.toLowerCase();
-  const storage = safeStorage();
-  const storageSnapshot = readStorageBuyRecords(storage, account);
-  const fb = buyMemoryFallback.get(key);
-  const validFb = fb && fb.storage === storage ? fb : null;
-  const dirty = new Map<string, BaseBuyJournalRecord>(validFb ? validFb.dirty : []);
-  const removed = new Set<string>(validFb ? validFb.removed : []);
-  dirty.delete(txLower);
-  removed.add(txLower);
-  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeBuyRecords, removed);
-  const next = trimRecords(
-    latest.filter((item) => item.txHash.toLowerCase() !== txLower),
-    isBuyRecordTerminal,
-  );
-  if (storage) {
-    try {
-      storage.setItem(baseBuyStorageKey(account), JSON.stringify(next));
-      buyMemoryFallback.delete(key);
-      return next;
-    } catch {
-      // Keep dirty deltas & deletion tombstone consistent when storage writes fail so removed records never resurrect.
-    }
-  }
-  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
-  for (const h of [...dirty.keys()]) {
-    if (!kept.has(h)) dirty.delete(h);
-  }
-  buyMemoryFallback.set(key, {storage, dirty, removed});
-  return next;
+  return removeRecord("buy", account, txHash, parseBuyRecord);
 }
 
-export function loadBaseRedeemRecords(account: Address, options?: {fromStorageEvent?: boolean}): BaseRedeemJournalRecord[] {
-  const key = account.toLowerCase();
-  const storage = safeStorage();
-  const storageSnapshot = readStorageRedeemRecords(storage, account);
-  const fb = redeemMemoryFallback.get(key);
-  if (fb && fb.storage === storage) {
-    if (options?.fromStorageEvent) {
-      const storageHashes = new Set(storageSnapshot.map((r) => r.txHash.toLowerCase()));
-      for (const h of [...fb.removed]) {
-        if (!storageHashes.has(h)) fb.removed.delete(h);
-      }
-      if (fb.dirty.size === 0 && fb.removed.size === 0) {
-        redeemMemoryFallback.delete(key);
-        return storageSnapshot;
-      }
-    }
-    const merged = trimRecords(
-      mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(fb.dirty), mergeRedeemRecords, fb.removed),
-      isRedeemRecordTerminal,
-    );
-    return [...merged];
-  }
-  if (options?.fromStorageEvent) {
-    redeemMemoryFallback.delete(key);
-  }
-  return storageSnapshot;
+export function loadBaseRedeemRecords(account: Address): BaseRedeemJournalRecord[] {
+  return readStored(safeStorage(), baseRedeemStorageKey(account), account, parseRedeemRecord).records;
 }
 
 export function saveBaseRedeemRecord(record: BaseRedeemJournalRecord): BaseRedeemJournalRecord[] {
-  const key = record.account.toLowerCase();
-  const txLower = record.txHash.toLowerCase();
-  const storage = safeStorage();
-  const storageSnapshot = readStorageRedeemRecords(storage, record.account);
-  const fb = redeemMemoryFallback.get(key);
-  const validFb = fb && fb.storage === storage ? fb : null;
-  const dirty = new Map<string, BaseRedeemJournalRecord>(validFb ? validFb.dirty : []);
-  const removed = new Set<string>(validFb ? validFb.removed : []);
-  const wasTombstoned = removed.has(txLower);
-  removed.delete(txLower);
-  if (wasTombstoned) dirty.delete(txLower);
-  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeRedeemRecords, removed);
-  const prior = wasTombstoned ? undefined : latest.find((item) => item.txHash.toLowerCase() === txLower);
-  const existing = latest.filter((item) => item.txHash.toLowerCase() !== txLower);
-  const merged = mergeRedeemRecords(prior, record);
-  const next = trimRecords([merged, ...existing], isRedeemRecordTerminal);
-  if (storage) {
-    try {
-      storage.setItem(baseRedeemStorageKey(record.account), JSON.stringify(next));
-      redeemMemoryFallback.delete(key);
-      return next;
-    } catch {
-      // Fall back to dirty per-record delta cache when storage quota/access fails.
-    }
-  }
-  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
-  for (const h of [...dirty.keys()]) {
-    if (!kept.has(h)) dirty.delete(h);
-  }
-  dirty.delete(txLower);
-  if (kept.has(txLower)) dirty.set(txLower, merged);
-  redeemMemoryFallback.set(key, {storage, dirty, removed});
-  return next;
+  return saveRecord("redeem", record, parseRedeemRecord, mergeRedeemRecords, isRedeemRecordTerminal);
 }
 
 export function removeBaseRedeemRecord(account: Address, txHash: Hex): BaseRedeemJournalRecord[] {
-  const key = account.toLowerCase();
-  const txLower = txHash.toLowerCase();
-  const storage = safeStorage();
-  const storageSnapshot = readStorageRedeemRecords(storage, account);
-  const fb = redeemMemoryFallback.get(key);
-  const validFb = fb && fb.storage === storage ? fb : null;
-  const dirty = new Map<string, BaseRedeemJournalRecord>(validFb ? validFb.dirty : []);
-  const removed = new Set<string>(validFb ? validFb.removed : []);
-  dirty.delete(txLower);
-  removed.add(txLower);
-  const latest = mergeRecordSnapshots(storageSnapshot, dirtyRecordsNewestFirst(dirty), mergeRedeemRecords, removed);
-  const next = trimRecords(
-    latest.filter((item) => item.txHash.toLowerCase() !== txLower),
-    isRedeemRecordTerminal,
-  );
-  if (storage) {
-    try {
-      storage.setItem(baseRedeemStorageKey(account), JSON.stringify(next));
-      redeemMemoryFallback.delete(key);
-      return next;
-    } catch {
-      // Keep dirty deltas & deletion tombstone consistent when storage writes fail.
-    }
-  }
-  const kept = new Set(next.map((item) => item.txHash.toLowerCase()));
-  for (const h of [...dirty.keys()]) {
-    if (!kept.has(h)) dirty.delete(h);
-  }
-  redeemMemoryFallback.set(key, {storage, dirty, removed});
-  return next;
+  return removeRecord("redeem", account, txHash, parseRedeemRecord);
 }

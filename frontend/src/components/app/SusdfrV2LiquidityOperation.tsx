@@ -4,11 +4,26 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {formatUnits, type Address, type Hash} from "viem";
 import {mainnet} from "viem/chains";
 import {useAccount, usePublicClient, useWalletClient} from "wagmi";
-import {isReceiptNotFoundError, ReceiptStatusUnknownError, waitForReceiptRobustly} from "@/lib/receiptWait";
+import {
+  ConfirmedEffectUnverifiedError,
+  isReceiptNotFoundError,
+  ReceiptStatusUnknownError,
+  waitForReceiptRobustly,
+} from "@/lib/receiptWait";
 
 import {ConnectControl} from "@/components/app/ConnectControl";
+import {LiquidityDiscardControl, LiquidityDiscardedList} from "@/components/app/LiquidityDiscardControl";
 import {CHAIN_ID, CONTRACTS, EXPLORER_BASE_URL} from "@/config/contracts";
 import {shortAddress} from "@/lib/format";
+import {
+  DISCARD_CHECK_UNANSWERED_MESSAGE,
+  DISCARD_TRAIL_UNSAVED_MESSAGE,
+  discardNotBefore,
+  discardTooYoungMessage,
+  isDiscardableOutcome,
+  recordDiscarded,
+} from "@/lib/liquidityDiscard";
+import {blockAtOrAfterReceipt} from "@/lib/readAfterReceipt";
 import {probeRpcAlignment, type RpcRequest} from "@/lib/rpcAlignment";
 import {
   LIQUIDITY_OPERATOR,
@@ -35,6 +50,35 @@ import {
   type V2ReceiptLog,
 } from "@/lib/uniswapV2SusdfrLiquidity";
 
+/**
+ * THE STORED-HASH RULE (Fix-Check #10 response; limits restated after the Fix-Check #11 package check)
+ *
+ * This page asks the wallet for the liquidity transaction only while the transaction hash stored for
+ * the operation is settled: proven minted by its receipt and the live pair, or proven reverted by its
+ * receipt. A stored hash with any other answer (no receipt, a read that failed, a receipt that proves
+ * neither) keeps the button locked. The operator's explicit discard is the one deliberate exception
+ * (src/lib/liquidityDiscard.ts).
+ *
+ * How it is held:
+ * - the stored hash is examined on load, on Refresh, and when another tab changes storage;
+ * - the pair reads that follow a receipt are made at a block at or after the receipt's
+ *   (src/lib/readAfterReceipt.ts), so a node that is behind cannot report minted liquidity as gone;
+ * - when the operator starts the transaction, and again immediately before it is sent, storage must
+ *   be writable and must still hold exactly what this page last examined.
+ *
+ * Limits, by design:
+ * - Approvals are not part of the checks above. An approval cannot add liquidity, so it is asked for
+ *   whatever is stored.
+ * - The record is written when the wallet returns the hash. A page that is closed or reloaded while
+ *   the wallet prompt is open leaves no record of what the wallet then sends, and a wallet that
+ *   answers with something that is not a transaction hash leaves none either.
+ * - If the record cannot be saved after the wallet has sent (storage filled or was blocked after the
+ *   check above), the lock lives in this page only, and Refresh or a reload releases it. The hash is
+ *   in the status line until then.
+ * - A stored value this build cannot parse counts as nothing stored.
+ * - A proven mint that the live pair or the treasury's LP balance no longer matches is offered again.
+ * - Two tabs that pass the storage check in the same moment can both send.
+ */
 type Snapshot = {
   blockNumber: bigint;
   blockTimestamp: bigint;
@@ -53,6 +97,11 @@ type StoredMint = {
   hash: Hash;
   usdc: string;
   susdfr: string;
+  /**
+   * When this page wrote the hash the wallet returned (ms). A discard of a hash with no receipt waits
+   * 30 minutes from it. A repriced transaction keeps the time of its first send.
+   */
+  recordedAt?: number;
 };
 
 type ConfirmedMint = {
@@ -87,6 +136,12 @@ function messageFromError(error: unknown): string {
   return String(error);
 }
 
+/** CRV-FC10-01: the standard "status unknown" text, with the read error that caused it. */
+function storedStatusUnknownMessage(error: ReceiptStatusUnknownError): string {
+  const cause = error.cause === undefined ? "" : messageFromError(error.cause);
+  return cause ? `${error.message} Detail: ${cause}` : error.message;
+}
+
 function transactionUrl(hash: Hash): string | null {
   return EXPLORER_BASE_URL ? `${EXPLORER_BASE_URL}/tx/${hash}` : null;
 }
@@ -111,12 +166,176 @@ function readStoredMint(owner: Address): StoredMint | null {
   }
 }
 
-function writeStoredMint(row: StoredMint): void {
-  window.localStorage.setItem(storageKey(row.owner), JSON.stringify(row));
+/**
+ * Best effort, and never throws: every caller has already broadcast or proven the transaction, so a
+ * full or blocked store must not turn its status into a failure. Returns whether it was saved.
+ */
+function writeStoredMint(row: StoredMint): boolean {
+  try {
+    window.localStorage.setItem(storageKey(row.owner), JSON.stringify(row));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuses to send while the transaction's record cannot be saved here. This page's only guard against
+ * a second mint is the stored hash, so a transaction is not broadcast that cannot be recorded.
+ */
+const STORAGE_PROBE_KEY = `${STORAGE_KEY_PREFIX}:write-probe`;
+
+/**
+ * Thrown before a wallet request when storage no longer holds what this page last checked: another
+ * tab or window recorded a transaction, or the recorded hash is not yet answered for.
+ */
+class StoredStepChangedError extends Error {
+  constructor() {
+    super(
+      "A transaction is recorded for this operation that this page has not checked (it may have been sent from another tab). Nothing was sent. The page is checking it now.",
+    );
+    this.name = "StoredStepChangedError";
+  }
+}
+
+/**
+ * What this page last read from storage: the hash, and what the chain said about it. "released"
+ * means the chain answered and the transaction may be sent again (a proven revert, or a proven mint
+ * that the live pair no longer matches).
+ */
+type ExaminedMint = {hash: Hash | null; state: "none" | "confirmed" | "pending" | "unknown" | "released"};
+
+function assertStorageWritable(): void {
+  try {
+    window.localStorage.setItem(STORAGE_PROBE_KEY, "0".repeat(1_024));
+    window.localStorage.removeItem(STORAGE_PROBE_KEY);
+  } catch {
+    throw new Error(
+      "This browser cannot save the record of this transaction (site storage is blocked or full), so it is not sent. Allow storage for this site, then try again.",
+    );
+  }
 }
 
 function clearStoredMint(owner: Address): void {
   window.localStorage.removeItem(storageKey(owner));
+}
+
+/** When the stored record was written, if it says. Never throws (storage may be blocked). */
+function storedRecordedAt(owner: Address): unknown {
+  try {
+    return readStoredMint(owner)?.recordedAt;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `hash` is this operation's stored transaction. Never throws (storage may be blocked). */
+function isStoredMintHash(owner: Address, hash: Hash): boolean {
+  try {
+    return readStoredMint(owner)?.hash.toLowerCase() === hash.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the chain says about the stored transaction:
+ * - none: nothing is stored;
+ * - confirmed: the receipt and the live pair prove the mint;
+ * - pending: there is no receipt yet;
+ * - unknown: the chain has not answered (a failed read, or a receipt that proves nothing);
+ * - released: the chain answered and the transaction may be sent again (a proven revert, or a proven
+ *   mint that the live pair no longer matches).
+ */
+type StoredStep =
+  | {state: "none"}
+  | {state: "confirmed"; hash: Hash; mint: ConfirmedMint}
+  | {state: "pending"; hash: Hash}
+  | {state: "unknown"; hash: Hash; error: ReceiptStatusUnknownError}
+  | {state: "released"; hash: Hash; error: unknown};
+
+async function examineStoredMint(
+  publicClient: NonNullable<ReturnType<typeof usePublicClient>>,
+  stored: StoredMint | null,
+): Promise<StoredStep> {
+  if (!stored) return {state: "none"};
+  try {
+    let receipt;
+    try {
+      receipt = await publicClient.getTransactionReceipt({hash: stored.hash});
+    } catch (error) {
+      if (isReceiptNotFoundError(error)) return {state: "pending", hash: stored.hash};
+      // CRV-FC10-01: a failed read proves neither a mint nor a revert for this broadcast hash.
+      throw new ReceiptStatusUnknownError(stored.hash, error);
+    }
+    const receiptHash: unknown = receipt?.transactionHash;
+    if (
+      typeof receiptHash !== "string" ||
+      receiptHash.toLowerCase() !== stored.hash.toLowerCase() ||
+      (receipt.status !== "success" && receipt.status !== "reverted")
+    ) {
+      throw new ReceiptStatusUnknownError(stored.hash, new Error("Indeterminate transaction receipt."));
+    }
+    if (receipt.status !== "success") throw new Error("The stored V2 liquidity transaction reverted.");
+    const plan: V2LiquidityPlan = {
+      usdc: BigInt(stored.usdc),
+      susdfr: BigInt(stored.susdfr),
+      susdfrAssets: V2_USDFR_VALUE,
+    };
+    // A successful receipt that does not show the planned mint proves neither a mint nor a revert.
+    let evidence: ReturnType<typeof verifyV2MintReceipt>;
+    try {
+      evidence = verifyV2MintReceipt({
+        logs: receipt.logs as readonly V2ReceiptLog[],
+        owner: stored.owner,
+        plan,
+      });
+    } catch (error) {
+      throw new ConfirmedEffectUnverifiedError(stored.hash, error);
+    }
+    let factoryPair: Address;
+    let token0: Address;
+    let token1: Address;
+    let lpBalance: bigint;
+    try {
+      // Read at a block at or after the receipt's, never at "latest": a node that has not seen the
+      // mint's block would report the pair or the LP balance from before it, which reads as "no
+      // longer matches" and releases the transaction.
+      const blockNumber = await blockAtOrAfterReceipt(publicClient, receipt.blockNumber);
+      [factoryPair, token0, token1, lpBalance] = await Promise.all([
+        publicClient.readContract({
+          address: V2_FACTORY,
+          abi: V2_FACTORY_ABI,
+          functionName: "getPair",
+          args: [USDC, SUSDFR],
+          blockNumber,
+        }),
+        publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token0", blockNumber}),
+        publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token1", blockNumber}),
+        publicClient.readContract({
+          address: evidence.pair,
+          abi: V2_PAIR_ABI,
+          functionName: "balanceOf",
+          args: [stored.owner],
+          blockNumber,
+        }),
+      ]);
+    } catch (error) {
+      throw new ReceiptStatusUnknownError(stored.hash, error);
+    }
+    if (
+      factoryPair.toLowerCase() !== evidence.pair.toLowerCase() ||
+      token0.toLowerCase() !== USDC.toLowerCase() ||
+      token1.toLowerCase() !== SUSDFR.toLowerCase() ||
+      lpBalance < evidence.lpTokens
+    ) {
+      throw new Error("The live pair or treasury LP balance no longer matches the receipt.");
+    }
+    return {state: "confirmed", hash: stored.hash, mint: {hash: stored.hash, evidence}};
+  } catch (error) {
+    if (error instanceof ReceiptStatusUnknownError) return {state: "unknown", hash: stored.hash, error};
+    return {state: "released", hash: stored.hash, error};
+  }
 }
 
 function StatusLine({status}: {status: OperationStatus}) {
@@ -166,6 +385,11 @@ export function SusdfrV2LiquidityOperation() {
   const inFlightRef = useRef(false);
   const [inFlight, setInFlight] = useState(false);
   const refreshSeqRef = useRef(0);
+  // Bumped whenever a wallet action starts or ends, so a refresh that was reading across it is stale.
+  const submitSeqRef = useRef(0);
+  // What this page last read from storage. A wallet request is refused when storage holds anything
+  // else: this page only learns of another tab's transaction by reading storage.
+  const examinedRef = useRef<ExaminedMint>({hash: null, state: "none"});
   useEffect(
     () => () => {
       refreshSeqRef.current += 1;
@@ -262,71 +486,36 @@ export function SusdfrV2LiquidityOperation() {
       if (shouldCommit()) setConfirmed(null);
       return;
     }
-    const stored = readStoredMint(address);
-    if (!stored) {
+    const step = await examineStoredMint(publicClient, readStoredMint(address));
+    if (!shouldCommit()) return;
+    if (!inFlightRef.current) {
+      examinedRef.current = {hash: step.state === "none" ? null : step.hash, state: step.state};
+    }
+    if (step.state === "none") {
       clearSettledStatus();
       return;
     }
-    let receipt;
-    try {
-      receipt = await publicClient.getTransactionReceipt({hash: stored.hash});
-    } catch (error) {
-      if (isReceiptNotFoundError(error)) {
-        if (shouldCommit() && !inFlightRef.current) {
-          setStatus({
-            phase: "pending",
-            message: "A previously submitted V2 liquidity transaction is still pending on-chain. Wait for confirmation before retrying.",
-            hash: stored.hash,
-          });
-        }
-        return;
+    if (step.state === "pending") {
+      if (!inFlightRef.current) {
+        setStatus({
+          phase: "pending",
+          message: "A previously submitted V2 liquidity transaction is still pending on-chain. Wait for confirmation before retrying.",
+          hash: step.hash,
+        });
       }
-      throw error;
+      return;
     }
-    if (!shouldCommit()) return;
-    if (receipt.status !== "success") throw new Error("The stored V2 liquidity transaction reverted.");
-    const plan: V2LiquidityPlan = {
-      usdc: BigInt(stored.usdc),
-      susdfr: BigInt(stored.susdfr),
-      susdfrAssets: V2_USDFR_VALUE,
-    };
-    const evidence = verifyV2MintReceipt({
-      logs: receipt.logs as readonly V2ReceiptLog[],
-      owner: address,
-      plan,
-    });
-    const [factoryPair, token0, token1, lpBalance] = await Promise.all([
-      publicClient.readContract({
-        address: V2_FACTORY,
-        abi: V2_FACTORY_ABI,
-        functionName: "getPair",
-        args: [USDC, SUSDFR],
-      }),
-      publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token0"}),
-      publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token1"}),
-      publicClient.readContract({
-        address: evidence.pair,
-        abi: V2_PAIR_ABI,
-        functionName: "balanceOf",
-        args: [address],
-      }),
-    ]);
-    if (!shouldCommit()) return;
-    if (
-      factoryPair.toLowerCase() !== evidence.pair.toLowerCase() ||
-      token0.toLowerCase() !== USDC.toLowerCase() ||
-      token1.toLowerCase() !== SUSDFR.toLowerCase() ||
-      lpBalance < evidence.lpTokens
-    ) {
-      throw new Error("The live pair or treasury LP balance no longer matches the receipt.");
-    }
-    setConfirmed({hash: stored.hash, evidence});
+    if (step.state !== "confirmed") throw step.error;
+    setConfirmed(step.mint);
     clearSettledStatus();
   }, [address, publicClient, walletMatches]);
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
-    const isCurrent = () => refreshSeqRef.current === seq;
+    const submitSeq = submitSeqRef.current;
+    const isLatestRefresh = () => refreshSeqRef.current === seq;
+    // What this refresh read is stale once a wallet action has started or ended since it began.
+    const isCurrent = () => isLatestRefresh() && submitSeqRef.current === submitSeq;
     if (!address || !publicClient || !walletMatches) {
       setSnapshot(null);
       setConfirmed(null);
@@ -336,15 +525,28 @@ export function SusdfrV2LiquidityOperation() {
     }
     setLoading(true);
     try {
-      await loadSnapshot(isCurrent);
-      if (!isCurrent()) return;
-      await restoreProgress(isCurrent);
-    } catch (error) {
-      if (isCurrent() && !inFlightRef.current) {
-        setStatus({phase: "error", message: messageFromError(error)});
+      // CRV-FC10-01: both reads always finish. The stored-mint check decides the status first, and a
+      // failed snapshot read never replaces a pending or unknown status it set for a broadcast hash.
+      const [snapshotResult, progressResult] = await Promise.allSettled([
+        loadSnapshot(isCurrent),
+        restoreProgress(isCurrent),
+      ]);
+      if (!isCurrent() || inFlightRef.current) return;
+      if (progressResult.status === "rejected") {
+        const error: unknown = progressResult.reason;
+        if (error instanceof ReceiptStatusUnknownError) {
+          setStatus({phase: "unknown", message: storedStatusUnknownMessage(error), hash: error.hash});
+        } else {
+          setStatus({phase: "error", message: messageFromError(error)});
+        }
+      } else if (snapshotResult.status === "rejected") {
+        const message = messageFromError(snapshotResult.reason);
+        setStatus((prev) =>
+          prev.phase === "pending" || prev.phase === "unknown" ? prev : {phase: "error", message},
+        );
       }
     } finally {
-      if (isCurrent()) setLoading(false);
+      if (isLatestRefresh()) setLoading(false);
     }
   }, [address, loadSnapshot, publicClient, restoreProgress, walletMatches]);
 
@@ -353,10 +555,83 @@ export function SusdfrV2LiquidityOperation() {
     return () => window.clearTimeout(scheduled);
   }, [refresh]);
 
+  // Another tab or window changed this operation's stored record: check it again here. The guard
+  // before each wallet request does not depend on this event arriving.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (inFlightRef.current) return;
+      if (event.key !== null && (!event.key.startsWith(`${STORAGE_KEY_PREFIX}:`) || event.key === STORAGE_PROBE_KEY)) return;
+      void refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [refresh]);
+
+  /**
+   * Refuses a wallet request unless storage still holds exactly what this page last checked, and
+   * that check left the transaction free to send: nothing stored, or a stored hash the chain released.
+   */
+  const assertStoredMintUnchanged = useCallback(() => {
+    if (!address) throw new StoredStepChangedError();
+    const stored = readStoredMint(address);
+    const seen = examinedRef.current;
+    const sameHash = (stored?.hash.toLowerCase() ?? null) === (seen.hash?.toLowerCase() ?? null);
+    if (!sameHash || (seen.state !== "none" && seen.state !== "released")) throw new StoredStepChangedError();
+  }, [address]);
+
+  /**
+   * The operator discards the stored transaction this page is locked on. The decision rests on one
+   * check of the chain made here, after the operator confirmed, and on nothing this page read
+   * before: not the last refresh, and not a refresh that runs meanwhile. See isDiscardableOutcome
+   * for which answers allow it. The trail is written before the record is removed.
+   */
+  const discardStoredRecord = useCallback(
+    async (hash: Hash) => {
+      if (!address || !publicClient || inFlightRef.current) return;
+      const record = isStoredMintHash(address, hash) ? readStoredMint(address) : null;
+      if (!record) {
+        await refresh();
+        return;
+      }
+      const step = await examineStoredMint(publicClient, record);
+      if (inFlightRef.current) return;
+      if (!isStoredMintHash(address, hash) || !isDiscardableOutcome(step)) {
+        // Proven either way, or storage moved on: show what a fresh check finds. A check that got
+        // no answer discards nothing, and says so.
+        await refresh();
+        const seen = examinedRef.current;
+        const stillLocked = seen.hash?.toLowerCase() === hash.toLowerCase() && (seen.state === "pending" || seen.state === "unknown");
+        if (step.state === "unknown" && stillLocked && !inFlightRef.current) {
+          setStatus({phase: "unknown", message: DISCARD_CHECK_UNANSWERED_MESSAGE, hash});
+        }
+        return;
+      }
+      // A hash with no receipt may simply be slow: it is not discarded in its first 30 minutes.
+      const notBefore = step.state === "pending" ? discardNotBefore(record.recordedAt, Date.now()) : null;
+      if (notBefore !== null) {
+        setStatus({phase: "pending", message: discardTooYoungMessage(notBefore), hash});
+        return;
+      }
+      if (!recordDiscarded(STORAGE_KEY_PREFIX, address, {hash, step: "V2 liquidity", at: new Date().toISOString()})) {
+        setStatus({phase: step.state === "pending" ? "pending" : "unknown", message: DISCARD_TRAIL_UNSAVED_MESSAGE, hash});
+        return;
+      }
+      try {
+        clearStoredMint(address);
+      } catch {
+        return;
+      }
+      examinedRef.current = {hash: null, state: "none"};
+      await refresh();
+    },
+    [address, publicClient, refresh],
+  );
+
   const approveToken = useCallback(
     async (token: typeof USDC | typeof SUSDFR, symbol: "USDC" | "sUSDfr") => {
       if (!connectedCorrectly || !walletClient || !publicClient || !address || inFlightRef.current) return;
       inFlightRef.current = true;
+      submitSeqRef.current += 1;
       setInFlight(true);
       try {
         const live = await loadSnapshot();
@@ -389,14 +664,41 @@ export function SusdfrV2LiquidityOperation() {
         });
         setStatus({phase: "pending", message: `${symbol} approval is pending.`, hash});
         let replacementReason: "cancelled" | "replaced" | "repriced" | null = null;
+        let invalidReplacement = false;
+        let trackedHash: Hash = hash;
         const receipt = await waitForReceiptRobustly(publicClient, {
           hash,
           timeout: RECEIPT_TIMEOUT,
-          onReplaced: ({reason}) => {
-            replacementReason = reason;
+          onReplaced: (info) => {
+            const reason = info?.reason;
+            const nextHash = info?.transaction?.hash;
+            const validHash = typeof nextHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(nextHash);
+            if (reason === "cancelled" || reason === "replaced") {
+              replacementReason = replacementReason && replacementReason !== "repriced" ? replacementReason : reason;
+            }
+            if ((reason !== "cancelled" && reason !== "replaced" && reason !== "repriced") || !validHash) {
+              invalidReplacement = true;
+              return;
+            }
+            if (invalidReplacement) return;
+            if (replacementReason !== "cancelled" && replacementReason !== "replaced") {
+              replacementReason = reason;
+            }
+            trackedHash = nextHash as Hash;
           },
         });
-        const minedHash = receipt.transactionHash;
+        const rawMinedHash = receipt?.transactionHash;
+        const validMinedHash =
+          typeof rawMinedHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(rawMinedHash)
+            ? (rawMinedHash as Hash)
+            : undefined;
+        const hashMatches =
+          validMinedHash !== undefined && validMinedHash.toLowerCase() === trackedHash.toLowerCase();
+        const canonicalStatus = receipt?.status === "success" || receipt?.status === "reverted";
+        if (invalidReplacement || !hashMatches || !canonicalStatus) {
+          throw new ReceiptStatusUnknownError(trackedHash, new Error("Indeterminate transaction receipt."));
+        }
+        const minedHash = validMinedHash;
         if (replacementReason === "cancelled") {
           throw new Error(`${symbol} approval was cancelled in the wallet.`);
         }
@@ -414,6 +716,7 @@ export function SusdfrV2LiquidityOperation() {
         }
       } finally {
         inFlightRef.current = false;
+        submitSeqRef.current += 1;
         setInFlight(false);
       }
     },
@@ -423,9 +726,16 @@ export function SusdfrV2LiquidityOperation() {
   const execute = useCallback(async () => {
     if (!connectedCorrectly || !walletClient || !publicClient || !address || inFlightRef.current) return;
     inFlightRef.current = true;
+    submitSeqRef.current += 1;
     setInFlight(true);
     let pendingHash: Hash | undefined;
+    let storedStepChanged = false;
+    const remember = (hash: Hash | null, state: ExaminedMint["state"]) => {
+      examinedRef.current = {hash, state};
+    };
     try {
+      assertStorageWritable();
+      assertStoredMintUnchanged();
       setStatus({phase: "reading", message: "Refreshing the pair, exchange rate, balances and exact allowances…"});
       const live = await loadSnapshot();
       if (live.routerFactory.toLowerCase() !== V2_FACTORY.toLowerCase()) {
@@ -467,6 +777,8 @@ export function SusdfrV2LiquidityOperation() {
       }
 
       setStatus({phase: "submitting", message: "Create the pair and add the exact liquidity in the wallet."});
+      assertStorageWritable();
+      assertStoredMintUnchanged();
       const hash = await walletClient.sendTransaction({
         account: address,
         chain: mainnet,
@@ -482,53 +794,109 @@ export function SusdfrV2LiquidityOperation() {
         hash,
         usdc: live.plan.usdc.toString(),
         susdfr: live.plan.susdfr.toString(),
+        recordedAt: Date.now(),
       };
       writeStoredMint(stored);
+      remember(hash, "pending");
       setStatus({phase: "pending", message: "Transaction submitted. Verifying the fresh pair and LP tokens…", hash});
       let replacementReason: "cancelled" | "replaced" | "repriced" | null = null;
+      let invalidReplacement = false;
+      let trackedHash: Hash = hash;
       const receipt = await waitForReceiptRobustly(publicClient, {
         hash,
         timeout: RECEIPT_TIMEOUT,
-        onReplaced: ({reason}) => {
-          replacementReason = reason;
+        onReplaced: (info) => {
+          const reason = info?.reason;
+          const nextHash = info?.transaction?.hash;
+          const validHash = typeof nextHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(nextHash);
+          if (reason === "cancelled" || reason === "replaced") {
+            replacementReason = replacementReason && replacementReason !== "repriced" ? replacementReason : reason;
+          }
+          if ((reason !== "cancelled" && reason !== "replaced" && reason !== "repriced") || !validHash) {
+            invalidReplacement = true;
+            return;
+          }
+          if (invalidReplacement) return;
+          if (replacementReason !== "cancelled" && replacementReason !== "replaced") {
+            replacementReason = reason;
+          }
+          trackedHash = nextHash as Hash;
+          if (replacementReason === "repriced") {
+            pendingHash = trackedHash;
+            writeStoredMint({...stored, hash: trackedHash});
+            remember(trackedHash, "pending");
+          }
         },
       });
-      const minedHash = receipt.transactionHash;
+      const rawMinedHash = receipt?.transactionHash;
+      const validMinedHash =
+        typeof rawMinedHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(rawMinedHash)
+          ? (rawMinedHash as Hash)
+          : undefined;
+      const hashMatches =
+        validMinedHash !== undefined && validMinedHash.toLowerCase() === trackedHash.toLowerCase();
+      const canonicalStatus = receipt?.status === "success" || receipt?.status === "reverted";
+      if (invalidReplacement || !hashMatches || !canonicalStatus) {
+        throw new ReceiptStatusUnknownError(trackedHash, new Error("Indeterminate transaction receipt."));
+      }
+      const minedHash = validMinedHash;
       pendingHash = minedHash;
       if (replacementReason === "cancelled") {
         clearStoredMint(address);
+        remember(null, "none");
         throw new Error("Transaction was cancelled in the wallet. No liquidity position was created.");
       }
       if (replacementReason === "replaced") {
         clearStoredMint(address);
+        remember(null, "none");
         throw new Error("Transaction was replaced by a different transaction. Check the explorer and refresh before retrying.");
       }
       if (receipt.status !== "success") {
         clearStoredMint(address);
+        remember(null, "none");
         throw new Error("The V2 liquidity transaction reverted.");
       }
       writeStoredMint({...stored, hash: minedHash});
-      const evidence = verifyV2MintReceipt({
-        logs: receipt.logs as readonly V2ReceiptLog[],
-        owner: address,
-        plan: live.plan,
-      });
-      const [factoryPair, token0, token1, lpBalance] = await Promise.all([
-        publicClient.readContract({
-          address: V2_FACTORY,
-          abi: V2_FACTORY_ABI,
-          functionName: "getPair",
-          args: [USDC, SUSDFR],
-        }),
-        publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token0"}),
-        publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token1"}),
-        publicClient.readContract({
-          address: evidence.pair,
-          abi: V2_PAIR_ABI,
-          functionName: "balanceOf",
-          args: [address],
-        }),
-      ]);
+      remember(minedHash, "pending");
+      let evidence: ReturnType<typeof verifyV2MintReceipt>;
+      try {
+        evidence = verifyV2MintReceipt({
+          logs: receipt.logs as readonly V2ReceiptLog[],
+          owner: address,
+          plan: live.plan,
+        });
+      } catch (error) {
+        throw new ConfirmedEffectUnverifiedError(minedHash, error);
+      }
+      // CRV-FC10-01: the mint is confirmed at this point; a failed follow-up read is status unknown.
+      let factoryPair: Address;
+      let token0: Address;
+      let token1: Address;
+      let lpBalance: bigint;
+      try {
+        // At a block at or after the receipt's, never at "latest" (see blockAtOrAfterReceipt).
+        const blockNumber = await blockAtOrAfterReceipt(publicClient, receipt.blockNumber);
+        [factoryPair, token0, token1, lpBalance] = await Promise.all([
+          publicClient.readContract({
+            address: V2_FACTORY,
+            abi: V2_FACTORY_ABI,
+            functionName: "getPair",
+            args: [USDC, SUSDFR],
+            blockNumber,
+          }),
+          publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token0", blockNumber}),
+          publicClient.readContract({address: evidence.pair, abi: V2_PAIR_ABI, functionName: "token1", blockNumber}),
+          publicClient.readContract({
+            address: evidence.pair,
+            abi: V2_PAIR_ABI,
+            functionName: "balanceOf",
+            args: [address],
+            blockNumber,
+          }),
+        ]);
+      } catch (error) {
+        throw new ReceiptStatusUnknownError(minedHash, error);
+      }
       if (
         factoryPair.toLowerCase() !== evidence.pair.toLowerCase() ||
         token0.toLowerCase() !== USDC.toLowerCase() ||
@@ -538,6 +906,7 @@ export function SusdfrV2LiquidityOperation() {
         throw new Error("The mined pair identity or treasury LP balance does not match the receipt.");
       }
       writeStoredMint({...stored, hash: minedHash});
+      remember(minedHash, "confirmed");
       setConfirmed({hash: minedHash, evidence});
       await loadSnapshot();
       setStatus({
@@ -546,6 +915,7 @@ export function SusdfrV2LiquidityOperation() {
         hash: minedHash,
       });
     } catch (error) {
+      storedStepChanged = error instanceof StoredStepChangedError;
       if (error instanceof ReceiptStatusUnknownError) {
         setStatus({phase: "unknown", message: error.message, hash: error.hash});
       } else {
@@ -553,9 +923,13 @@ export function SusdfrV2LiquidityOperation() {
       }
     } finally {
       inFlightRef.current = false;
+      submitSeqRef.current += 1;
       setInFlight(false);
     }
-  }, [address, connectedCorrectly, loadSnapshot, publicClient, walletClient]);
+    // Storage holds something this page had not checked: check it now, which locks the page if the
+    // chain has not answered for it.
+    if (storedStepChanged) void refresh();
+  }, [address, assertStoredMintUnchanged, connectedCorrectly, loadSnapshot, publicClient, refresh, walletClient]);
 
   const plan = snapshot?.plan ?? null;
   const pairAbsent = snapshot?.pair === ZERO_ADDRESS;
@@ -566,6 +940,13 @@ export function SusdfrV2LiquidityOperation() {
     plan && snapshot && snapshot.usdcBalance >= plan.usdc && snapshot.susdfrBalance >= plan.susdfr,
   );
   const routerMatches = snapshot?.routerFactory.toLowerCase() === V2_FACTORY.toLowerCase();
+  // The stored hash this page is locked on, which only the operator can release by discarding it.
+  const lockedHash =
+    !inFlight && !loading && walletMatches && address && (status.phase === "unknown" || status.phase === "pending")
+      ? status.hash
+      : null;
+  const discardable = Boolean(lockedHash && address && isStoredMintHash(address, lockedHash));
+  const lockedRecordedAt = discardable && address ? storedRecordedAt(address) : undefined;
   const busy = loading || !["idle", "success", "error"].includes(status.phase);
   const impliedPrice = useMemo(() => {
     if (!plan || plan.susdfr === 0n) return null;
@@ -718,6 +1099,21 @@ export function SusdfrV2LiquidityOperation() {
       </section>
 
       <StatusLine status={status} />
+      {lockedHash && discardable ? (
+        <LiquidityDiscardControl
+          key={lockedHash}
+          hash={lockedHash}
+          explorerUrl={transactionUrl(lockedHash)}
+          onDiscard={() => discardStoredRecord(lockedHash)}
+          recordedAt={lockedRecordedAt}
+          awaitingReceipt={status.phase === "pending"}
+        />
+      ) : null}
+      <LiquidityDiscardedList
+        storagePrefix={STORAGE_KEY_PREFIX}
+        owner={walletMatches ? address : undefined}
+        explorerBaseUrl={EXPLORER_BASE_URL}
+      />
 
       <div className="mt-6 rounded-card border border-line bg-card p-5 text-[12.5px] leading-relaxed text-ink-faint">
         <p>Factory {shortAddress(V2_FACTORY)} · Router {shortAddress(V2_ROUTER)} · transaction gas limit {V2_ADD_LIQUIDITY_GAS.toLocaleString("en-US")}.</p>

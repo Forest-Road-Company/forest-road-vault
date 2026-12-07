@@ -592,7 +592,7 @@ describe("Round 1 UI regressions (BscRedeemRequest C-04, BasePositionPanel, Sola
     fireEvent.click(screen.getByRole("button", {name: "Connect Devnet"}));
     await waitFor(() => {
       expect(screen.getByTestId("r4-pubkey").textContent).toBe("none");
-      expect(screen.getByTestId("r4-err").textContent).toMatch(/public key/i);
+      expect(screen.getByTestId("r4-err").textContent).toMatch(/Solana Mainnet/i);
     });
 
     // Sol L1 & M2: Mainnet connects, signAndSendTransaction normalizes plain-object error, and props.chains off-mainnet disconnects
