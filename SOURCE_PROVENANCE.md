@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 7 December 2026 Access Control Matrix Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `docs/access-control-matrix.md` | `8d44bbf2ca58f067f358b61641e4949e3dab7eb0` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `0` transformations) refreshing the generated contract method/role matrix from `25` to `28` modules (including Stage 2 `ClaimBridge`, `DefaultManager`, `PointsModule`, `ReserveManager`, and `SUSDfr` methods). Operational keepers (`yn-checkpoint-keeper/` and existing keepers) remain withheld. |
+
 ## 7 December 2026 Website `/api/rpc` Secondary RPC Failover Sync
 
 | Surface | Private Source Commit | Scope & Transformation |
