@@ -30,7 +30,10 @@ library ReserveAccrualServiceLib {
         s.busy = true;
         AccrualLoans.LifecycleWork memory work = s.loans.serviceDormant(id, ReserveAccrualStorageLib.now64());
         capitalized = work.capitalized;
-        if (work.nextDue != 0 && work.nextDue > ClaimBridge(s.modules.bridge).facility(id).nextPaymentDue) {
+        AccrualLoans.Loan storage loan = s.loans.loans[id];
+        if (loan.mixed && work.previousDue != 0) {
+            IAccrualBridge(s.modules.bridge).setAccruedPaymentDue(id, work.nextDue);
+        } else if (work.nextDue != 0 && work.nextDue > ClaimBridge(s.modules.bridge).facility(id).nextPaymentDue) {
             IAccrualBridge(s.modules.bridge).setAccruedPaymentDue(id, work.nextDue);
         }
         if (work.stopped) {

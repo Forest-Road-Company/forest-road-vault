@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SettlementLiquidityLib} from "./SettlementLiquidityLib.sol";
+import {ReserveStorageLib} from "./ReserveStorageLib.sol";
 import {ReserveManager} from "../ReserveManager.sol";
 import {IReserveManager} from "../interfaces/IReserveManager.sol";
 import {IReserveLossAbsorber} from "../interfaces/IReserveLossAbsorber.sol";
@@ -35,6 +37,9 @@ library ReserveCascadeLib {
         // Recognition lowers backing first. Every subsequent burn is checked as a precise,
         // non-worsening reduction of the now-visible deficit by MintRedeemController.
         $.idleUSDCUnits -= nativeUnits;
+        SettlementLiquidityLib.outflow(
+            ReserveStorageLib.normalize(nativeUnits), ReserveStorageLib.normalize($.idleUSDCUnits)
+        );
         emit IReserveManager.ReserveLossRecognized(
             $.activeReserveLossIncidentId, backingReduction, surplusAbsorbed, supplyReductionRequired
         );

@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ClaimBridge} from "../../src/ClaimBridge.sol";
+import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 
@@ -59,6 +60,30 @@ contract CreditLayerFlowTest is CreditLayerFixture {
         curator.withdrawFirstLoss(FILM, 1_000_000e18);
         assertEq(usdfr.balanceOf(anchorCurator), 1_000_000e18, "curator made whole");
         assertTrue(controller.backingInvariantHolds());
+    }
+
+    function test_fundingRechecksRecipientAfterOriginationAndBeforeUSDCLeaves() public {
+        uint256 principal = 100_000e18;
+        _mintUSDfrTo(alice, principal);
+        uint256 id = _originateFilm(BORROWER_1, STATE_GA, principal);
+        uint256 reserveBalance = usdc.balanceOf(address(reserves));
+        uint256 borrowerBalance = usdc.balanceOf(borrower);
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(borrower, false);
+        vm.expectRevert(abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_RecipientNotAllowed.selector, borrower));
+        _fundFacility(id, principal);
+
+        assertEq(uint8(bridge.facility(id).state), uint8(ClaimBridge.LoanState.Pending));
+        assertEq(reserves.deployedTo(id), 0);
+        assertEq(usdc.balanceOf(address(reserves)), reserveBalance);
+        assertEq(usdc.balanceOf(borrower), borrowerBalance);
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(borrower, true);
+        _fundFacility(id, principal);
+        assertEq(uint8(bridge.facility(id).state), uint8(ClaimBridge.LoanState.Active));
+        assertEq(usdc.balanceOf(borrower), borrowerBalance + 98_000e6);
     }
 
     /// @notice Default → acceleration → partial recovery via waterfall → shortfall
@@ -163,8 +188,9 @@ contract CreditLayerFlowTest is CreditLayerFixture {
         queue.requestRedeem(shares);
         vm.stopPrank();
 
-        uint256 firstBudget = queue.availableLiquidity();
+        assertEq(queue.availableLiquidity(), 0, "new primary cash has not completed its seasoning");
         vm.warp(queue.eligibleToSettleAt(0));
+        uint256 firstBudget = queue.availableLiquidity();
         queue.closeEpoch(10);
         (, uint256 remaining, uint256 claimable,,) = queue.request(0);
         // idle stables = 1M in - 882k out (900k principal net of 18k fee retained @ 2% OID)

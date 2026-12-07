@@ -28,6 +28,7 @@ import {
   type VerifiedBaseBuyCctpMessage,
 } from "@/lib/baseBridge";
 import {
+  clearBaseBuyPendingEthTx,
   removeBaseBuyRecord,
   removeBaseRedeemRecord,
   saveBaseBuyRecord,
@@ -382,6 +383,9 @@ export function BaseBuyTracker({
           allowedComposers={allowedComposers}
           active={active}
           onUpdate={(updated) => onRecordsChange(saveBaseBuyRecord(updated))}
+          onClearPending={(txHash, expectedPendingHash) =>
+            onRecordsChange(clearBaseBuyPendingEthTx(owner, txHash, expectedPendingHash))
+          }
           onRemove={() => onRecordsChange(removeBaseBuyRecord(owner, record.txHash))}
           onBusyChange={(busy) => setChildBusy((prev) => ({...prev, [record.txHash]: busy}))}
         />
@@ -473,6 +477,7 @@ function BaseBuyRecordCard({
   allowedComposers,
   active,
   onUpdate,
+  onClearPending,
   onRemove,
   onBusyChange,
 }: {
@@ -481,6 +486,7 @@ function BaseBuyRecordCard({
   allowedComposers: readonly Address[];
   active: boolean;
   onUpdate: (next: BaseBuyJournalRecord) => void;
+  onClearPending: (txHash: Hex, expectedPendingHash?: Hex) => void;
   onRemove: () => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -804,6 +810,7 @@ function BaseBuyRecordCard({
   const lastTargetRef = useRef<Address | null>(targetComposer);
   const submittedPendingRef = useRef<Hex | null>(null);
   const onUpdateRef = useRef(onUpdate);
+  const onClearPendingRef = useRef(onClearPending);
   const latestMetaRef = useRef({
     record,
     effectiveRoute,
@@ -813,8 +820,9 @@ function BaseBuyRecordCard({
   });
   useEffect(() => {
     onUpdateRef.current = onUpdate;
+    onClearPendingRef.current = onClearPending;
     latestMetaRef.current = {record, effectiveRoute, effectiveAmountUsdc, deadlineSec, targetComposer};
-  }, [onUpdate, record, effectiveRoute, effectiveAmountUsdc, deadlineSec, targetComposer]);
+  }, [onUpdate, onClearPending, record, effectiveRoute, effectiveAmountUsdc, deadlineSec, targetComposer]);
 
   useEffect(() => {
     if (
@@ -867,10 +875,7 @@ function BaseBuyRecordCard({
         rec.pendingEthTxHash &&
         rec.pendingEthTxHash.toLowerCase() === failedHash.toLowerCase()
       ) {
-        const {pendingEthTxHash: _pHash, pendingEthAction: _pAct, ...clean} = rec;
-        void _pHash;
-        void _pAct;
-        onUpdateRef.current(clean);
+        onClearPendingRef.current(rec.txHash, failedHash);
       }
     }
   }, [ethFlow.status]);
@@ -918,7 +923,7 @@ function BaseBuyRecordCard({
         void _pHash;
         void _pAct;
         if (receiptStatus === "reverted") {
-          onUpdateRef.current(clean);
+          onClearPendingRef.current(rec.txHash, pendingHash);
           return;
         }
         if (receiptStatus === "success" && ethConsumed) {
@@ -935,10 +940,15 @@ function BaseBuyRecordCard({
           return;
         }
         if (receiptStatus === "not-found" && ethConsumed) {
-          onUpdateRef.current(clean);
+          onClearPendingRef.current(rec.txHash, pendingHash);
           return;
         }
-        if ((receiptStatus === "error" || receiptStatus === "unknown") && attempt < MAX_RETRIES) {
+        // CRV-FC5-11: Also retry initial `"not-found"` mempool receipts when `!ethConsumed` so a
+        // pending mempool tx that subsequently confirms or reverts is detected cleanly.
+        if (
+          (receiptStatus === "error" || receiptStatus === "unknown" || (receiptStatus === "not-found" && !ethConsumed)) &&
+          attempt < MAX_RETRIES
+        ) {
           retryTimer = window.setTimeout(() => verify(attempt + 1), 6_000);
         }
       });

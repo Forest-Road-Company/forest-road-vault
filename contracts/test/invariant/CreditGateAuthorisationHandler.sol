@@ -18,6 +18,8 @@ import {SUSDfr} from "../../src/sUSDfr.sol";
 import {USDfr} from "../../src/USDfr.sol";
 import {WaterfallEngine} from "../../src/WaterfallEngine.sol";
 import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
+import {IsUSDfr} from "../../src/interfaces/IsUSDfr.sol";
+import {IReserveManager} from "../../src/interfaces/IReserveManager.sol";
 import {IWaterfallEngine} from "../../src/interfaces/IWaterfallEngine.sol";
 import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
 import {Config} from "../../src/libraries/Config.sol";
@@ -135,7 +137,8 @@ contract CreditGateAuthorisationHandler is GuardProbe {
     bytes32 internal constant S1 = keccak256("inv-authz-US-GA");
     bytes32 internal constant S2 = keccak256("inv-authz-US-NV");
 
-    uint256 internal constant PROBE_COUNT = 29;
+    // VD-02: include the monitored settlement initializer as a real unauthorized call.
+    uint256 internal constant PROBE_COUNT = 30;
 
     /// @dev `PausableUpgradeable.EnforcedPause()`. Modelled explicitly rather than skipping
     ///      paused originations, so `tryOriginate` ALWAYS reaches the contract and the
@@ -312,6 +315,20 @@ contract CreditGateAuthorisationHandler is GuardProbe {
     uint256 public ghostCascadeProbedOk;
     uint256 public ghostCascadeBlocked; // bug bucket
     uint256 public ghostCascadeNotApplicable;
+    uint256 public ghostUnresolvedExitChecks;
+    uint256 public ghostUnresolvedExitFailures; // bug bucket: admitted exit, wrong error or nonzero maximum
+    /// @dev FG-03 reach ghost: freeze probes that ran while the queue actually held escrowed shares,
+    ///      the only state in which a missing max-view risk check yields a positive exit capacity.
+    uint256 public ghostFundedQueueFreezeChecks;
+    /// @dev FG-03 reach ghost: `escrowBeforeMark` calls that escrowed shares and then saw a mark stand.
+    uint256 public ghostEscrowBeforeMarkReached;
+    uint256 public ghostSettleProbesNeedingResolution;
+    uint256 public ghostResolutionCandidates;
+    uint256 public ghostVerifiedResolutions;
+    uint256 public ghostIncompleteResolutions; // bug bucket
+    uint256 public ghostOracleUnpauses;
+    uint256 public ghostCascadeBeforeResolution;
+    uint256 public ghostCascadeWithUnresolvedRisk;
     bytes4 public ghostLastMintBlockSelector;
     bytes4 public ghostLastRedeemBlockSelector;
     bytes4 public ghostLastSettleBlockSelector;
@@ -1120,6 +1137,83 @@ contract CreditGateAuthorisationHandler is GuardProbe {
     }
 
     // =====================================================================
+    //  ACTION 19, FG-03: escrow queue shares BEFORE a mark becomes unresolved
+    // =====================================================================
+
+    /// @notice Escrows a.user's shares in the queue, then (after the facility's grace) a
+    ///         bystander marks a funded film facility past due, then runs the freeze probe.
+    /// @dev `permissionlessAndProbeLiveness` can only reach a funded queue under a mark through
+    ///      a long chance sequence (origination, funding, ~60 days of warps, mode-5 mark), which
+    ///      the stateful campaign never produced (r4-regression FG-03). This action makes the
+    ///      region one selection away, so a missing `maxRedeem`/`maxWithdraw` risk check is
+    ///      caught by the campaign itself, not only by deterministic seeds.
+    function escrowBeforeMark(uint256 seed) external {
+        callCount++;
+        if (w.vault.paused() || w.queue.paused()) return;
+        // 1. escrow: deposit (minting if needed) and queue a redemption
+        if (w.usdfr.balanceOf(a.user) < 1e18 && !w.controller.paused()) _giveAndMintUSDfr(a.user, 20_000e6);
+        uint256 bal = w.usdfr.balanceOf(a.user);
+        vm.startPrank(a.user);
+        if (bal >= 1e18) {
+            w.usdfr.approve(address(w.vault), bal / 2);
+            (bool deposited,) = address(w.vault).call(abi.encodeCall(SUSDfr.deposit, (bal / 2, a.user)));
+            deposited;
+        }
+        uint256 sh = w.vault.balanceOf(a.user) / 4;
+        bool escrowed;
+        if (sh != 0) {
+            w.vault.approve(address(w.queue), sh);
+            (escrowed,) = address(w.queue).call(abi.encodeCall(RedemptionQueue.requestRedeem, (sh)));
+        }
+        vm.stopPrank();
+        // 2. a funded film facility (fund a pending one when none is active)
+        uint256 id = _activeFilm(seed);
+        if (id == 0) return;
+        // 3. its first markable second, then a bystander's permissionless mark
+        ClaimBridge.Facility memory f = w.bridge.facility(id);
+        uint256 at = uint256(f.nextPaymentDue) + w.defaultManager.graceWindow(f.classId) + 1;
+        if (at > block.timestamp) vm.warp(at);
+        vm.prank(a.outsider);
+        (bool marked,) = address(w.defaultManager).call(abi.encodeCall(DefaultManager.markPastDue, (id)));
+        marked;
+        if (escrowed && w.vault.unresolvedPastDueExposure() != 0 && w.vault.balanceOf(address(w.queue)) != 0) {
+            ghostEscrowBeforeMarkReached++;
+        }
+        // 4. the hold must refuse every exit with the exact risk error
+        (uint256 checks, uint256 failures) = _probeUnresolvedExits();
+        ghostUnresolvedExitChecks += checks;
+        ghostUnresolvedExitFailures += failures;
+    }
+
+    function _activeFilm(uint256 seed) private returns (uint256) {
+        uint256 n = mintedIds.length;
+        for (uint256 pass; pass < 2; ++pass) {
+            for (uint256 i; i < n; ++i) {
+                uint256 id = mintedIds[(seed % n + i) % n];
+                FacRec storage f = facs[id];
+                if (f.classId != CLASS_FILM) continue;
+                if (f.state == FacState.Active) return id;
+                if (pass == 1 && f.state == FacState.Pending) {
+                    _fundFacility(id);
+                    if (f.state == FacState.Active) return id;
+                }
+            }
+        }
+        // None live: originate a small film facility through the modelled path, then fund it.
+        if (w.bridge.paused() || w.oracle.paused()) return 0;
+        for (uint256 k; k < 3; ++k) {
+            uint256 next = w.bridge.totalOriginated() + 1;
+            _plan(CLASS_FILM, _borrowerOf(seed % 3 + k), k % 2 == 0 ? S2 : S1, 20_000e18);
+            _satisfyFullGate(next, true);
+            _originateNow();
+            if (facs[next].state != FacState.Pending) continue;
+            _fundFacility(next);
+            if (facs[next].state == FacState.Active) return next;
+        }
+        return 0;
+    }
+
+    // =====================================================================
     //  ACTION 15 — liveness under permissionless-only pressure (INV-21)
     // =====================================================================
 
@@ -1128,54 +1222,57 @@ contract CreditGateAuthorisationHandler is GuardProbe {
     /// @dev The probe runs inside `vm.snapshotState()` / `vm.revertToState()`, so the
     ///      protocol state the campaign built is not disturbed by the probe itself. Results
     ///      are held on the stack across the revert and written to storage afterwards.
-    ///      "Reachable" is deliberately generous: the probe is allowed to bring capital and
-    ///      to let time pass, because INV-21 is about PERMANENT disablement, not about an
-    ///      instantaneous liquidity or cooldown condition. Governance pausing is excluded by
-    ///      the invariant's own wording, so a paused module skips its probe rather than
-    ///      reporting a violation.
+    ///      Owner ruling, 13 November 2026: verified cure/default is a lawful recovery from
+    ///      the LMV-09 hold. Record every privileged resolution separately, prove exits refuse
+    ///      before resolution, and probe the cascade in its own original-state snapshot.
+    ///      Each path has an independent snapshot; settlement cannot repair another probe.
     function permissionlessAndProbeLiveness(uint256 seed) public {
         _permissionlessAction(seed);
         ghostPermissionlessActions++;
 
-        uint256 savedTime = block.timestamp;
-        uint256 snap = vm.snapshotState();
-        uint8 mintRes = _probeMint();
-        bytes4 mintSel = lastProbeSelector;
-        uint8 redeemRes = _probeRedeem();
-        bytes4 redeemSel = lastProbeSelector;
-        uint8 settleRes = _probeSettle();
-        bytes4 settleSel = lastProbeSelector;
-        uint8 cascadeRes = _probeCascade();
-        bytes4 cascadeSel = lastProbeSelector;
-        vm.revertToState(snap);
-        // belt and braces: the probe is allowed to warp, and the campaign must not inherit it
-        vm.warp(savedTime);
+        bool unresolved = w.vault.unresolvedPastDueExposure() != 0;
+        Probe memory cascade = _isolatedProbe(3);
+        (uint256 freezeChecks, uint256 freezeFailures) = _probeUnresolvedExits();
+        Probe memory mint = _isolatedProbe(0);
+        Probe memory redeem = _isolatedProbe(1);
+        Probe memory settle = _isolatedProbe(2);
 
         // storage writes happen AFTER the revert so they survive it
         ghostLivenessProbes++;
-        if (mintRes == 1) {
+        ghostUnresolvedExitChecks += freezeChecks;
+        ghostUnresolvedExitFailures += freezeFailures;
+        ghostResolutionCandidates += settle.candidates;
+        ghostVerifiedResolutions += settle.resolved;
+        if (settle.candidates != 0) ghostSettleProbesNeedingResolution++;
+        if (settle.resolved != settle.candidates) ghostIncompleteResolutions++;
+        if (settle.oracleUnpaused) ghostOracleUnpauses++;
+        if (mint.result == 1) {
             ghostMintProbedOk++;
-        } else if (mintRes == 2) {
+        } else if (mint.result == 2) {
             ghostMintBlocked++;
-            ghostLastMintBlockSelector = mintSel;
+            ghostLastMintBlockSelector = mint.failure;
         }
-        if (redeemRes == 1) {
+        if (redeem.result == 1) {
             ghostRedeemProbedOk++;
-        } else if (redeemRes == 2) {
+        } else if (redeem.result == 2) {
             ghostRedeemBlocked++;
-            ghostLastRedeemBlockSelector = redeemSel;
+            ghostLastRedeemBlockSelector = redeem.failure;
         }
-        if (settleRes == 1) {
+        if (settle.result == 1) {
             ghostSettleProbedOk++;
-        } else if (settleRes == 2) {
+        } else if (settle.result == 2) {
             ghostSettleBlocked++;
-            ghostLastSettleBlockSelector = settleSel;
+            ghostLastSettleBlockSelector = settle.failure;
         }
-        if (cascadeRes == 1) {
+        if (cascade.result != 0) {
+            ghostCascadeBeforeResolution++;
+            if (unresolved) ghostCascadeWithUnresolvedRisk++;
+        }
+        if (cascade.result == 1) {
             ghostCascadeProbedOk++;
-        } else if (cascadeRes == 2) {
+        } else if (cascade.result == 2) {
             ghostCascadeBlocked++;
-            ghostLastCascadeBlockSelector = cascadeSel;
+            ghostLastCascadeBlockSelector = cascade.failure;
         } else {
             ghostCascadeNotApplicable++;
         }
@@ -1185,6 +1282,66 @@ contract CreditGateAuthorisationHandler is GuardProbe {
     /// @dev Scratch slot for the selector of the last probe failure. Written inside the
     ///      snapshot and therefore rolled back; the value is carried out on the stack.
     bytes4 internal lastProbeSelector;
+
+    struct Probe {
+        uint8 result;
+        bytes4 failure;
+        uint256 candidates;
+        uint256 resolved;
+        bool oracleUnpaused;
+    }
+
+    uint256 private probeResolutionCandidates;
+    uint256 private probeVerifiedResolutions;
+    bool private probeOracleUnpaused;
+
+    function _isolatedProbe(uint8 kind) private returns (Probe memory p) {
+        uint256 savedTime = block.timestamp;
+        uint256 snap = vm.snapshotState();
+        lastProbeSelector = bytes4(0);
+        if (kind == 0) p.result = _probeMint();
+        else if (kind == 1) p.result = _probeRedeem();
+        else if (kind == 2) p.result = _probeSettle();
+        else p.result = _probeCascade();
+        p.failure = lastProbeSelector;
+        p.candidates = probeResolutionCandidates;
+        p.resolved = probeVerifiedResolutions;
+        p.oracleUnpaused = probeOracleUnpaused;
+        assertTrue(vm.revertToStateAndDelete(snap), "liveness probe rollback failed");
+        vm.warp(savedTime);
+    }
+
+    /// @dev Exercise all share-destroying entrances before servicing. The gate must be the
+    ///      actual rejection, including its exposure argument; a balance or role error fails.
+    function _probeUnresolvedExits() private returns (uint256 checks, uint256 failures) {
+        uint256 exposure = w.vault.unresolvedPastDueExposure();
+        if (exposure == 0) return (0, 0);
+        // Counted before the snapshot so the increment survives the rollback below.
+        if (w.vault.balanceOf(address(w.queue)) != 0) ghostFundedQueueFreezeChecks++;
+        uint256 snap = vm.snapshotState();
+        bytes32 expected = keccak256(abi.encodeWithSelector(IsUSDfr.SUSDfr_UnresolvedPastDue.selector, exposure));
+        vm.prank(address(w.queue));
+        (bool ok, bytes memory ret) = address(w.vault).call(abi.encodeCall(SUSDfr.redeem, (1, a.user, a.user)));
+        checks++;
+        if (ok || keccak256(ret) != expected) failures++;
+        vm.prank(address(w.queue));
+        (ok, ret) = address(w.vault).call(abi.encodeCall(SUSDfr.withdraw, (1, a.user, a.user)));
+        checks++;
+        if (ok || keccak256(ret) != expected) failures++;
+        if (!w.queue.paused()) {
+            (ok, ret) = address(w.queue).call(abi.encodeCall(RedemptionQueue.closeEpoch, (1)));
+            checks++;
+            if (ok || keccak256(ret) != expected) failures++;
+        }
+        checks += 2;
+        // PG-03: ordinary users always receive zero because exits are queue-only. Probe
+        // the authorized queue so bypassing the risk check can produce a positive limit.
+        vm.prank(address(w.queue));
+        if (w.vault.maxRedeem(address(w.queue)) != 0) failures++;
+        vm.prank(address(w.queue));
+        if (w.vault.maxWithdraw(address(w.queue)) != 0) failures++;
+        assertTrue(vm.revertToStateAndDelete(snap), "freeze probe rollback failed");
+    }
 
     function _permissionlessAction(uint256 seed) private {
         uint256 mode = seed % 6;
@@ -1263,12 +1420,40 @@ contract CreditGateAuthorisationHandler is GuardProbe {
 
     function _probeSettle() private returns (uint8) {
         if (w.queue.paused() || w.vault.paused()) return 0;
-        // legal transitions the probe is allowed to make: bring liquidity, let time pass.
+        // Legal recovery transitions: supply capital, wait, resolve marks with verified servicing.
         if (_probeMint() == 2) return 2;
         uint256 wait = uint256(w.queue.redeemCooldown()) + 2 days;
         uint64 endsAt = w.queue.epochEndsAt();
         if (endsAt > block.timestamp + wait) wait = uint256(endsAt) - block.timestamp + 1;
         vm.warp(block.timestamp + wait);
+        // LMV-09 deliberately holds share-destroying exits until verified cure/default.
+        // This is a reachability probe, so resolve each live mark using the real attestation
+        // quorum and servicer role. permissionlessAndProbeLiveness reverts these changes;
+        // the fuzzer's original mark and loan state must remain intact outside the probe.
+        // Governance pausing is outside INV-21. Resume the oracle using its actual guardian
+        // role inside this reverted probe so the required attestation can be issued.
+        for (uint256 i; i < mintedIds.length; ++i) {
+            if (w.defaultManager.pastDueContribution(mintedIds[i]) != 0) probeResolutionCandidates++;
+        }
+        if (probeResolutionCandidates != 0 && w.oracle.paused()) {
+            vm.prank(a.guardian);
+            w.oracle.unpause();
+            probeOracleUnpaused = true;
+        }
+        for (uint256 i; i < mintedIds.length; ++i) {
+            uint256 id = mintedIds[i];
+            if (w.defaultManager.pastDueContribution(id) == 0) continue;
+            _declareDefaultOn(id);
+            if (
+                w.defaultManager.pastDueContribution(id) == 0
+                    && w.bridge.facility(id).state == ClaimBridge.LoanState.Defaulted
+            ) probeVerifiedResolutions++;
+        }
+        uint256 unresolved = w.vault.unresolvedPastDueExposure();
+        if (unresolved != 0) {
+            lastProbeSelector = IsUSDfr.SUSDfr_UnresolvedPastDue.selector;
+            return 2;
+        }
         (bool ok, bytes memory ret) = address(w.queue).call(abi.encodeCall(RedemptionQueue.closeEpoch, (5)));
         if (ok) return 1;
         lastProbeSelector = _selectorOf(ret);
@@ -1880,6 +2065,13 @@ contract CreditGateAuthorisationHandler is GuardProbe {
         }
         if (idx == 27) {
             return (address(w.curator), abi.encodeCall(CuratorModule.setCuratorApproved, (CLASS_FILM, actor, true)));
+        }
+        if (idx == 28) {
+            IReserveManager.MonitoredOpening memory terms;
+            return (
+                address(w.reserves),
+                abi.encodeCall(ReserveManager.initializeMonitoredSettlementLiquidity, (terms, OFFCHAIN_REF))
+            );
         }
         return (address(w.defaultManager), abi.encodeCall(DefaultManager.setBackstop, (actor)));
     }

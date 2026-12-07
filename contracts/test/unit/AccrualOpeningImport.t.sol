@@ -97,6 +97,7 @@ contract AccrualOpeningImportTest is Test {
     uint64 private constant T = 1_900_000_000;
     uint64 private constant Q = 90 days;
     uint64 private constant CUT = T + 45 days;
+    uint64 private constant WORK_UNIT = 6 minutes;
     AccrualOpeningHarness private h;
 
     function setUp() public {
@@ -287,11 +288,11 @@ contract AccrualOpeningImportTest is Test {
 
     function test_workAdmissionFailureRollsBackTheCreditedOpeningAndIdentity() public {
         AccrualLoans.Opening memory o = _opening(true);
-        o.terms.paymentInterval = 1;
-        o.terms.nextPaymentDue = CUT + 1;
+        o.terms.paymentInterval = WORK_UNIT;
+        o.terms.nextPaymentDue = CUT + WORK_UNIT;
         o.periodStart = CUT;
         h.importOpening(1, o);
-        uint256 weight = 365 days + 4;
+        uint256 weight = uint256(365 days) / WORK_UNIT + 4;
         assertEq(h.annualWork(), weight);
         bytes32 beforeLoan = keccak256(abi.encode(h.loan(1)));
         bytes32 beforeBook = keccak256(abi.encode(h.snapshot(CUT)));

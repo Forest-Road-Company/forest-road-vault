@@ -114,11 +114,11 @@ contract SweepR3_ReliefEpisodeClock is CreditLayerFixture {
             firstMarkAt,
             "S3-F3: the re-mark must REUSE the original episode timestamp, not restart it"
         );
-        // w(10d/21d) = 5000 + 5000*10/21 = 7380 bps (integer floor); of 400,000 that is 295,200.
+        // Exact linear per-loan weight at day 10: 31/42 of 400,000, rounded upward.
         // Written as a literal, NOT recomputed from the contract's own ramp view.
         assertEq(
             defaultManager.pendingSeniorImpairment(),
-            295_200e18,
+            295_238_095_238_095_238_095_239,
             "the relief kept DECAYING across the clear; it did not reset to half weight"
         );
 
@@ -180,7 +180,7 @@ contract SweepR3_ReliefEpisodeClock is CreditLayerFixture {
         _mark(a);
         uint256 episodeA = block.timestamp;
 
-        // B's episode starts ten days later and joins a LIVE cohort: it inherits A's older clock.
+        // B starts ten days later and keeps its own payment-episode clock.
         vm.warp(block.timestamp + 10 days);
         _mark(b);
         uint256 episodeB = block.timestamp;
@@ -202,9 +202,15 @@ contract SweepR3_ReliefEpisodeClock is CreditLayerFixture {
         );
         assertLt(episodeA, episodeB, "precondition: A's episode really is the older one");
 
-        // Neither facility's relief outlives A's original ramp.
+        // A is fully weighted at its original expiry; B is only eleven days old.
         vm.warp(episodeA + RAMP);
-        assertEq(defaultManager.pendingSeniorImpairment(), 800_000e18, "full weight on the whole cohort");
+        assertEq(
+            defaultManager.pendingSeniorImpairment(),
+            704_761_904_761_904_761_904_762,
+            "each facility retains its own expiry through clear and re-mark"
+        );
+        vm.warp(episodeB + RAMP);
+        assertEq(defaultManager.pendingSeniorImpairment(), 800_000e18, "both individual ramps have expired");
     }
 
     // ── ACCEPTANCE 3: a partial repayment that does not advance the due date ──

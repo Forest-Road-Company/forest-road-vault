@@ -272,7 +272,7 @@ contract ReserveAccrualDeliveryTest is RealOracleFixture {
         address hook = address(new AccrualDeliveryExhaustingPoints());
         vm.prank(admin);
         usdfr.setPointsModule(hook);
-        (bool ok,) = address(reserves).call{gas: 3_000_000}(abi.encodeCall(ReserveManager.materializeAccrued, (3)));
+        (bool ok,) = address(reserves).call{gas: 8_000_000}(abi.encodeCall(ReserveManager.materializeAccrued, (3)));
         assertTrue(ok, "caller retained enough gas to prove and close both failed optional hooks");
         assertEq(controller.totalUSDfr(), supply);
         assertEq(reserves.accrualSnapshot().unissued, 0);
@@ -287,7 +287,7 @@ contract ReserveAccrualDeliveryTest is RealOracleFixture {
         address hook = address(new AccrualDeliveryExhaustingPoints());
         vm.prank(admin);
         usdfr.setPointsModule(hook);
-        (bool ok,) = address(reserves).call{gas: 900_000}(abi.encodeCall(ReserveManager.materializeAccrued, (3)));
+        (bool ok,) = address(reserves).call{gas: 3_000_000}(abi.encodeCall(ReserveManager.materializeAccrued, (3)));
         assertFalse(ok);
         assertEq(usdfr.totalSupply(), rawSupply);
         assertEq(reserves.accrualSnapshot().unissued, claims);

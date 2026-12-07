@@ -95,12 +95,12 @@ async function checkSolanaUsedNoncesBatch(
         res && typeof res === "object"
           ? (res as {context?: {slot?: unknown}}).context?.slot
           : undefined;
-      // CRV-FC3-06 / CRV-FC4-06: Unconditionally require a valid non-negative integer `context.slot`
-      // (even when `minSlot` is undefined) and reject any response lagging `minSlot`.
+      // CRV-FC3-06 / CRV-FC4-06 / CRV-FC5-09: Unconditionally require a strictly positive integer
+      // `context.slot` (rejecting 0 as well as missing/negative) and reject any response lagging `minSlot`.
       if (
         typeof ctxSlot !== "number" ||
         !Number.isSafeInteger(ctxSlot) ||
-        ctxSlot < 0 ||
+        ctxSlot <= 0 ||
         (minSlot !== undefined && BigInt(ctxSlot) < minSlot)
       ) {
         return new Map();
@@ -312,10 +312,11 @@ export async function GET(request: Request) {
     const rpcVerified =
       currentSolanaSlot !== undefined &&
       noncesToCheck.every((n) => ZERO_HASH_RE.test(n) || deliveredMap.has(n));
-    // R2-H05 / CRV-FC4-06: never report terminal "complete" OR "expired" while `truncated` or
-    // `pendingUnindexed` is true (additional live/complete payout chunks may still be unindexed).
+    // R2-H05 / CRV-FC4-06 / CRV-FC5-09: never report terminal "complete" OR "expired" while
+    // `truncated`, `pendingUnindexed`, or ANY parsed `"pending"` row exists (e.g. a zero-nonce
+    // `pending_confirmations` re-attestation alongside an older expired Fast row).
     const overall =
-      truncated || pendingUnindexed
+      truncated || pendingUnindexed || verified.some((m) => m.status === "pending")
         ? "pending"
         : verified.length > 0 && verified.every((m) => m.status === "complete")
           ? "complete"

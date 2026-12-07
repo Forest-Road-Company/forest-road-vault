@@ -1,0 +1,27 @@
+{
+  "sourceRoot": "docs/remediation/bsc-frv-combined-release-20261111T081523Z/rollout-project/contracts",
+  "fixtureSha256": "f31434a5c7c788cd09341c8b122e2953b3e6b3880d7f8ff5c04dd5177bc3722f",
+  "sources": [
+    {
+      "name": "DefaultAccrualLib",
+      "sourceSha256": "c7900bd86f6fbedca077a4d5cee2618ea2b197f7f139a224db0d8a1e8536658c"
+    },
+    {
+      "name": "DefaultBackstopLib",
+      "sourceSha256": "61f2e0d46fb5ae1a12f7f47aa37e8935aa209d49d379bfc7f95f5cdc510e2eb2"
+    },
+    {
+      "name": "DefaultInitLib",
+      "sourceSha256": "f570e12bec42e6e58a7f8ed6ff1e77639930a3af5e1fd0c6c5ed678e11651805"
+    },
+    {
+      "name": "DefaultLossLib",
+      "sourceSha256": "213b0ea8f10b440e45810a7822d9c7b817119cf22b17b7f866c1fc9e28f06b5f"
+    },
+    {
+      "name": "DefaultManager",
+      "sourceSha256": "7338411f6f3ee51f4114790177d6e51d49591ab298b3a9a53d6dc5243e1ad760"
+    }
+  ],
+  "note": "Exact predecessor creation bytecode with linked addresses filled in the local test; no chain writes."
+}

@@ -20,6 +20,8 @@ import {IReserveLossGovernor, IReserveLossTimelock} from "./interfaces/IReserveL
 import {IMintRedeemController} from "./interfaces/IMintRedeemController.sol";
 import {IsUSDfr} from "./interfaces/IsUSDfr.sol";
 import {LossEventIds} from "./libraries/LossEventIds.sol";
+import {LossProtectionLib} from "./libraries/LossProtectionLib.sol";
+import {SettlementLiquidityLib} from "./libraries/SettlementLiquidityLib.sol";
 import {ReserveCreditLib} from "./libraries/ReserveCreditLib.sol";
 import {ReserveCascadeLib} from "./libraries/ReserveCascadeLib.sol";
 import {ReserveIncidentLib} from "./libraries/ReserveIncidentLib.sol";
@@ -27,15 +29,18 @@ import {ReserveStorageLib} from "./libraries/ReserveStorageLib.sol";
 import {ReserveWiringLib} from "./libraries/ReserveWiringLib.sol";
 import {ReserveAccrualStorageLib} from "./libraries/ReserveAccrualStorageLib.sol";
 import {ReserveMigrationLib} from "./libraries/ReserveMigrationLib.sol";
+import {ReserveMigrationViewLib} from "./libraries/ReserveMigrationViewLib.sol";
 import {IAccrualMigration} from "./interfaces/IAccrualMigration.sol";
 import {ReserveAccrualLib} from "./libraries/ReserveAccrualLib.sol";
 import {ReserveAccrualCreditLib} from "./libraries/ReserveAccrualCreditLib.sol";
+import {ReserveAccrualLifecycleLib} from "./libraries/ReserveAccrualLifecycleLib.sol";
 import {ReserveAccrualServiceLib} from "./libraries/ReserveAccrualServiceLib.sol";
 import {ReserveAccrualViewsLib} from "./libraries/ReserveAccrualViewsLib.sol";
 import {ReserveRoundingLib} from "./libraries/ReserveRoundingLib.sol";
 import {IContinuousAccrual} from "./interfaces/IContinuousAccrual.sol";
 import {IAccrualLifecycle} from "./interfaces/IAccrualLifecycle.sol";
 import {Roles} from "./libraries/Roles.sol";
+import {BorrowerPayoutLib} from "./libraries/BorrowerPayoutLib.sol";
 
 /// @title ReserveManager — mainnet-v1 USDC treasury
 /// @notice Custodies canonical USDC and records conservatively marked deployed principal.
@@ -52,6 +57,8 @@ contract ReserveManager is
     IReserveManager
 {
     using SafeERC20 for IERC20;
+
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
 
     /// @dev Native mutations cannot overlap an accrual transition or a guarded host callback.
     modifier accrualIdle() {
@@ -135,6 +142,7 @@ contract ReserveManager is
         ) revert ReserveManager_ZeroAddress();
         uint8 decimals = IERC20Metadata(usdc_).decimals();
         if (decimals != 6) revert ReserveManager_InvalidUSDCDecimals(decimals);
+        SettlementLiquidityLib.initialize(0, 0, bytes32(0));
         __AccessControl_init();
         __Pausable_init();
         __ReentrancyGuard_init();
@@ -149,6 +157,18 @@ contract ReserveManager is
     }
 
     /// @inheritdoc IReserveManager
+    function setBorrowerPayoutRegistry(address registry) external accrualIdle onlyRole(DEFAULT_ADMIN_ROLE) {
+        // The library returns the bound address only to keep the delegatecall compact. Binding
+        // either validates, stores and emits, or reverts; the host has no second value to check.
+        BorrowerPayoutLib.bind(registry);
+    }
+
+    /// @inheritdoc IReserveManager
+    function borrowerPayoutRegistry() external view returns (address) {
+        return BorrowerPayoutLib.registry();
+    }
+
+    /// @inheritdoc IReserveManager
     function depositUSDC(address from, uint256 amount)
         external
         accrualIdle
@@ -159,17 +179,7 @@ contract ReserveManager is
         if (!hasRole(Roles.CONTROLLER_ROLE, msg.sender) && !hasRole(Roles.CREDIT_ROLE, msg.sender)) {
             revert ReserveManager_NotDepositor(msg.sender);
         }
-        if (from == address(0)) revert ReserveManager_ZeroAddress();
-        if (amount == 0) revert ReserveManager_ZeroAmount();
-        ReserveStorage storage $ = _storage();
-        uint256 beforeBalance = $.usdcToken.balanceOf(address(this));
-        $.usdcToken.safeTransferFrom(from, address(this), amount);
-        uint256 received = $.usdcToken.balanceOf(address(this)) - beforeBalance;
-        if (received == 0) revert ReserveManager_NoValueReceived();
-        if (received != amount) revert ReserveManager_UnexpectedUSDCReceipt(amount, received);
-        $.idleUSDCUnits += received;
-        credited = ReserveStorageLib.normalize(received);
-        emit USDCDeposited(from, amount, credited);
+        return ReserveCreditLib.deposit(_storage(), from, amount, hasRole(Roles.CONTROLLER_ROLE, msg.sender));
     }
 
     /// @inheritdoc IReserveManager
@@ -434,7 +444,7 @@ contract ReserveManager is
         accrualIdle
         onlyRole(Roles.CREDIT_ROLE)
     {
-        if (ReserveAccrualStorageLib.state().enabled) ReserveAccrualCreditLib.writeDown(facilityId, amount);
+        if (ReserveAccrualStorageLib.state().enabled) ReserveAccrualLifecycleLib.writeDown(facilityId, amount);
         ReserveCreditLib.writeDown(_storage(), facilityId, amount);
     }
 
@@ -496,7 +506,49 @@ contract ReserveManager is
         _unpause();
     }
 
+    /// @notice Actual junior protection consumed by fractional facility write-offs.
+    /// @dev Custody incidents do not enter this loan-specific fee-basis record.
+    function cumulativeProtectedCapital() external view returns (uint256) {
+        return LossProtectionLib.cumulative();
+    }
+
     /// @inheritdoc IReserveManager
+    function settlementLiquidity() external view returns (uint256) {
+        return SettlementLiquidityLib.available(ReserveStorageLib.normalize(_storage().idleUSDCUnits));
+    }
+
+    /// @inheritdoc IReserveManager
+    function settlementLiquidityStatus() external view returns (bool initialized, uint256 eligible) {
+        return SettlementLiquidityLib.status(ReserveStorageLib.normalize(_storage().idleUSDCUnits));
+    }
+
+    /// @inheritdoc IReserveManager
+    function initializeSettlementLiquidity(uint256 openingAssets, bytes32 evidenceHash)
+        external
+        accrualIdle
+        onlyRole(DEFAULT_ADMIN_ROLE)
+        nonReentrant
+    {
+        if (evidenceHash == bytes32(0)) revert ReserveManager_ZeroEvidenceHash();
+        SettlementLiquidityLib.initializeLegacy(
+            openingAssets, ReserveStorageLib.normalize(_storage().idleUSDCUnits), evidenceHash
+        );
+    }
+
+    /// @inheritdoc IReserveManager
+    function initializeMonitoredSettlementLiquidity(MonitoredOpening calldata terms, bytes32 evidenceHash)
+        external
+        accrualIdle
+        onlyRole(DEFAULT_ADMIN_ROLE)
+        nonReentrant
+    {
+        if (evidenceHash == bytes32(0)) revert ReserveManager_ZeroEvidenceHash();
+        uint256 credit = SettlementLiquidityLib.initializeMonitored(
+            terms, ReserveStorageLib.normalize(_storage().idleUSDCUnits), evidenceHash
+        );
+        if (credit != 0) LossProtectionLib.record(credit);
+    }
+
     function idleReserve() external view returns (uint256) {
         return ReserveStorageLib.normalize(_storage().idleUSDCUnits);
     }
@@ -534,16 +586,7 @@ contract ReserveManager is
     /// @notice Pulls exact USDC from a recapitalizing funder and records only what arrived.
     ///         This cannot credit pre-existing surplus; that remains arm-bound recovery.
     function recapitalize(uint256 amount) external accrualIdle nonReentrant returns (uint256 credited) {
-        if (amount == 0) revert ReserveManager_ZeroAmount();
-        ReserveStorage storage $ = _storage();
-        uint256 beforeBalance = $.usdcToken.balanceOf(address(this));
-        $.usdcToken.safeTransferFrom(msg.sender, address(this), amount);
-        uint256 received = $.usdcToken.balanceOf(address(this)) - beforeBalance;
-        if (received == 0) revert ReserveManager_NoValueReceived();
-        if (received != amount) revert ReserveManager_UnexpectedUSDCReceipt(amount, received);
-        $.idleUSDCUnits += received;
-        credited = ReserveStorageLib.normalize(received);
-        emit Recapitalized(msg.sender, received, credited, _backingValue($), $.reserveDeficit);
+        return ReserveCreditLib.recapitalize(_storage(), amount);
     }
 
     /// @notice Compatibility view for the historical exit-prepayment cascade ledger.
@@ -598,6 +641,20 @@ contract ReserveManager is
         ReserveAccrualLib.enable(_storage());
     }
 
+    /// @notice The bound bridge atomically enables admission of authenticated mixed facilities.
+    function enableMixedInterest() external nonReentrant {
+        ReserveAccrualLib.enableMixedInterest();
+    }
+
+    function mixedInterestEnabled() external view returns (bool) {
+        return ReserveAccrualStorageLib.state().mixedInterestEnabled;
+    }
+
+    /// @notice Exact cross-module version used by activation and downgrade checks.
+    function mixedInterestVersion() external pure returns (bytes32) {
+        return _MIXED_INTEREST_VERSION;
+    }
+
     /// @notice Executes one governed opening-import preparation step.
     /// @dev The complete step encoding is defined by IAccrualMigration.
     function prepareContinuousAccrualMigration(bytes calldata step)
@@ -610,7 +667,7 @@ contract ReserveManager is
 
     /// @notice Constant-time status for the frozen roster; a partial book is never quoted here.
     function accrualMigration() external view returns (IAccrualMigration.Progress memory) {
-        _returnEncodedView(ReserveMigrationLib.progressData());
+        _returnEncodedView(ReserveMigrationViewLib.progressData());
     }
 
     /// @notice The bound waterfall synchronizes its fee rate and destination prospectively.
@@ -701,32 +758,45 @@ contract ReserveManager is
         whenNotPaused
         returns (uint256 outstanding)
     {
-        return ReserveAccrualCreditLib.repay(_storage(), facilityId, payer, principal, interest);
+        return ReserveAccrualLifecycleLib.repay(_storage(), facilityId, payer, principal, interest);
     }
 
     /// @notice Releases the finite active-book slot after full repayment/loss and all native risk hooks.
     function retireAccruedLoan(uint256 facilityId) external nonReentrant {
-        ReserveAccrualCreditLib.retire(_storage(), facilityId);
+        ReserveAccrualLifecycleLib.retire(_storage(), facilityId);
     }
 
     /// @notice The bridge forwards a consumed signed amendment, effective only from this block.
     function amendAccruingLoan(uint256 facilityId, IAccrualLifecycle.Terms calldata terms) external nonReentrant {
-        ReserveAccrualCreditLib.amend(_storage(), facilityId, terms);
+        ReserveAccrualLifecycleLib.amend(_storage(), facilityId, terms);
+    }
+
+    /// @notice The bridge forwards one consumed amendment covering both prospective interest legs.
+    function amendMixedAccruingLoan(uint256 facilityId, IAccrualLifecycle.MixedTerms calldata terms)
+        external
+        nonReentrant
+    {
+        ReserveAccrualLifecycleLib.amendMixed(_storage(), facilityId, terms);
     }
 
     /// @notice The bound default manager closes the full earned claim before declaring default.
     function stopAccruingLoan(uint256 facilityId) external nonReentrant {
-        ReserveAccrualCreditLib.stop(_storage(), facilityId);
+        ReserveAccrualLifecycleLib.stop(_storage(), facilityId);
     }
 
     /// @notice The default manager controls growing past-due cohort membership.
     function setAccrualPastDue(uint256 facilityId, bool marked) external nonReentrant {
-        ReserveAccrualCreditLib.setPastDue(facilityId, marked);
+        ReserveAccrualLifecycleLib.setPastDue(facilityId, marked);
     }
 
     /// @notice Canonical debt disclosure; reserve backing continues to use its streamed carrier.
     function accruedDebt(uint256 facilityId) external view returns (IAccrualLifecycle.Debt memory) {
         _returnEncodedView(ReserveAccrualViewsLib.debt(facilityId));
+    }
+
+    /// @notice Current unpaid interest split by the exact cash-pay and PIK settlement legs.
+    function accruedInterestLegs(uint256 facilityId) external view returns (IAccrualLifecycle.InterestLegs memory) {
+        _returnEncodedView(ReserveAccrualViewsLib.interestLegs(facilityId));
     }
 
     /// @notice Unposted growth in the default manager's marked cohort of one class.
@@ -737,6 +807,18 @@ contract ReserveManager is
     /// @notice Facility contribution to the reserve's virtual receivable carrier.
     function unpostedAccruedLoan(uint256 facilityId) external view returns (uint256 amount) {
         return ReserveAccrualViewsLib.unpostedLoan(facilityId);
+    }
+
+    /// @notice Read at most 100 virtual loan contributions at one shared portfolio frontier.
+    /// @param facilityIds Facility IDs in caller-selected order, including duplicates or unknown IDs.
+    /// @return The exact scalar contributions in that same order.
+    function unpostedAccruedLoans(uint256[] calldata facilityIds) external view returns (uint256[] memory) {
+        // The linked library builds the exact uint256[] return ABI. Forwarding that
+        // bounded payload avoids duplicating its serializer in the EIP-170-limited host.
+        bytes memory data = ReserveAccrualViewsLib.unpostedLoans(facilityIds);
+        assembly ("memory-safe") {
+            return(add(data, 32), mload(data))
+        }
     }
 
     /// @inheritdoc IReserveManager
@@ -867,18 +949,7 @@ contract ReserveManager is
     }
 
     function _release(address to, uint256 amount) private {
-        if (to == address(0)) revert ReserveManager_ZeroAddress();
-        if (to == address(this)) revert ReserveManager_SelfDeployment();
-        if (amount == 0) revert ReserveManager_ZeroAmount();
-        ReserveStorage storage $ = _storage();
-        // R4-01: never pay an exit from a reserve whose recorded idle ledger is observably short.
-        ReserveStorageLib.requireIdleFullyCustodied($);
-        uint256 value = ReserveStorageLib.normalize(amount);
-        uint256 idleValue = ReserveStorageLib.normalize($.idleUSDCUnits);
-        if (value > idleValue) revert ReserveManager_InsufficientIdleValue(value, idleValue);
-        $.idleUSDCUnits -= amount;
-        $.usdcToken.safeTransfer(to, amount);
-        emit USDCReleased(to, amount);
+        ReserveCreditLib.release(_storage(), to, amount);
     }
 
     function _requireReserveLossAdmin() private view {
@@ -934,8 +1005,9 @@ contract ReserveManager is
         return super._revokeRole(role, account);
     }
 
-    function _authorizeUpgrade(address) internal view override onlyRole(Roles.UPGRADER_ROLE) {
+    function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         _requireNativeIdle();
+        ReserveAccrualLib.requireMixedImplementation(implementation);
     }
 
     /// @dev THE ONE NAMESPACED SLOT ASSIGNMENT, AND IT STAYS IN THIS FILE. `check-storage-layout`

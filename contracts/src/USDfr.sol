@@ -16,7 +16,7 @@ import {IMintRedeemController} from "./interfaces/IMintRedeemController.sol";
 import {IPointsModule} from "./interfaces/IPointsModule.sol";
 import {IUSDfr} from "./interfaces/IUSDfr.sol";
 import {Config} from "./libraries/Config.sol";
-import {PointsHookGas, PointsHook_InsufficientGas} from "./libraries/PointsHookGas.sol";
+import {PointsHookGas} from "./libraries/PointsHookGas.sol";
 import {Roles} from "./libraries/Roles.sol";
 
 /// @title USDfr - the Forest Road synthetic dollar
@@ -61,10 +61,10 @@ contract USDfr is
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.USDfr")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant USDFR_STORAGE_LOCATION = 0xc3fcf06498ffe1eac01a14cc645fb1e6aacc447c7b2a7d46a005df569b521500;
 
-    /// @dev In addition to the ordinary 100k epilogue reserve, retain the next hook's 500k
-    ///      floor and 150k for its mint/compliance preparation. A first hook that exhausts its
-    ///      entire allowance must not make an otherwise funded second hook fail closed.
-    uint256 private constant ACCRUAL_NEXT_LEG_GAS = 650_000;
+    /// @dev In addition to the ordinary epilogue reserve, retain the next hook's failure
+    ///      classification budget and 150k for its mint/compliance preparation. A first hook
+    ///      that exhausts its allowance must not make an otherwise funded second hook fail closed.
+    uint256 private constant ACCRUAL_NEXT_LEG_GAS = PointsHookGas.FAILURE_CLASSIFICATION_GAS + 150_000;
 
     error USDfr_ZeroAddress();
 
@@ -341,24 +341,20 @@ contract USDfr is
         // block a USDfr transfer, mint, or burn.
         IPointsModule points = $.pointsModule;
         if (address(points) != address(0)) {
-            // F-18-02: caller-selected underfunding is fail-closed. Without a floor, EIP-150
-            // can exhaust the hook after its first accounting leg while retaining just enough
-            // gas for this catch, committing the financial transfer with both hook writes
-            // rolled back. The shared policy also reserves the catch/telemetry epilogue.
-            uint256 hookGas = PointsHookGas.hookGasLimit();
-            if ($.accrualSecondLegPending) {
-                uint256 firstHookFloor = PointsHookGas.MINIMUM_GAS - PointsHookGas.POST_HOOK_RESERVE;
-                if (hookGas < firstHookFloor + ACCRUAL_NEXT_LEG_GAS) {
-                    revert PointsHook_InsufficientGas(
-                        hookGas + PointsHookGas.POST_HOOK_RESERVE, PointsHookGas.MINIMUM_GAS + ACCRUAL_NEXT_LEG_GAS
-                    );
-                }
-                hookGas -= ACCRUAL_NEXT_LEG_GAS;
-            }
+            // F-18-02: try a healthy hook at the gas actually available. If it exhausts a
+            // sub-threshold allowance, the catch below rolls the financial transfer back;
+            // successfully tracked low-gas transfers remain compatible with routers. The
+            // shared policy also reserves the catch/telemetry epilogue.
+            uint256 hookGas = PointsHookGas.hookGasLimit($.accrualSecondLegPending ? ACCRUAL_NEXT_LEG_GAS : 0);
             // FAIL-OPEN, but emit telemetry (P-04) so a dropped transition is observable and
             // can be repaired via PointsModule.reconcile.
             try points.onUSDfrTransfer{gas: hookGas}(from, to, value) {}
             catch {
+                uint256 returnSize;
+                assembly ("memory-safe") {
+                    returnSize := returndatasize()
+                }
+                PointsHookGas.requireSafeFailure(hookGas, returnSize);
                 emit PointsHookFailed(from, to, value);
             }
         }

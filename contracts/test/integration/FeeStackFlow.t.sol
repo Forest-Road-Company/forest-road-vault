@@ -46,6 +46,19 @@ contract FeeStackFlowTest is CreditLayerFixture {
         return Math.mulDiv(vault.highWaterMark(), vault.totalSupply() + 1e6, 10 ** vault.decimals(), Math.Rounding.Ceil);
     }
 
+    /// @dev Retain the deferred-fee/HWM reference after the owner's LMV-09 policy:
+    /// reversible risk blocks exits; an attested default makes that risk settleable.
+    function _attestedDefaultForExit(uint256 id) internal {
+        uint256 risk = vault.unresolvedPastDueExposure();
+        assertGt(risk, 0);
+        vm.expectRevert(abi.encodeWithSelector(IsUSDfr.SUSDfr_UnresolvedPastDue.selector, risk));
+        queue.closeEpoch(1);
+        _attestDefault(id);
+        vm.prank(servicer);
+        defaultManager.declareDefault(id, FILM_REF);
+        assertEq(vault.unresolvedPastDueExposure(), 0);
+    }
+
     function test_twentyPercentGrossReturnNetsSixteenPointTwoPercentToDepositor() public {
         uint256 id = _liveFilmFacility(1_000e18);
 
@@ -75,7 +88,7 @@ contract FeeStackFlowTest is CreditLayerFixture {
         assertEq(duplicatePerformanceShares, 0, "the repayment checkpoint cannot be charged twice");
     }
 
-    function test_liveQueueExitDuringPastDueCarriesHurdleAndCureMintsNoFee() public {
+    function test_queueWaitsForAttestedDefaultThenCarriesHurdleAndRecoveryMintsNoFee() public {
         uint256 id = _liveFilmFacility(1_000_000e18);
         _postFirstLoss(anchorCurator, Config.CLASS_FILM_TAX_CREDITS, 700_000e18);
 
@@ -107,6 +120,7 @@ contract FeeStackFlowTest is CreditLayerFixture {
         uint256 epochEnd = queue.epochEndsAt();
         if (settleAt < epochEnd) settleAt = epochEnd;
         vm.warp(settleAt);
+        _attestedDefaultForExit(id);
         queue.closeEpoch(10);
         (, uint256 remaining, uint256 claimable,,) = queue.request(requestId);
         assertEq(remaining, 0, "the live queue burned the requested shares");
@@ -125,9 +139,9 @@ contract FeeStackFlowTest is CreditLayerFixture {
             "the live queue exit carried out the same asset hurdle as payout"
         );
 
-        _clearPastDue(id, keccak256("queue-cure"));
+        _repay(id, 0, 1_000_000e18);
         (, uint256 performanceShares) = vault.accrueFees();
-        assertEq(performanceShares, 0, "a cure after a live queue exit cannot mint phantom fee shares");
+        assertEq(performanceShares, 0, "verified recovery after a live queue exit cannot mint phantom fee shares");
     }
 
     function test_liveQueueExitWithProductionDualNavCarriesProRataDeferredFee() public {
@@ -169,6 +183,7 @@ contract FeeStackFlowTest is CreditLayerFixture {
         uint256 epochEnd = queue.epochEndsAt();
         if (settleAt < epochEnd) settleAt = epochEnd;
         vm.warp(settleAt);
+        _attestedDefaultForExit(id);
         queue.closeEpoch(1);
 
         (, uint256 remaining, uint256 claimable,,) = queue.request(requestId);
@@ -185,18 +200,18 @@ contract FeeStackFlowTest is CreditLayerFixture {
             "production queue exit retains the stayers' pro-rata deferred-fee hurdle"
         );
 
-        _clearPastDue(id, keccak256("dual-nav-queue-cure"));
+        _repay(id, 0, 1_000_000e18);
         (, uint256 performanceShares) = vault.accrueFees();
         assertApproxEqAbs(
             vault.convertToAssets(performanceShares),
             50_000e18,
             10,
-            "only the remaining half of deferred profit is charged on cure"
+            "only the remaining half of deferred profit is charged on verified recovery"
         );
     }
 
     /// @notice Owner-accepted global-HWM tradeoff (2026-07-30): an incumbent can serve the
-    ///         queue cooldown, exit during a junior-covered deferral, and redeposit the same
+    ///         queue cooldown, exit during an attested junior-covered default deferral, and redeposit the same
     ///         assets. The holder-protective pro-rata exit rule can then reduce the protocol's
     ///         later fee. No exit equalization charge is added at launch.
     function test_acceptedGlobalHwmRoundTripUndercollectsButCannotOverchargeHolders() public {
@@ -219,12 +234,13 @@ contract FeeStackFlowTest is CreditLayerFixture {
         usdfr.transfer(address(vault), 1_000_000e18);
         vault.accrueFees();
 
+        _attestedDefaultForExit(id);
         uint256 assetsBeforeRoundTrip = vault.totalAssets();
         uint256 supplyBeforeRoundTrip = vault.totalSupply();
         uint256 hwmBeforeRoundTrip = vault.highWaterMark();
         uint256 baselineSnapshot = vm.snapshotState();
 
-        _clearPastDue(id, keccak256("accepted-hwm-baseline"));
+        _repay(id, 0, 1_000_000e18);
         (, uint256 baselinePerformanceShares) = vault.accrueFees();
         uint256 baselineFeeAssets = vault.convertToAssets(baselinePerformanceShares);
         assertApproxEqAbs(baselineFeeAssets, 100_000e18, 10, "baseline charges the full deferred gain");
@@ -260,7 +276,7 @@ contract FeeStackFlowTest is CreditLayerFixture {
         );
         assertGe(vault.highWaterMark(), hwmBeforeRoundTrip, "the holder-protective per-share hurdle never falls");
 
-        _clearPastDue(id, keccak256("accepted-hwm-round-trip"));
+        _repay(id, 0, 1_000_000e18);
         (, uint256 roundTripPerformanceShares) = vault.accrueFees();
         uint256 roundTripFeeAssets = vault.convertToAssets(roundTripPerformanceShares);
 

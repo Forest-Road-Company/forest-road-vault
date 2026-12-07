@@ -217,6 +217,7 @@ abstract contract CreditLayerFixture is TokenLayerFixture {
 
         // ── role topology (as the deploy script will wire it) ─────────────
         bridge.grantRole(Roles.ORIGINATOR_ROLE, originator);
+        bridge.setBorrowerPayoutRegistry(address(compliance));
         bridge.grantRole(Roles.CREDIT_ROLE, address(waterfall)); // lifecycle transitions
         bridge.grantRole(Roles.CREDIT_ROLE, address(defaultManager)); // freeze transitions
         registry.grantRole(Roles.CREDIT_ROLE, address(bridge)); // exposure increases (mint gate)

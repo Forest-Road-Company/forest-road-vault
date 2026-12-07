@@ -1,0 +1,61 @@
+{
+  "schema": "frv-lmv-final-upgrade-proxies-v1",
+  "source": "contracts/script/PrepareLMVRelease.s.sol build(): the upgradeToAndCall calls of the 20-call release, in order",
+  "proxies": [
+    {
+      "call": 3,
+      "label": "registry",
+      "address": "0xe5621a5c6760dbCd76AC94012769a2d604844F7d"
+    },
+    {
+      "call": 4,
+      "label": "bridge",
+      "address": "0x37B71Fec40B5dD04F29C5698B4112eF2Ad0c980e"
+    },
+    {
+      "call": 5,
+      "label": "defaultManager",
+      "address": "0xD08Fa0Dc72232C9cf5C8c6A0C4ED9E0074037263"
+    },
+    {
+      "call": 6,
+      "label": "assessedImpairmentSource",
+      "address": "0x171e4Fc4CC6F39fc6f9813FF93992db573ec00EB"
+    },
+    {
+      "call": 7,
+      "label": "vault",
+      "address": "0xAF559d1D59B33ca4b950AB2091372Af8a773E234"
+    },
+    {
+      "call": 8,
+      "label": "reserves",
+      "address": "0x8317736611B542DDb4A820fE344b621A904BdD48"
+    },
+    {
+      "call": 9,
+      "label": "waterfall",
+      "address": "0xED7F98103Ef13D27D572Cb4b790e6cf54C27b063"
+    },
+    {
+      "call": 10,
+      "label": "curator",
+      "address": "0x867e888AFC76F8b20C27698D886EA4180B555214"
+    },
+    {
+      "call": 11,
+      "label": "queue",
+      "address": "0xa3a91Cf083B76bCc1a963C81A2977c8F7350d1f8"
+    },
+    {
+      "call": 12,
+      "label": "points",
+      "address": "0xEf80F6b70Fd91f162C2f1BE533fc1d270Cdea9fA"
+    },
+    {
+      "call": 19,
+      "label": "usdfr",
+      "address": "0xcC07e7c4E5E35AFFD47b351E420A22C667D7f83d"
+    }
+  ]
+}

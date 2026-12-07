@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
+import {LossProtectionLib} from "./LossProtectionLib.sol";
 import {ReserveManager} from "../ReserveManager.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -11,7 +12,6 @@ import {IReserveManager} from "../interfaces/IReserveManager.sol";
 import {IAccrualRoundingRisk, IAccrualRoundingRegistry} from "../interfaces/IAccrualLifecycle.sol";
 import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualLoans} from "./AccrualLoans.sol";
-import {AccrualSegments} from "./AccrualSegments.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
 import {ReserveAccrualLib} from "./ReserveAccrualLib.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
@@ -66,7 +66,7 @@ library ReserveRoundingLib {
         uint64 at = ReserveAccrualStorageLib.now64();
         s.loans.book.reconcile(id, at);
         uint256 recognized = s.loans.book.earned(id, at) - loan.segmentBookBase;
-        uint256 canonical = AccrualSegments.cumulative(loan.terms, at) - loan.segmentCumulativeStart;
+        (uint256 canonical,) = AccrualLoans.canonicalSegment(loan, at);
         if (recognized <= canonical) return;
         ReserveAccrualLib.prepareNativeLoss(native);
         IsUSDfr(s.modules.vault).accrueFees();
@@ -123,6 +123,9 @@ library ReserveRoundingLib {
         s.roundingUnabsorbed += allocation.unabsorbed;
         ReserveCreditLib.writeDown(native, work.facilityId, loss);
         s.recordedFace -= loss;
+        // Fractional write-offs are facility losses too. Record only capital actually
+        // consumed, including prior junior prepayment, before the authenticated risk hook.
+        LossProtectionLib.record(allocation.prepaid + allocation.curator + allocation.backstop);
         _notify(s, work.facilityId, loss);
         uint256[5] memory after_ = _measure(s, native);
         _equal(0, before_[0] - allocation.curator - allocation.backstop - allocation.senior, after_[0]);

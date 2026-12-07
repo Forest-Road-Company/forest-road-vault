@@ -2,11 +2,19 @@
 pragma solidity 0.8.30;
 
 import {IRedemptionQueue} from "../../src/interfaces/IRedemptionQueue.sol";
+import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 import {MockImpairmentSource} from "../helpers/MockImpairmentSource.sol";
 
 /// @title ADJUDICATION — independent reproduction of the load-bearing claims.
 contract ADJ_Verify is CreditLayerFixture {
+    /// @dev LMV-09: these tests construct an already-qualified budget, then stress
+    /// its exact rounding/floor arithmetic. Use real primary cash held for 21 days.
+    function _mintQualifiedUSDfrTo(address who, uint256 assets) internal {
+        _mintUSDfrTo(who, assets);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
+    }
+
     uint256 internal constant MIN_RESIDUE_VALUE = 1e12;
 
     MockImpairmentSource internal src;
@@ -18,7 +26,7 @@ contract ADJ_Verify is CreditLayerFixture {
     }
 
     function _stakeVault(address who, uint256 amount) internal returns (uint256 shares) {
-        _mintUSDfrTo(who, amount);
+        _mintQualifiedUSDfrTo(who, amount);
         vm.startPrank(who);
         usdfr.approve(address(vault), amount);
         shares = vault.deposit(amount, who);

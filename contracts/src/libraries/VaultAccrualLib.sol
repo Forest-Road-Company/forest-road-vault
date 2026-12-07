@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
+import {IPointsModule} from "../interfaces/IPointsModule.sol";
+import {PointsHookGas} from "./PointsHookGas.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IContinuousAccrual, IAccrualToken} from "../interfaces/IContinuousAccrual.sol";
+import {IContinuousAccrual, IAccrualToken, IReliefPricingCache} from "../interfaces/IContinuousAccrual.sol";
 import {IImpairmentSource} from "../interfaces/IImpairmentSource.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
@@ -22,6 +24,29 @@ library VaultAccrualLib {
 
     bytes32 private constant VAULT_ACCRUAL_STORAGE_LOCATION =
         0x0a3fe45ec0c706c92dec0dc11a11f80ca1f2f84db6d7d4d4986a86500415b200;
+
+    /// @notice Executes the existing bounded, fail-open points callback in the vault context.
+    /// @dev The host holds shareUpdateInProgress across this call and every balance effect.
+    function notifyPoints(IPointsModule points, address from, address to, uint256 value) public {
+        if (address(points) != address(0)) {
+            // F-18-02: try a healthy hook at the gas actually available. If it exhausts a
+            // sub-threshold allowance, the catch below rolls the share move back; successfully
+            // tracked low-gas transfers remain compatible with routers. A sufficiently funded
+            // hook failure remains fail-open and repairable through reconcile.
+            uint256 hookGas = PointsHookGas.hookGasLimit();
+            // FAIL-OPEN, with telemetry (P-04) so a dropped transition is observable and
+            // repairable via PointsModule.reconcile.
+            try points.onSharesTransfer{gas: hookGas}(from, to, value) {}
+            catch {
+                uint256 returnSize;
+                assembly ("memory-safe") {
+                    returnSize := returndatasize()
+                }
+                PointsHookGas.requireSafeFailure(hookGas, returnSize);
+                emit IsUSDfr.PointsHookFailed(from, to, value);
+            }
+        }
+    }
 
     /// @notice Accrual accounting has already been bound to this vault.
     error VaultAccrual_AlreadyBound();
@@ -135,11 +160,29 @@ library VaultAccrualLib {
         return mark >= assets ? 0 : assets - mark;
     }
 
+    /// @notice Reads the unresolved servicing risk without changing oracle or valuation reads.
+    function unresolvedPastDue(address source) public view returns (uint256) {
+        return source == address(0) ? 0 : IImpairmentSource(source).unresolvedPastDueExposure();
+    }
+
+    /// @notice Shared guard for both exact-asset and exact-share exits and queue preparation.
+    function requireSettledRisk(address source) public view {
+        uint256 exposure = unresolvedPastDue(source);
+        if (exposure != 0) revert IsUSDfr.SUSDfr_UnresolvedPastDue(exposure);
+    }
+
     /// @notice Refuses stale or overlapping price-changing operations.
-    function requireFresh() public view {
+    function requireFresh() public {
         requireIdle();
         IContinuousAccrual reserve = state().reserve;
-        if (address(reserve) != address(0)) reserve.requireAccrualFresh();
+        if (address(reserve) != address(0)) {
+            reserve.requireAccrualFresh();
+            try reserve.accrualModules() returns (IContinuousAccrual.Modules memory modules) {
+                if (modules.defaultManager.code.length != 0) {
+                    try IReliefPricingCache(modules.defaultManager).prepareReliefPricing{gas: 3_000_000}() {} catch {} // Optional optimization; authoritative views recompute after failure.
+                }
+            } catch {} // A legacy module reader cannot disable the freshness guard above.
+        }
     }
 
     /// @notice Rejects an overlapping callback operation without requiring a current loan clock.
@@ -239,20 +282,21 @@ library VaultAccrualLib {
     }
 
     /// @notice Proves a failed impairment read before the host may clear its current source.
-    /// @dev Each selector receives 1,000,000 gas, including cold reads through the native
-    ///      accrual and assessment dependency closure. Check inside the linked frame so
-    ///      delegation cannot consume the allowance. The extra 150,000 covers call overhead,
-    ///      EIP-150 forwarding and return to the host even if both probes exhaust their caps.
+    /// @dev Each selector receives 4,000,000 gas, including cold reads through the native
+    ///      accrual and assessment dependency closure. The scalar servicing-risk probe then
+    ///      has 200,000 gas on those already-warmed records. Check inside the linked frame so
+    ///      delegation cannot consume the allowance. The extra 400,000 covers call overhead,
+    ///      EIP-150 forwarding and return to the host even if all three probes exhaust their caps.
     ///      Future changes to an admitted source must retain the fresh-read regression margin.
     function impairmentRecoveryFailure(address source) public view returns (bytes32 failureHash) {
         if (source == address(0)) revert IsUSDfr.SUSDfr_NoImpairmentSource();
         uint256 availableGas = gasleft();
-        uint256 requiredGas = 2_150_000;
+        uint256 requiredGas = 8_600_000;
         if (availableGas < requiredGas) {
             revert IsUSDfr.SUSDfr_InsufficientImpairmentRecoveryGas(availableGas, requiredGas);
         }
         bool readable;
-        (readable, failureHash) = _probeImpairmentSource(source, 1_000_000);
+        (readable, failureHash) = _probeImpairmentSource(source, 4_000_000);
         if (readable) revert IsUSDfr.SUSDfr_ImpairmentSourceStillReadable(source);
     }
 
@@ -283,6 +327,9 @@ library VaultAccrualLib {
                 )
             );
         }
+        bytes4 unresolvedSelector = IImpairmentSource.unresolvedPastDueExposure.selector;
+        (readable, failureHash,) = _probeUint256(source, unresolvedSelector, gasLimit < 200_000 ? gasLimit : 200_000);
+        if (!readable) return (false, keccak256(abi.encode(unresolvedSelector, failureHash)));
     }
 
     function _probeUint256(address source, bytes4 selector, uint256 gasLimit)

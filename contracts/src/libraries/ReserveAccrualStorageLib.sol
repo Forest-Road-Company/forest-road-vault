@@ -66,6 +66,8 @@ library ReserveAccrualStorageLib {
         Rounding rounding;
         uint256 roundingUnabsorbed;
         Migration migration;
+        // Irreversible feature latch appended after every historical field.
+        bool mixedInterestEnabled;
     }
 
     bytes32 private constant ACCRUAL_STORAGE_LOCATION =

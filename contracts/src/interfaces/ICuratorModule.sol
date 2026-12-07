@@ -21,6 +21,17 @@ interface ICuratorModule {
     );
     /// @notice Emitted on every cascade layer-1 absorption (residual > 0 escalates).
     event LossAbsorbed(uint256 indexed classId, uint256 loss, uint256 absorbed, uint256 residual);
+    /// @notice An optional points notification failed or had no safely available gas.
+    /// @dev No arbitrary returndata is copied. A dropped points notification never changes
+    ///      first-loss accounting; permissionless points reconciliation remains available.
+    /// @param module The configured points observer.
+    /// @param hook The attempted points-hook selector.
+    /// @param classId The collateral class whose points were being notified.
+    /// @param curator The affected curator, or zero for a class-wide loss notification.
+    /// @param gasLimit Maximum requested callback gas; zero means no callback was attempted.
+    event CuratorPointsHookFailed(
+        address indexed module, bytes4 indexed hook, uint256 indexed classId, address curator, uint256 gasLimit
+    );
     /// @notice Emitted when a fully-wiped class pool restarts a new share round.
     event PoolRoundAdvanced(uint256 indexed classId, uint256 newRound);
     /// @notice Share units were divided by a power of two to retain representability.
@@ -103,11 +114,10 @@ interface ICuratorModule {
     // ── Errors ───────────────────────────────────────────────────────────
     error Curator_ZeroAddress();
     error Curator_ZeroAmount();
-    /// @notice The proposed points module has no code. Refused for the same reason
-    ///         `USDfr.setPointsModule` refuses it (C4-USDFR-01): the points hooks return no
-    ///         data, so solc emits an `extcodesize` guard that reverts OUTSIDE the fail-open
-    ///         `try` — turning a hook that must never block the cascade into one that always
-    ///         does. See P-48b.
+    /// @notice The proposed points module has no code and is refused as a wiring error.
+    /// @dev P-48b originally prevented an uncatchable high-level-call code-size revert.
+    ///      Bounded observers also tolerate legacy post-install code disappearance, while
+    ///      new codeless configurations remain invalid.
     /// @param module The codeless address that was refused.
     error Curator_PointsModuleNotAContract(address module);
     error Curator_UnknownClass(uint256 classId);

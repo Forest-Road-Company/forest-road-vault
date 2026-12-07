@@ -5,6 +5,7 @@ import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/acce
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 import {ComplianceRegistry} from "./ComplianceRegistry.sol";
 import {ICuratorModule} from "./interfaces/ICuratorModule.sol";
@@ -49,6 +50,9 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
     uint8 internal constant KIND_SHARES = 0; // mult 1×
     uint8 internal constant KIND_USDFR = 1; // mult = usdfrMultiplier
     uint8 internal constant KIND_CURATOR = 2; // mult = curatorMultiplier
+    /// @notice Source chain of the supplemental, governance-verified bridged-share ledger.
+    uint256 public constant BSC_CHAIN_ID = 56;
+    bytes32 internal constant BSC_POINTS_DOMAIN = keccak256("forestroad.bsc-share-points.v1");
 
     /// @dev A wallet's position in one token stream. Safe-to-extend (mapping-value struct);
     ///      new members are TAIL-APPENDED only (H-03 added `seenLossEpoch`, which packs into
@@ -94,6 +98,20 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         uint256 ratePerUnitDay;
     }
 
+    /// @notice A complete cumulative BSC share-points snapshot, approved by existing Ethereum governance.
+    /// @dev Mapping value: extend only at the tail. The evidence commits to complete finalized transfer and rate
+    ///      histories, exact Ethereum share-point arithmetic, and holder/supply/backing reconciliation. This is a
+    ///      governance-attested historical ledger, not an independently verified BSC light client or a token claim.
+    struct BscPointsCheckpoint {
+        address token;
+        uint64 blockNumber;
+        uint64 timestamp;
+        bytes32 blockHash;
+        bytes32 root;
+        bytes32 evidenceHash;
+        uint256 cumulativeTotal;
+    }
+
     /// @custom:storage-location erc7201:forestroad.storage.PointsModule
     struct PointsStorage {
         ComplianceRegistry compliance; // protocol-exempt set
@@ -126,6 +144,10 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         // Cumulative survival factor within the current loss round, WAD-scaled and monotonically
         // non-increasing (0 == WAD, i.e. no dilution yet this round).
         mapping(uint256 classId => uint256) curatorSurvivalWad;
+        // BSC remediation: tail-append only. Keep every legacy position and the frozen RateEpoch array unchanged.
+        mapping(uint256 chainId => BscPointsCheckpoint) bscCheckpoints;
+        mapping(address wallet => uint256 cumulativePoints) bscCredited;
+        uint256 bscTotalCredited;
     }
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.PointsModule")) - 1)) & ~bytes32(uint256(0xff))
@@ -136,6 +158,16 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
     event RateEpochAppended(uint256 indexed index, uint256 ratePerUnitDay, uint32 usdfrMultBps, uint32 curatorMultBps);
     event CuratorModuleSet(address indexed curatorModule);
     event Reconciled(address indexed wallet);
+    /// @notice Governance approved a finalized-history snapshot; publication itself credits nobody.
+    event BscPointsCheckpointApproved(
+        address indexed token, uint64 indexed blockNumber, bytes32 root, bytes32 evidenceHash, uint256 cumulativeTotal
+    );
+    /// @notice A verified cumulative proof credited only the wallet's previously uncredited delta.
+    event BscPointsCredited(address indexed wallet, uint64 indexed blockNumber, uint256 delta, uint256 cumulative);
+    /// @notice Mistaken token-stream points and cached balances were retired for an exempt protocol custodian.
+    event ProtocolCustodyPointsRetired(
+        address indexed custody, uint256 sharePoints, uint256 usdfrPoints, uint256 trackedShares, uint256 trackedUsdfr
+    );
     /// @notice A class absorbed a loss; every un-reconciled curator position in it freezes at `at`.
     /// @param classId The collateral class that absorbed the loss.
     /// @param lossEpoch The zero-based index of this loss in the class's append-only loss log.
@@ -174,6 +206,21 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
     error Points_BadRate(uint256 rate);
     error Points_BadMultiplier(uint32 bps);
     error Points_CuratorModuleAlreadySet();
+    /// @notice Checkpoint metadata is missing, invalid or in the future.
+    error Points_BadBscCheckpoint();
+    /// @notice A checkpoint must advance the finalized source block and never move time backwards.
+    error Points_BscCheckpointNotNewer();
+    /// @notice An established remote token cannot be replaced by a different token.
+    error Points_BscTokenChanged();
+    /// @notice The proof does not match the latest approved checkpoint and complete leaf domain.
+    error Points_BadBscProof();
+    /// @notice The cumulative proof contains no points beyond this wallet's credited watermark.
+    error Points_NoNewBscPoints();
+    /// @notice Approved cumulative points may not decrease or be exceeded by credits.
+    error Points_BscTotalExceeded();
+    /// @notice Custody retirement requires an explicit current protocol exemption.
+    /// @param custody The address whose token-stream points were proposed for retirement.
+    error Points_CustodyNotExempt(address custody);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -373,6 +420,118 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         _appendEpoch(cur.ratePerUnitDay, cur.usdfrMultBps, multiplierBps);
     }
 
+    // ── BSC historical share points (existing governance only; no new signer or mint authority) ──
+
+    /// @notice Approves cumulative BSC points earned under the same rate/maturity rules as Ethereum share points.
+    /// @dev Only the existing upgrade/governance role may attest a root. A new root cannot switch source tokens,
+    ///      move backward in source block/time or reduce total earned points. It must bind a reviewable evidence
+    ///      hash; actual history verification happens before governance approval, not inside this contract.
+    function approveBscPointsCheckpoint(BscPointsCheckpoint calldata checkpoint_)
+        external
+        onlyRole(Roles.UPGRADER_ROLE)
+    {
+        if (
+            checkpoint_.token == address(0) || checkpoint_.blockNumber == 0 || checkpoint_.timestamp == 0
+                || checkpoint_.timestamp > block.timestamp || checkpoint_.blockHash == bytes32(0)
+                || checkpoint_.root == bytes32(0) || checkpoint_.evidenceHash == bytes32(0)
+        ) revert Points_BadBscCheckpoint();
+        PointsStorage storage $ = _storage();
+        BscPointsCheckpoint storage previous = $.bscCheckpoints[BSC_CHAIN_ID];
+        if (checkpoint_.blockNumber <= previous.blockNumber || checkpoint_.timestamp < previous.timestamp) {
+            revert Points_BscCheckpointNotNewer();
+        }
+        if (previous.token != address(0) && checkpoint_.token != previous.token) revert Points_BscTokenChanged();
+        if (checkpoint_.cumulativeTotal < previous.cumulativeTotal || checkpoint_.cumulativeTotal < $.bscTotalCredited)
+        {
+            revert Points_BscTotalExceeded();
+        }
+        $.bscCheckpoints[BSC_CHAIN_ID] = checkpoint_;
+        emit BscPointsCheckpointApproved(
+            checkpoint_.token,
+            checkpoint_.blockNumber,
+            checkpoint_.root,
+            checkpoint_.evidenceHash,
+            checkpoint_.cumulativeTotal
+        );
+    }
+
+    /// @notice Credits an approved proof for any wallet. No tokens, signatures or financial approvals are involved.
+    /// @dev Roots are cumulative; replacing a root never resets the wallet's credited amount. The leaf binds this
+    ///      proxy and destination chain as well as BSC, token, source block/hash/time, wallet and cumulative points.
+    function creditBscPoints(address wallet, uint256 cumulativePoints, bytes32[] calldata proof) external {
+        if (wallet == address(0)) revert Points_ZeroAddress();
+        PointsStorage storage $ = _storage();
+        BscPointsCheckpoint storage checkpoint_ = $.bscCheckpoints[BSC_CHAIN_ID];
+        bytes32 leaf = _bscPointsLeaf(checkpoint_, wallet, cumulativePoints);
+        if (checkpoint_.root == bytes32(0) || !MerkleProof.verifyCalldata(proof, checkpoint_.root, leaf)) {
+            revert Points_BadBscProof();
+        }
+        uint256 previous = $.bscCredited[wallet];
+        if (cumulativePoints <= previous) revert Points_NoNewBscPoints();
+        uint256 delta = cumulativePoints - previous;
+        uint256 nextTotal = $.bscTotalCredited + delta;
+        if (nextTotal > checkpoint_.cumulativeTotal) revert Points_BscTotalExceeded();
+        $.bscCredited[wallet] = cumulativePoints;
+        $.bscTotalCredited = nextTotal;
+        emit BscPointsCredited(wallet, checkpoint_.blockNumber, delta, cumulativePoints);
+    }
+
+    /// @dev Two static ABI blocks concatenate to exactly the original ten-word leaf encoding.
+    ///      Keeping the encoding in this frame also permits unoptimized coverage compilation.
+    function _bscPointsLeaf(BscPointsCheckpoint storage checkpoint_, address wallet, uint256 cumulativePoints)
+        private
+        view
+        returns (bytes32)
+    {
+        bytes memory prefix = abi.encode(BSC_POINTS_DOMAIN, block.chainid, address(this), BSC_CHAIN_ID);
+        bytes memory suffix = abi.encode(
+            checkpoint_.token,
+            checkpoint_.blockNumber,
+            checkpoint_.blockHash,
+            checkpoint_.timestamp,
+            wallet,
+            cumulativePoints
+        );
+        return keccak256(bytes.concat(keccak256(bytes.concat(prefix, suffix))));
+    }
+
+    /// @notice Removes mistaken token-stream points from an explicitly exempt protocol custodian.
+    /// @dev Exemption alone does not erase cached balances or earlier accrual. This explicit governance act retires
+    ///      both token streams and adjusts their totals without moving tokens or touching any curator position.
+    ///      Later un-exemption cannot resurrect the retired points or the custodian's old maturity.
+    function retireProtocolCustodyPoints(address custody) external onlyRole(Roles.UPGRADER_ROLE) {
+        if (custody == address(0)) revert Points_ZeroAddress();
+        PointsStorage storage $ = _storage();
+        if (!_excluded($, custody)) revert Points_CustodyNotExempt(custody);
+        Position storage s = $.sPos[custody];
+        Position storage u = $.uPos[custody];
+        uint256 shares = s.balance;
+        uint256 usdfr = u.balance;
+        uint256 sharePoints = s.accrued + _pending($, s, SHARE_UNIT, KIND_SHARES);
+        uint256 usdfrPoints = u.accrued + _pending($, u, USDFR_UNIT, KIND_USDFR);
+        $.totalTrackedShares -= shares;
+        $.totalTrackedUsdfr -= usdfr;
+        delete $.sPos[custody];
+        delete $.uPos[custody];
+        emit ProtocolCustodyPointsRetired(custody, sharePoints, usdfrPoints, shares, usdfr);
+    }
+
+    /// @notice The latest approved evidence-bound BSC checkpoint.
+    function bscPointsCheckpoint() external view returns (BscPointsCheckpoint memory) {
+        return _storage().bscCheckpoints[BSC_CHAIN_ID];
+    }
+
+    /// @notice Cumulative BSC share points already credited to this wallet.
+    function bscPointsCredited(address wallet) external view returns (uint256) {
+        return _storage().bscCredited[wallet];
+    }
+
+    /// @notice Approved cumulative BSC points and the portion already credited across all wallets.
+    function bscPointsCreditTotals() external view returns (uint256 approved, uint256 credited) {
+        PointsStorage storage $ = _storage();
+        return ($.bscCheckpoints[BSC_CHAIN_ID].cumulativeTotal, $.bscTotalCredited);
+    }
+
     // ── views ────────────────────────────────────────────────────────────
 
     /// @notice Total points of `wallet` across all three position types.
@@ -380,7 +539,8 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         PointsStorage storage $ = _storage();
         Position storage s = $.sPos[wallet];
         Position storage u = $.uPos[wallet];
-        total = s.accrued + _pending($, s, SHARE_UNIT, KIND_SHARES) + u.accrued + _pending($, u, USDFR_UNIT, KIND_USDFR);
+        total = s.accrued + _pending($, s, SHARE_UNIT, KIND_SHARES) + $.bscCredited[wallet] + u.accrued
+            + _pending($, u, USDFR_UNIT, KIND_USDFR);
         for (uint256 c = 1; c <= Config.NUM_CLASSES; ++c) {
             Position storage cp = $.cPos[wallet][c];
             total += cp.accrued + _pending($, cp, USDFR_UNIT, KIND_CURATOR);
@@ -396,7 +556,7 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         PointsStorage storage $ = _storage();
         Position storage s = $.sPos[wallet];
         Position storage u = $.uPos[wallet];
-        fromShares = s.accrued + _pending($, s, SHARE_UNIT, KIND_SHARES);
+        fromShares = s.accrued + _pending($, s, SHARE_UNIT, KIND_SHARES) + $.bscCredited[wallet];
         fromUSDfr = u.accrued + _pending($, u, USDFR_UNIT, KIND_USDFR);
         for (uint256 c = 1; c <= Config.NUM_CLASSES; ++c) {
             Position storage cp = $.cPos[wallet][c];
@@ -542,7 +702,13 @@ contract PointsModule is Initializable, AccessControlUpgradeable, UUPSUpgradeabl
         if (bal == 0) {
             p.maturityStart = nowTs;
         } else {
-            p.maturityStart = uint64((bal * p.maturityStart + amount * nowTs) / (bal + amount));
+            // Only age that affects the capped multiplier carries into newly added capital.
+            // _accrue has already preserved all points earned before this balance change.
+            uint256 retainedStart = p.maturityStart;
+            if (nowTs > MATURITY_RAMP && retainedStart < nowTs - MATURITY_RAMP) {
+                retainedStart = nowTs - MATURITY_RAMP;
+            }
+            p.maturityStart = uint64((bal * retainedStart + amount * nowTs) / (bal + amount));
         }
         p.balance = bal + amount;
     }

@@ -493,6 +493,8 @@ contract RedemptionQueueTest is CreditLayerFixture {
     function test_closeEpoch_budgetIgnoresUnaccountedUSDCDonation() public {
         _stake(alice, 100_000e18); // 100k USDC idle
         usdc.mint(address(reserves), 500_000e6);
+        assertEq(queue.availableLiquidity(), 0, "fresh primary cash has not seasoned");
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
         assertEq(
             queue.availableLiquidity(),
             100_000e18 * uint256(Config.DEFAULT_EPOCH_LIQUIDITY_BPS) / uint256(Config.BPS),

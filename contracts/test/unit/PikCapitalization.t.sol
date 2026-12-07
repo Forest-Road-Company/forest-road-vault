@@ -634,7 +634,7 @@ contract PikCapitalizationTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, id, a)),
+            bridge.amendmentTermsHash(id, amendmentId, a),
             uint64(block.timestamp),
             true
         );
@@ -808,7 +808,7 @@ contract PikCapitalizationTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, id, a)),
+            bridge.amendmentTermsHash(id, amendmentId, a),
             uint64(block.timestamp),
             true
         );
@@ -837,7 +837,7 @@ contract PikCapitalizationTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, id, a)),
+            bridge.amendmentTermsHash(id, amendmentId, a),
             uint64(block.timestamp),
             true
         );

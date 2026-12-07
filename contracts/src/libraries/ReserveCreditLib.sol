@@ -5,8 +5,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 import {IReserveManager} from "../interfaces/IReserveManager.sol";
+import {SettlementLiquidityLib} from "./SettlementLiquidityLib.sol";
+import {ReserveAccrualViewsLib} from "./ReserveAccrualViewsLib.sol";
 import {ReserveManager} from "../ReserveManager.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
+import {BorrowerPayoutLib} from "./BorrowerPayoutLib.sol";
 
 /// @title ReserveCreditLib — the ReserveManager's credit-path bodies
 ///
@@ -49,12 +52,14 @@ library ReserveCreditLib {
         if (to == address(0)) revert IReserveManager.ReserveManager_ZeroAddress();
         if (to == address(this)) revert IReserveManager.ReserveManager_SelfDeployment();
         if (usdcAmount == 0) revert IReserveManager.ReserveManager_ZeroAmount();
+        BorrowerPayoutLib.requireAllowedInternal(to);
         // MA-1/R4-01: a live custody shortfall freezes the facility-funding USDC out-door.
         $.requireIdleFullyCustodied();
         uint256 value = ReserveStorageLib.normalize(usdcAmount);
         uint256 idleValue = ReserveStorageLib.normalize($.idleUSDCUnits);
         if (value > idleValue) revert IReserveManager.ReserveManager_InsufficientIdleValue(value, idleValue);
         $.idleUSDCUnits -= usdcAmount;
+        SettlementLiquidityLib.outflow(value, ReserveStorageLib.normalize($.idleUSDCUnits));
         $.deployed[facilityId] += value;
         $.totalDeployedPrincipal += value;
         $.usdcToken.safeTransfer(to, usdcAmount);
@@ -147,6 +152,7 @@ library ReserveCreditLib {
             revert IReserveManager.ReserveManager_InsufficientDeployedPrincipal(facilityId, principal, deployedFace);
         }
         $.idleUSDCUnits += received;
+        SettlementLiquidityLib.receipt(receivedValue, ReserveStorageLib.normalize($.idleUSDCUnits));
         if (principal != 0) {
             uint256 remainingFace = deployedFace - principal;
             $.deployed[facilityId] = remainingFace;
@@ -174,5 +180,58 @@ library ReserveCreditLib {
         // loss must be consumed to avoid counting the same dollar twice.
         $.realizeImpairmentOnWriteDown(facilityId, amount);
         emit IReserveManager.PrincipalWrittenDown(facilityId, amount);
+    }
+    /// @notice Measured cash receipt; primary mints cannot lift settlement eligibility.
+
+    function deposit(ReserveManager.ReserveStorage storage $, address from, uint256 amount, bool primary)
+        public
+        returns (uint256 credited)
+    {
+        if (from == address(0)) revert IReserveManager.ReserveManager_ZeroAddress();
+        if (amount == 0) revert IReserveManager.ReserveManager_ZeroAmount();
+        uint256 beforeBalance = $.usdcToken.balanceOf(address(this));
+        $.usdcToken.safeTransferFrom(from, address(this), amount);
+        uint256 received = $.usdcToken.balanceOf(address(this)) - beforeBalance;
+        if (received == 0) revert IReserveManager.ReserveManager_NoValueReceived();
+        if (received != amount) revert IReserveManager.ReserveManager_UnexpectedUSDCReceipt(amount, received);
+        $.idleUSDCUnits += received;
+        credited = ReserveStorageLib.normalize(received);
+        // CREDIT receipts represent measured protocol cash; the primary mint controller's
+        // inflows must never lift the queue's upward settlement allowance.
+        if (primary) SettlementLiquidityLib.primaryDeposit(credited, ReserveStorageLib.normalize($.idleUSDCUnits));
+        else SettlementLiquidityLib.receipt(credited, ReserveStorageLib.normalize($.idleUSDCUnits));
+        emit IReserveManager.USDCDeposited(from, amount, credited);
+    }
+    /// @notice Existing canonical USDC out-door under the host's controller guards.
+
+    function release(ReserveManager.ReserveStorage storage $, address to, uint256 amount) public {
+        if (to == address(0)) revert IReserveManager.ReserveManager_ZeroAddress();
+        if (to == address(this)) revert IReserveManager.ReserveManager_SelfDeployment();
+        if (amount == 0) revert IReserveManager.ReserveManager_ZeroAmount();
+        // R4-01: never pay an exit from a reserve whose recorded idle ledger is observably short.
+        ReserveStorageLib.requireIdleFullyCustodied($);
+        uint256 value = ReserveStorageLib.normalize(amount);
+        uint256 idleValue = ReserveStorageLib.normalize($.idleUSDCUnits);
+        if (value > idleValue) revert IReserveManager.ReserveManager_InsufficientIdleValue(value, idleValue);
+        $.idleUSDCUnits -= amount;
+        SettlementLiquidityLib.outflow(value, ReserveStorageLib.normalize($.idleUSDCUnits));
+        $.usdcToken.safeTransfer(to, amount);
+        emit IReserveManager.USDCReleased(to, amount);
+    }
+    /// @notice Exact irrevocable recapitalization; issues no new redeemable user claim.
+
+    function recapitalize(ReserveManager.ReserveStorage storage $, uint256 amount) public returns (uint256 credited) {
+        if (amount == 0) revert IReserveManager.ReserveManager_ZeroAmount();
+        uint256 beforeBalance = $.usdcToken.balanceOf(address(this));
+        $.usdcToken.safeTransferFrom(msg.sender, address(this), amount);
+        uint256 received = $.usdcToken.balanceOf(address(this)) - beforeBalance;
+        if (received == 0) revert IReserveManager.ReserveManager_NoValueReceived();
+        if (received != amount) revert IReserveManager.ReserveManager_UnexpectedUSDCReceipt(amount, received);
+        $.idleUSDCUnits += received;
+        credited = ReserveStorageLib.normalize(received);
+        SettlementLiquidityLib.receipt(credited, ReserveStorageLib.normalize($.idleUSDCUnits));
+        emit IReserveManager.Recapitalized(
+            msg.sender, received, credited, ReserveAccrualViewsLib.backing($, false), $.reserveDeficit
+        );
     }
 }

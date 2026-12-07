@@ -630,6 +630,46 @@ contract CollateralRegistry is
     }
 
     /// @inheritdoc ICollateralRegistry
+    function checkFundingConcentration(
+        uint256 classId,
+        bytes32 borrowerId,
+        bytes32 stateId,
+        uint256 principal,
+        PendingExposure calldata pending
+    ) external view {
+        _requireAccrualFresh();
+        RegistryStorage storage $ = _storage();
+        if (!$.known[classId]) revert Registry_UnknownClass(classId);
+        ClassParams storage p = $.classes[classId];
+        if (!p.active) revert Registry_ClassInactive(classId);
+        uint256 total = _totalExposure($);
+        uint256 classAmount = _classExposure($, classId);
+        uint256 borrowerAmount = _borrowerExposure($, borrowerId);
+        uint256 stateAmount = _stateExposure($, stateId);
+        if (
+            pending.total > total || pending.classAmount > classAmount || pending.borrowerAmount > borrowerAmount
+                || pending.stateAmount > stateAmount || pending.total < principal || pending.classAmount < principal
+                || pending.borrowerAmount < principal || (stateId != bytes32(0) && pending.stateAmount < principal)
+        ) revert Registry_InvalidPendingExposure();
+        uint256 base = Math.max(total - pending.total + principal, $.concentrationFloor);
+        uint256 wouldBe = classAmount - pending.classAmount + principal;
+        if (_breaches(wouldBe, p.concentrationLimitBps, base)) {
+            revert Registry_ConcentrationExceeded(classId, wouldBe, p.concentrationLimitBps);
+        }
+        wouldBe = borrowerAmount - pending.borrowerAmount + principal;
+        uint16 bLimit = _borrowerLimit($, borrowerId);
+        if (_breaches(wouldBe, bLimit, base)) {
+            revert Registry_BorrowerConcentrationExceeded(borrowerId, wouldBe, bLimit);
+        }
+        if (stateId != bytes32(0)) {
+            wouldBe = stateAmount - pending.stateAmount + principal;
+            if (_breaches(wouldBe, $.stateLimitBps, base)) {
+                revert Registry_StateConcentrationExceeded(stateId, wouldBe, $.stateLimitBps);
+            }
+        }
+    }
+
+    /// @inheritdoc ICollateralRegistry
     function classExposure(uint256 classId) external view returns (uint256) {
         return _classExposure(_storage(), classId);
     }

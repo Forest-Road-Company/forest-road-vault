@@ -51,7 +51,7 @@ contract FullPikLegacyTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendment, id, a)),
+            bridge.amendmentTermsHash(id, amendment, a),
             uint64(block.timestamp),
             true
         );

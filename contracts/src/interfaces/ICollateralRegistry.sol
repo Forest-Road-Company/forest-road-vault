@@ -150,6 +150,35 @@ interface ICollateralRegistry {
         external
         view;
 
+    /// @notice Unfunded exposure already included in the ordinary registry book.
+    /// @dev Supplied by the bridge's complete, independently tracked Pending ledger. These
+    ///      amounts are removed from both the funding denominator and its matching dimensions.
+    struct PendingExposure {
+        uint256 total;
+        uint256 classAmount;
+        uint256 borrowerAmount;
+        uint256 stateAmount;
+    }
+
+    /// @notice A Pending-ledger subtraction does not match the existing exposure book.
+    error Registry_InvalidPendingExposure();
+
+    /// @notice Checks admission against funded exposure plus the Pending facility itself.
+    /// @dev View-only; the bridge supplies its exact Pending ledger before any deployment.
+    ///      Passing fabricated values to this public view grants no funding authority.
+    /// @param classId The facility's collateral class.
+    /// @param borrowerId Its authenticated borrower identity.
+    /// @param stateId Its state identity, or zero when not applicable.
+    /// @param principal The already recorded Pending principal being funded.
+    /// @param pending Complete Pending totals for the same identities.
+    function checkFundingConcentration(
+        uint256 classId,
+        bytes32 borrowerId,
+        bytes32 stateId,
+        uint256 principal,
+        PendingExposure calldata pending
+    ) external view;
+
     /// @notice Records an exposure increase (origination). Only CREDIT_ROLE (the
     ///         collateral/credit layer). Enforces all concentration limits.
     function recordExposureIncrease(uint256 classId, bytes32 borrowerId, bytes32 stateId, uint256 principal) external;

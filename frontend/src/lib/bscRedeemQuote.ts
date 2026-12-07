@@ -207,19 +207,30 @@ export function assertRedeemQuote(
   try {assertSettlement(q.settlement);} catch {throw new RedeemRefusal("The queue settlement state could not be confirmed. Refresh the quote.");}
   const options = optionsOf(q);
   const expected = redeemSendParam(composer, input.amount, input, options);
+  const MAX_BSC_REDEEM_NATIVE_FEE_WEI = 500_000_000_000_000_000n;
   const expectedAmount = redeemableShares(input.amount);
   const impliedSharePrice18 = expectedAmount > 0n ? (q.estimatedClaim * 10n ** 18n) / expectedAmount : 0n;
-  // CRV-FC4-03: bound `estimatedClaim` per redeemed share within the realistic sUSDfr NAV corridor
-  // and bound `parReceipt` against `estimatedClaim` so an inflated claim/receipt cannot invert smart routing.
+  // CRV-FC4-03 / CRV-FC5-06: bound `estimatedClaim` per redeemed share within the realistic sUSDfr NAV corridor,
+  // enforce strict lower & upper bounds on `parUsdc`, `parUsdt`, and `parReceipt` relative to `estimatedClaim`,
+  // and cap `nativeFee` so tampered quotes cannot invert smart routing or bypass Stargate return-credit checks.
   requireThat(
     expectedAmount > 0n &&
       isValidSharePriceUsd18(impliedSharePrice18) &&
+      q.parUsdc > 0n &&
       q.parUsdc === q.estimatedClaim / REDEEM.usdScale &&
-      q.parReceipt * REDEEM.usdScale <= (q.estimatedClaim * 105n) / 100n,
+      q.parUsdt > 0n &&
+      q.parReceipt > 0n &&
+      // CRV-FC6-04: Permit bounded Stargate V2 positive rebalance rewards (<= +2%) while keeping
+      // the [90%, 102%] claim corridor on both `parUsdt` and `parReceipt`.
+      q.parReceipt <= (q.parUsdt * 10_200n) / 10_000n &&
+      q.parUsdt * REDEEM.usdScale >= (q.estimatedClaim * 90n) / 100n &&
+      q.parUsdt * REDEEM.usdScale <= (q.estimatedClaim * 102n) / 100n &&
+      q.parReceipt * REDEEM.usdScale >= (q.estimatedClaim * 90n) / 100n &&
+      q.parReceipt * REDEEM.usdScale <= (q.estimatedClaim * 102n) / 100n,
     "The redemption quote claim or payout is outside acceptable NAV bounds.",
   );
   requireThat(q.amount === expectedAmount && q.dustRemainder === input.amount - q.amount && q.ethereumShares === ethereumShares(q.amount)
-    && q.nativeFee > 0n && q.optionsMode === options.mode && q.composeValueWei === options.composeValueWei && q.minimumReceipt === floorUsdt(q.estimatedClaim, q.floor)
+    && q.nativeFee > 0n && q.nativeFee <= MAX_BSC_REDEEM_NATIVE_FEE_WEI && q.optionsMode === options.mode && q.composeValueWei === options.composeValueWei && q.minimumReceipt === floorUsdt(q.estimatedClaim, q.floor)
     && q.parPrice === pricePerUsdfr(q.parReceipt, q.estimatedClaim)
     && q.parMeetsFloor === parAdvice(q.parReceipt, q.minimumReceipt).meetsFloor
     && (["dstEid", "to", "amountLD", "minAmountLD", "extraOptions", "composeMsg", "oftCmd"] as const).every(k => q.send[k] === expected[k]),

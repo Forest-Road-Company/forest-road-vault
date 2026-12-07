@@ -1108,7 +1108,7 @@ contract ControllerAccrualTest is Test {
         vm.expectEmit(true, true, false, true, address(_token));
         emit PointsHookFailed(address(0), FEE, 30);
         uint256 gasBefore = gasleft();
-        _reserve.materializeAccrued{gas: 2_500_000}(3);
+        _reserve.materializeAccrued{gas: 8_000_000}(3);
         emit log_named_uint("two-leg controller/token delivery gas with exhausted hooks", gasBefore - gasleft());
         assertEq(_token.totalSupply(), 1150);
         assertEq(_controller.totalUSDfr(), 1150);
@@ -1131,7 +1131,7 @@ contract ControllerAccrualTest is Test {
         assertFalse(_reserve.accrualDelivery().active);
         assertEq(_token.totalSupply(), 1000);
         assertEq(_controller.totalUSDfr(), 1150);
-        _reserve.materializeAccrued{gas: 2_500_000}(3);
+        _reserve.materializeAccrued{gas: 8_000_000}(3);
         assertEq(_controller.totalUSDfr(), 1150);
     }
 

@@ -775,27 +775,19 @@ contract Fix_R17_01_RecapitalisationDeadlockCreditLayer is CreditLayerFixture {
 
     // ── TRAP (a): THE D7-01 EPOCH-BUDGET SURFACE ─────────────────────────
 
-    /// @notice `RedemptionQueue.availableLiquidity()` is the spot read
-    ///         `idleReserve() * epochLiquidityBps / BPS`, and raising `idleUSDCUnits` raises it in
-    ///         the same block. D7-01 is the flash-manipulation of that read, so a new lever on it
-    ///         has to be argued, not assumed.
-    ///
-    ///         THE ARGUMENT, MEASURED HERE: `recapitalize(X)` moves the budget by EXACTLY what
-    ///         `mint(X)` already moved it by — and `mint` is the stronger lever, because it is
-    ///         fully REVERSIBLE through `redeem`, returning the budget to baseline in the next
-    ///         transaction. `recapitalize` is one-directional and costs the mover the entire
-    ///         amount with no way to unwind and no claim acquired. D7-01's own fix additionally
-    ///         put `closeEpoch` behind `SETTLEMENT_KEEPER_ROLE`, so an attacker cannot co-locate
-    ///         the settlement with the manipulation at all. The surface is not widened.
-    function test_R17_01_recapMovesTheEpochBudgetNoMoreThanMintAlreadyDoes() public {
+    /// @notice LMV-09: reversible primary cash cannot raise the current budget;
+    /// irreversibly donated recapitalization is immediately qualified and buys no
+    /// settlement authority or redeemable claim. All three facts are checked.
+    function test_R17_01_onlyIrreversibleRecapRaisesTheImmediateEpochBudget() public {
         _mintUSDfrTo(alice, 100_000e18);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
         uint256 base = queue.availableLiquidity();
         assertGt(base, 0, "VACUOUS: the budget must be live for this comparison to mean anything");
 
-        // The PRE-EXISTING lever: mint. Permissioned only by KYC, immediate, and REFUNDABLE.
+        // Reversible primary mint cannot qualify cash immediately.
         _mintUSDfrTo(bob, 50_000e18);
         uint256 mintDelta = queue.availableLiquidity() - base;
-        assertGt(mintDelta, 0);
+        assertEq(mintDelta, 0);
         vm.prank(bob);
         controller.redeem(50_000e18);
         assertEq(queue.availableLiquidity(), base, "the mint lever unwinds completely");
@@ -806,8 +798,11 @@ contract Fix_R17_01_RecapitalisationDeadlockCreditLayer is CreditLayerFixture {
         reserves.recapitalize(50_000e6);
         vm.stopPrank();
         uint256 recapDelta = queue.availableLiquidity() - base;
+        (, uint16 liquidityBps) = queue.epochParams();
 
-        assertEq(recapDelta, mintDelta, "R17-01: the new lever moves the budget by exactly the old one's amount");
+        assertEq(
+            recapDelta, 50_000e18 * uint256(liquidityBps) / Config.BPS, "only irreversible new cash raises the budget"
+        );
         // ... and it cannot be unwound: the funder holds nothing to redeem.
         assertEq(usdfr.balanceOf(rescuer), 0, "no claim was acquired");
         assertEq(vault.balanceOf(rescuer), 0);

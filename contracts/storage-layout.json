@@ -124,6 +124,10 @@
       {
         "type": "address",
         "name": "accrualReserve"
+      },
+      {
+        "type": "mapping(uint256 tokenId => uint256)",
+        "name": "servicingNonce"
       }
     ],
     "namespace": "forestroad.storage.ClaimBridge",
@@ -351,6 +355,10 @@
       {
         "type": "mapping(address module => bool)",
         "name": "protocolExempt"
+      },
+      {
+        "type": "mapping(address account => bool)",
+        "name": "fundingRecipientApproved"
       }
     ],
     "namespace": "forestroad.storage.ComplianceRegistry",
@@ -391,6 +399,10 @@
       {
         "type": "uint256",
         "name": "shareScale"
+      },
+      {
+        "type": "uint256",
+        "name": "carriedScale"
       }
     ]
   },
@@ -1029,6 +1041,46 @@
       {
         "type": "bool",
         "name": "permanentlyStopped"
+      },
+      {
+        "type": "uint256",
+        "name": "unpaidCashInterest"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedCashBasis"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedCashCarry"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedPikCarry"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedCashRemainder"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedPikRemainder"
+      },
+      {
+        "type": "uint256",
+        "name": "mixedCashSegmentCumulativeStart"
+      },
+      {
+        "type": "uint64",
+        "name": "mixedRateStart"
+      },
+      {
+        "type": "uint16",
+        "name": "mixedCashRateBps"
+      },
+      {
+        "type": "bool",
+        "name": "mixed"
       }
     ]
   },
@@ -1111,6 +1163,273 @@
         "name": "rateBps"
       }
     ]
+  },
+  "contracts/src/libraries/BorrowerPayoutLib.sol:PayoutStorage": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "IComplianceRegistry",
+        "name": "registry"
+      }
+    ],
+    "namespace": "forestroad.storage.BorrowerPayout",
+    "slot": "0xcc930b8edba69cb0a1dc2a36aaecdb484adbaed2a72b4ed757bcdf5993738500"
+  },
+  "contracts/src/libraries/BridgeFundingLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "total"
+      },
+      {
+        "type": "mapping(uint256 classId => uint256)",
+        "name": "classes"
+      },
+      {
+        "type": "mapping(bytes32 borrowerId => uint256)",
+        "name": "borrowers"
+      },
+      {
+        "type": "mapping(bytes32 stateId => uint256)",
+        "name": "states"
+      },
+      {
+        "type": "mapping(uint256 tokenId => bool)",
+        "name": "counted"
+      },
+      {
+        "type": "uint256",
+        "name": "cursor"
+      },
+      {
+        "type": "uint256",
+        "name": "ceiling"
+      },
+      {
+        "type": "bool",
+        "name": "ready"
+      }
+    ],
+    "namespace": "forestroad.storage.BridgeFunding",
+    "slot": "0xd3b8b20c0d084aa1204c145c498883d4da6ccda05e357b8e6c98fa3818193000"
+  },
+  "contracts/src/libraries/BridgeMixedInterestLib.sol:InterestLegTerms": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "uint16",
+        "name": "cashRateBps"
+      },
+      {
+        "type": "uint16",
+        "name": "pikRateBps"
+      },
+      {
+        "type": "uint64",
+        "name": "cashPaymentInterval"
+      },
+      {
+        "type": "uint64",
+        "name": "nextCashPaymentDue"
+      },
+      {
+        "type": "uint64",
+        "name": "pikCapitalizationInterval"
+      },
+      {
+        "type": "uint64",
+        "name": "nextPikCapitalization"
+      }
+    ]
+  },
+  "contracts/src/libraries/BridgeMixedInterestLib.sol:PendingAmendment": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "InterestLegTerms",
+        "name": "terms"
+      },
+      {
+        "type": "bytes32",
+        "name": "commonHash"
+      },
+      {
+        "type": "bytes32",
+        "name": "amendmentId"
+      },
+      {
+        "type": "bytes32",
+        "name": "attestationHash"
+      }
+    ]
+  },
+  "contracts/src/libraries/BridgeMixedInterestLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "mapping(uint256 facilityId => InterestLegTerms)",
+        "name": "terms"
+      },
+      {
+        "type": "mapping(uint256 facilityId => bytes32)",
+        "name": "commitment"
+      },
+      {
+        "type": "mapping(uint256 facilityId => bytes32)",
+        "name": "originationCommonHash"
+      },
+      {
+        "type": "mapping(uint256 facilityId => PendingAmendment)",
+        "name": "pendingAmendment"
+      },
+      {
+        "type": "bool",
+        "name": "enabled"
+      },
+      {
+        "type": "IComplianceRegistry",
+        "name": "borrowerPayoutRegistry"
+      },
+      {
+        "type": "mapping(uint256 facilityId => uint256)",
+        "name": "originationGeneration"
+      }
+    ],
+    "namespace": "forestroad.storage.ClaimBridgeMixedInterest",
+    "slot": "0x5b29875874efdde9f2b0d1556dcca4e06c98ca7e47c1bf35a515d9037c1efb00"
+  },
+  "contracts/src/libraries/DefaultReliefLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "PastDueReliefIndex.Book",
+        "name": "book"
+      },
+      {
+        "type": "uint256[]",
+        "name": "nativeIds"
+      },
+      {
+        "type": "mapping(uint256 id => uint256)",
+        "name": "nativeIndex"
+      },
+      {
+        "type": "bytes32",
+        "name": "cachedKey"
+      },
+      {
+        "type": "uint256[5]",
+        "name": "cachedDiscounts"
+      }
+    ],
+    "namespace": "forestroad.storage.DefaultRelief",
+    "slot": "0x4b0973138cf75f3ade1481fd963d865f6007f2781863cc6d56e5905b7fa97100"
+  },
+  "contracts/src/libraries/LossProtectionLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "recorded"
+      },
+      {
+        "type": "mapping(address source => uint256 amount)",
+        "name": "seen"
+      },
+      {
+        "type": "bool",
+        "name": "historicalInitialized"
+      }
+    ],
+    "namespace": "forestroad.storage.LossProtection",
+    "slot": "0xf64a7ee24f8409b017a7c1aebfd9f66f7a715ea2eb41b4abdf03dba6bd218a00"
+  },
+  "contracts/src/libraries/PastDueReliefIndex.sol:Book": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "mapping(uint256 classId => mapping(uint256 epoch => mapping(uint256 index => Totals)))",
+        "name": "trees"
+      },
+      {
+        "type": "mapping(uint256 classId => mapping(uint256 epoch => bool))",
+        "name": "fullWeight"
+      },
+      {
+        "type": "mapping(uint256 facilityId => Episode)",
+        "name": "episodes"
+      }
+    ]
+  },
+  "contracts/src/libraries/PastDueReliefIndex.sol:Episode": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint112",
+        "name": "face"
+      },
+      {
+        "type": "uint64",
+        "name": "startedAt"
+      },
+      {
+        "type": "uint8",
+        "name": "classId"
+      },
+      {
+        "type": "bool",
+        "name": "known"
+      },
+      {
+        "type": "bool",
+        "name": "enrolled"
+      }
+    ]
+  },
+  "contracts/src/libraries/PastDueReliefIndex.sol:Totals": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint112",
+        "name": "face"
+      },
+      {
+        "type": "uint144",
+        "name": "moment"
+      }
+    ]
+  },
+  "contracts/src/libraries/ReleaseHistoryMonitorLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "bytes32",
+        "name": "evidenceHash"
+      },
+      {
+        "type": "uint64",
+        "name": "initializedBlock"
+      },
+      {
+        "type": "uint64",
+        "name": "initializedAt"
+      },
+      {
+        "type": "bool",
+        "name": "enabled"
+      },
+      {
+        "type": "uint256",
+        "name": "protectedRounding"
+      },
+      {
+        "type": "uint256",
+        "name": "cashOutflows"
+      }
+    ],
+    "namespace": "forestroad.storage.ReleaseHistoryMonitor",
+    "slot": "0x6469194660fd363c0ee6c152feae78ade9d8b8e62a0f164628c9a3cae3830f00"
   },
   "contracts/src/libraries/ReserveAccrualStorageLib.sol:Identity": {
     "kind": "mapping-value",
@@ -1277,10 +1596,46 @@
       {
         "type": "Migration",
         "name": "migration"
+      },
+      {
+        "type": "bool",
+        "name": "mixedInterestEnabled"
       }
     ],
     "namespace": "forestroad.storage.ContinuousAccrual",
     "slot": "0x2420c1d967401a6739c551e175fd4dfa8e9cd5ee804155e89721bed004930b00"
+  },
+  "contracts/src/libraries/SettlementLiquidityLib.sol:Checkpoint": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "uint64",
+        "name": "at"
+      },
+      {
+        "type": "uint256",
+        "name": "cumulative"
+      }
+    ]
+  },
+  "contracts/src/libraries/SettlementLiquidityLib.sol:State": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "eligible"
+      },
+      {
+        "type": "bool",
+        "name": "initialized"
+      },
+      {
+        "type": "Checkpoint[]",
+        "name": "primary"
+      }
+    ],
+    "namespace": "forestroad.storage.SettlementLiquidity",
+    "slot": "0xd516499f8a4962dbaae5e8b618f43de5cd13920aac17c23e539a65240121de00"
   },
   "contracts/src/libraries/VaultAccrualLib.sol:State": {
     "kind": "namespaced",
@@ -1364,6 +1719,39 @@
     "namespace": "forestroad.storage.MintRedeemController",
     "slot": "0x78d32d002402115460f3fdc161605476f91264ca4d3e131f8b3d65ead1f69100"
   },
+  "contracts/src/PointsModule.sol:BscPointsCheckpoint": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "address",
+        "name": "token"
+      },
+      {
+        "type": "uint64",
+        "name": "blockNumber"
+      },
+      {
+        "type": "uint64",
+        "name": "timestamp"
+      },
+      {
+        "type": "bytes32",
+        "name": "blockHash"
+      },
+      {
+        "type": "bytes32",
+        "name": "root"
+      },
+      {
+        "type": "bytes32",
+        "name": "evidenceHash"
+      },
+      {
+        "type": "uint256",
+        "name": "cumulativeTotal"
+      }
+    ]
+  },
   "contracts/src/PointsModule.sol:PointsStorage": {
     "kind": "namespaced",
     "fields": [
@@ -1426,6 +1814,18 @@
       {
         "type": "mapping(uint256 classId => uint256)",
         "name": "curatorSurvivalWad"
+      },
+      {
+        "type": "mapping(uint256 chainId => BscPointsCheckpoint)",
+        "name": "bscCheckpoints"
+      },
+      {
+        "type": "mapping(address wallet => uint256 cumulativePoints)",
+        "name": "bscCredited"
+      },
+      {
+        "type": "uint256",
+        "name": "bscTotalCredited"
       }
     ],
     "namespace": "forestroad.storage.PointsModule",

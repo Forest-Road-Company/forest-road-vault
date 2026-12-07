@@ -69,9 +69,15 @@ fs_permissions = [{access = "read", path = "./out"}, {access = "read-write", pat
 
     results = {"stage": str(stage), "positive_before": run("positive-before", True), "controls": []}
     cases = [
+        ("mixed-library-record-omitted", "script/LinkedLibraryArtifacts.sol",
+         'a[1] = Entry("BridgeMixedInterestLib", address(BridgeMixedInterestLib));',
+         'a[1] = Entry("BridgeAccrualLib", address(BridgeAccrualLib));'),
         ("migration-library-record-omitted", "script/LinkedLibraryArtifacts.sol",
-         'a[18] = Entry("ReserveMigrationLib", address(ReserveMigrationLib));',
-         'a[18] = Entry("ReserveWiringLib", address(ReserveWiringLib));'),
+         'a[20] = Entry("ReserveMigrationLib", address(ReserveMigrationLib));',
+         'a[20] = Entry("ReserveWiringLib", address(ReserveWiringLib));'),
+        ("migration-view-library-record-omitted", "script/LinkedLibraryArtifacts.sol",
+         'a[21] = Entry("ReserveMigrationViewLib", address(ReserveMigrationViewLib));',
+         'a[21] = Entry("ReserveWiringLib", address(ReserveWiringLib));'),
         ("manifest-recording-omitted", "script/Deploy.s.sol", "LinkedLibraryArtifacts.record(j);",
          'vm.serializeUint(j, "control", 1);'),
         ("validator-library-check-omitted", "script/ValidateMainnet.s.sol", "LinkedLibraryArtifacts.validate();",
@@ -79,8 +85,8 @@ fs_permissions = [{access = "read", path = "./out"}, {access = "read-write", pat
         ("library-codehash-ignored", "script/LinkedLibraryArtifacts.sol", "if (actualHash != expectedHash) {",
          "if (actualHash != expectedHash && entry.implementation == address(0)) {"),
         ("fee-library-record-omitted", "script/LinkedLibraryArtifacts.sol",
-         'a[16] = Entry("VaultFeeMath", address(VaultFeeMath));',
-         'a[16] = Entry("ReserveWiringLib", address(ReserveWiringLib));'),
+         'a[18] = Entry("VaultFeeMath", address(VaultFeeMath));',
+         'a[18] = Entry("ReserveWiringLib", address(ReserveWiringLib));'),
         ("recorded-address-changed", "script/LinkedLibraryArtifacts.sol",
          'VM.serializeAddress(objectKey, string.concat("lib_", entry.name), entry.implementation);',
          'VM.serializeAddress(objectKey, string.concat("lib_", entry.name), address(uint160(entry.implementation) ^ 1));'),

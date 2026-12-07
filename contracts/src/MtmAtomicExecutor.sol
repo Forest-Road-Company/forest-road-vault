@@ -5,6 +5,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 import {IAttestationOracle} from "./interfaces/IAttestationOracle.sol";
 import {IDefaultManager} from "./interfaces/IDefaultManager.sol";
+import {IReliefPricingCache} from "./interfaces/IContinuousAccrual.sol";
 
 /// @title MtmAtomicExecutor — canonical all-or-nothing MTM protection
 /// @notice Permissionlessly relays one threshold-signed valuation and applies the strongest
@@ -84,6 +85,9 @@ contract MtmAtomicExecutor is ReentrancyGuard {
 
         // A hard-threshold breach, or a still-breached call strictly after its deadline,
         // always wins. Only the canonical "threshold not breached" result may fall through.
+        // Prepare outside the attempted liquidation so its threshold refusal cannot
+        // discard the reusable discount work before the margin/cure continuation.
+        try IReliefPricingCache(address(defaultManager)).prepareReliefPricing{gas: 3_000_000}() {} catch {} // Optional optimization; every action retains its authoritative price checks.
         try defaultManager.liquidate(facilityId) {
             action = Action.Liquidate;
         } catch (bytes memory reason) {

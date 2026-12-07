@@ -37,6 +37,22 @@ export class ReceiptStatusUnknownError extends Error {
   }
 }
 
+export const CONFIRMED_EFFECT_UNVERIFIED_MESSAGE =
+  "This transaction succeeded on-chain, but its effect could not be verified from its receipt. Check it on the explorer, and do not send it again.";
+
+/**
+ * A transaction confirmed as successful whose effect could not be verified from its receipt (for
+ * example a receipt without the expected logs). Callers handle it as
+ * {@link ReceiptStatusUnknownError}: never shown as failed, and never as done.
+ */
+export class ConfirmedEffectUnverifiedError extends ReceiptStatusUnknownError {
+  constructor(hash: Hash, cause: unknown) {
+    super(hash, cause);
+    this.name = "ConfirmedEffectUnverifiedError";
+    this.message = CONFIRMED_EFFECT_UNVERIFIED_MESSAGE;
+  }
+}
+
 type WaitArgs = Parameters<PublicClient["waitForTransactionReceipt"]>[0];
 type ReceiptWaiter = {waitForTransactionReceipt: (args: WaitArgs) => Promise<TransactionReceipt>};
 
@@ -82,6 +98,19 @@ export function isReceiptNotFoundError(error: unknown): boolean {
   return false;
 }
 
+export type CanonicalReplacementReason = "cancelled" | "replaced" | "repriced";
+
+export function isCanonicalReplacementReason(reason: unknown): reason is CanonicalReplacementReason {
+  return reason === "cancelled" || reason === "replaced" || reason === "repriced";
+}
+
+export function mergeStickyReplacementReason(
+  prev: CanonicalReplacementReason | null | undefined,
+  next: CanonicalReplacementReason,
+): CanonicalReplacementReason {
+  return prev && prev !== "repriced" ? prev : next;
+}
+
 export async function waitForReceiptRobustly(
   client: ReceiptWaiter,
   args: WaitArgs,
@@ -95,11 +124,30 @@ export async function waitForReceiptRobustly(
 ): Promise<TransactionReceipt> {
   const effectiveMaxTotalMs = maxTotalMs ?? args.timeout;
   const startedAt = now();
+  // CRV-FC8-10 / CRV-FC9-07: Advance polled hash across restarts and ReceiptStatusUnknownError
+  // ONLY when viem's `onReplaced` supplies BOTH a canonical replacement reason AND a valid 32-byte
+  // hex transaction hash.
+  let currentHash: Hash = args.hash;
+  // CRV-FC10-08: one malformed replacement callback means the replacement stream is no longer
+  // trusted, so the polled hash never advances again, even on a later well-formed callback.
+  let replacementTainted = false;
+  const wrappedOnReplaced: WaitArgs["onReplaced"] = (info) => {
+    const nextHash = info?.transaction?.hash;
+    const wellFormed =
+      isCanonicalReplacementReason(info?.reason) &&
+      typeof nextHash === "string" &&
+      /^0x[0-9a-fA-F]{64}$/.test(nextHash);
+    if (!wellFormed) replacementTainted = true;
+    else if (!replacementTainted) currentHash = nextHash as Hash;
+    args.onReplaced?.(info);
+  };
   for (let attempt = 0; ; attempt += 1) {
-    const attemptArgs =
+    const attemptArgs: WaitArgs =
       effectiveMaxTotalMs !== undefined
         ? {
             ...args,
+            hash: currentHash,
+            onReplaced: wrappedOnReplaced,
             timeout: Math.max(
               1,
               Math.min(
@@ -108,23 +156,27 @@ export async function waitForReceiptRobustly(
               ),
             ),
           }
-        : args;
+        : {
+            ...args,
+            hash: currentHash,
+            onReplaced: wrappedOnReplaced,
+          };
     try {
       return await client.waitForTransactionReceipt(attemptArgs);
     } catch (error) {
       // A receipt timeout means the tx was broadcast and may still confirm on-chain. Never report
       // it as a failure (which invites a duplicate submission) and do not restart after a timeout.
-      if (isWaitTimeout(error)) throw new ReceiptStatusUnknownError(args.hash, error);
-      if (attempt >= restarts) throw new ReceiptStatusUnknownError(args.hash, error);
+      if (isWaitTimeout(error)) throw new ReceiptStatusUnknownError(currentHash, error);
+      if (attempt >= restarts) throw new ReceiptStatusUnknownError(currentHash, error);
       if (effectiveMaxTotalMs !== undefined) {
         const remainingBeforeSleep = effectiveMaxTotalMs - (now() - startedAt);
         if (remainingBeforeSleep <= restartDelayMs) {
-          throw new ReceiptStatusUnknownError(args.hash, error);
+          throw new ReceiptStatusUnknownError(currentHash, error);
         }
       }
       await sleep(restartDelayMs);
       if (effectiveMaxTotalMs !== undefined && now() - startedAt >= effectiveMaxTotalMs) {
-        throw new ReceiptStatusUnknownError(args.hash, error);
+        throw new ReceiptStatusUnknownError(currentHash, error);
       }
     }
   }

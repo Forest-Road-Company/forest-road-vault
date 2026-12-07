@@ -118,6 +118,7 @@ contract AccrualLoansHarness {
 contract AccrualLoansTest is Test {
     uint64 private constant T = 1_900_000_000;
     uint64 private constant Q = 90 days;
+    uint64 private constant WORK_UNIT = 6 minutes;
     uint256 private constant P = 1_000_000e18;
     uint256 private constant YEAR = 365 days;
     AccrualLoansHarness private h;
@@ -182,27 +183,28 @@ contract AccrualLoansTest is Test {
         assertEq(h.snapshot(T + Q).gross, 3_500_000e18);
     }
 
-    function test_oneSecondPiKCanBeAdmittedButTwoCannotExceedCapacity() public {
+    function test_sixMinutePikCanBeAdmittedButTwoCannotExceedCapacity() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.paymentInterval = 1;
-        f.nextPaymentDue = T + 1;
+        f.paymentInterval = WORK_UNIT;
+        f.nextPaymentDue = T + WORK_UNIT;
         h.fund(1, f);
-        assertEq(h.annualWork(), YEAR + 4);
-        vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_WorkCapacity.selector, 2 * (YEAR + 4)));
+        uint256 weight = YEAR / WORK_UNIT + 4;
+        assertEq(h.annualWork(), weight);
+        vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_WorkCapacity.selector, 2 * weight));
         h.fund(2, f);
         assertEq(h.registered(), 1);
         assertFalse(h.loan(2).configured);
         assertEq(h.count(), 1);
-        (, uint256 n, bool fresh) = h.checkpoint(T + 100, 32);
+        (, uint256 n, bool fresh) = h.checkpoint(T + 100 * WORK_UNIT, 32);
         assertEq(n, 32);
         assertFalse(fresh);
-        (, n, fresh) = h.checkpoint(T + 100, 32);
+        (, n, fresh) = h.checkpoint(T + 100 * WORK_UNIT, 32);
         assertEq(n, 32);
         assertFalse(fresh);
-        (, n, fresh) = h.checkpoint(T + 100, 32);
+        (, n, fresh) = h.checkpoint(T + 100 * WORK_UNIT, 32);
         assertEq(n, 32);
         assertFalse(fresh);
-        (, n, fresh) = h.checkpoint(T + 100, 32);
+        (, n, fresh) = h.checkpoint(T + 100 * WORK_UNIT, 32);
         assertEq(n, 4);
         assertTrue(fresh);
     }
@@ -223,7 +225,8 @@ contract AccrualLoansTest is Test {
         f.scale = 1;
         f.rateBps = 1;
         f.fundedAt = T + Q;
-        f.nextPaymentDue = f.fundedAt + 1;
+        f.paymentInterval = WORK_UNIT;
+        f.nextPaymentDue = f.fundedAt + WORK_UNIT;
         h.fund(2, f);
         assertEq(h.count(), 0);
         AccrualLoans.Amendment memory a = _amendment(f);
@@ -310,22 +313,22 @@ contract AccrualLoansTest is Test {
 
     function test_provedPositiveCorrectionCanEqualScaleAndCannotReplay() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.principal = uint256(360 days) * 2 / 3;
+        f.principal = uint256(360 days) * 2 / (3 * WORK_UNIT);
         f.balanceCeiling = 3 * f.principal;
         f.scale = 1;
         f.rateBps = 10_000;
-        f.nextPaymentDue = T + 4;
-        f.paymentInterval = 4;
-        f.maturity = T + 8;
+        f.nextPaymentDue = T + 4 * WORK_UNIT;
+        f.paymentInterval = 4 * WORK_UNIT;
+        f.maturity = T + 8 * WORK_UNIT;
         h.fund(1, f);
-        h.repay(1, 1, 0, T + 1);
-        AccrualLoans.LifecycleWork memory work = h.stop(1, T + 2);
+        h.repay(1, 1, 0, T + WORK_UNIT);
+        AccrualLoans.LifecycleWork memory work = h.stop(1, T + 2 * WORK_UNIT);
         assertEq(work.positiveCorrection, 1);
         assertEq(work.roundingLoss, 0);
         assertEq(work.posting, 1);
-        assertEq(h.snapshot(T + 2).gross, 1);
+        assertEq(h.snapshot(T + 2 * WORK_UNIT).gross, 1);
         assertEq(h.loan(1).unpaidInterest, 1);
-        AccrualLoans.LifecycleWork memory again = h.stop(1, T + 2);
+        AccrualLoans.LifecycleWork memory again = h.stop(1, T + 2 * WORK_UNIT);
         assertEq(again.closureNonce, work.closureNonce + 1);
         assertEq(again.positiveCorrection, 0);
         assertEq(again.roundingLoss, 0);
@@ -556,62 +559,64 @@ contract AccrualLoansTest is Test {
 
     function test_longFirstCouponIsNotSuppressedByZeroRegularCoupons() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.principal = 360 days / 2;
+        f.principal = uint256(360 days) / WORK_UNIT / 2;
         f.balanceCeiling = 3 * f.principal;
         f.rateBps = 10_000;
         f.scale = 1;
-        f.paymentInterval = 1;
-        f.nextPaymentDue = T + 4;
-        f.maturity = T + 8;
+        f.paymentInterval = WORK_UNIT;
+        f.nextPaymentDue = T + 4 * WORK_UNIT;
+        f.maturity = T + 8 * WORK_UNIT;
         h.fund(1, f);
         assertEq(h.count(), 1);
-        h.checkpoint(T + 4, 32);
+        h.checkpoint(T + 4 * WORK_UNIT, 32);
         assertEq(h.loan(1).principal, f.principal + 2);
-        assertEq(h.snapshot(T + 4).gross, 2);
+        assertEq(h.snapshot(T + 4 * WORK_UNIT).gross, 2);
         assertEq(h.count(), 0);
     }
 
     function test_pendingCapitalizationCannotSuppressPositiveSuccessorCoupon() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.principal = 360 days - 1;
+        f.principal = uint256(360 days) / WORK_UNIT - 1;
         f.balanceCeiling = 3 * f.principal;
         f.rateBps = 10_000;
         f.scale = 1;
-        f.paymentInterval = 1;
-        f.nextPaymentDue = T + 3;
-        f.maturity = T + 8;
+        f.paymentInterval = WORK_UNIT;
+        f.nextPaymentDue = T + 3 * WORK_UNIT;
+        f.maturity = T + 8 * WORK_UNIT;
         h.fund(1, f);
-        // Keep the pending U while replacing the due with a one-second residual coupon.
+        // Keep the pending U while replacing the due with one reviewed-work-unit residual coupon.
         AccrualLoans.Amendment memory a = _amendment(f);
-        h.amend(1, a, T + 2);
+        h.amend(1, a, T + 2 * WORK_UNIT);
         assertEq(h.loan(1).unpaidInterest, 1);
         assertEq(h.count(), 1);
-        bytes32 beforeService = _stateHash(1, T + 2);
-        h.serviceDormant(1, T + 2);
-        assertEq(_stateHash(1, T + 2), beforeService, "a zero-amount queued segment can enable future income");
-        h.checkpoint(T + 3, 32);
-        assertEq(h.loan(1).principal, 360 days);
+        bytes32 beforeService = _stateHash(1, T + 2 * WORK_UNIT);
+        h.serviceDormant(1, T + 2 * WORK_UNIT);
+        assertEq(
+            _stateHash(1, T + 2 * WORK_UNIT), beforeService, "a zero-amount queued segment can enable future income"
+        );
+        h.checkpoint(T + 3 * WORK_UNIT, 32);
+        assertEq(h.loan(1).principal, uint256(360 days) / WORK_UNIT);
         assertEq(h.count(), 1);
-        h.checkpoint(T + 4, 32);
-        assertEq(h.loan(1).principal, 360 days + 1);
+        h.checkpoint(T + 4 * WORK_UNIT, 32);
+        assertEq(h.loan(1).principal, uint256(360 days) / WORK_UNIT + 1);
     }
 
     function test_preCapPaymentRetainsOriginalFractionAndExpandsOnlyFutureCap() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.principal = uint256(360 days) * 2 / 3;
+        f.principal = uint256(360 days) * 2 / (3 * WORK_UNIT);
         f.balanceCeiling = f.principal + 3;
         f.rateBps = 10_000;
         f.scale = 1;
-        f.paymentInterval = 9;
-        f.nextPaymentDue = T + 9;
-        f.maturity = T + 18;
+        f.paymentInterval = 9 * WORK_UNIT;
+        f.nextPaymentDue = T + 9 * WORK_UNIT;
+        f.maturity = T + 18 * WORK_UNIT;
         h.fund(1, f);
-        h.repay(1, 1, 0, T + 2);
+        h.repay(1, 1, 0, T + 2 * WORK_UNIT);
         assertEq(h.loan(1).terms.periodStart, T);
         assertEq(h.loan(1).terms.cap, 4);
-        h.stop(1, T + 3);
+        h.stop(1, T + 3 * WORK_UNIT);
         assertEq(h.loan(1).unpaidInterest, 2);
-        assertEq(h.snapshot(T + 3).gross, 2);
+        assertEq(h.snapshot(T + 3 * WORK_UNIT).gross, 2);
     }
 
     function test_annualTechnicalSplitsDoNotChangeLongSignedPikBasis() public {
@@ -646,16 +651,17 @@ contract AccrualLoansTest is Test {
 
     function test_workCapacityAmendmentRollsBackReconciliationPostingAndTerms() public {
         AccrualLoans.Funding memory f = _funding(true);
-        f.paymentInterval = 1;
-        f.nextPaymentDue = T + 1;
+        f.paymentInterval = WORK_UNIT;
+        f.nextPaymentDue = T + WORK_UNIT;
         h.fund(1, f);
         h.fund(2, _funding(true));
         bytes32 beforeState = _stateHash(2, T);
         AccrualLoans.Amendment memory a = _amendment(f);
-        vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_WorkCapacity.selector, 2 * (YEAR + 4)));
+        uint256 weight = YEAR / WORK_UNIT + 4;
+        vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_WorkCapacity.selector, 2 * weight));
         h.amend(2, a, T);
         assertEq(_stateHash(2, T), beforeState);
-        assertEq(h.loan(1).paymentInterval, 1);
+        assertEq(h.loan(1).paymentInterval, WORK_UNIT);
     }
 
     function test_cashLegsAreBoundedIndependentlyAndOnlyTheirSumMustBeOnGrid() public {
@@ -889,7 +895,7 @@ contract AccrualLoansTest is Test {
         f.scale = sixDecimals ? 1e12 : 1;
         f.yearSeconds = 365 days;
         f.rateBps = rateSeed % 10_001;
-        f.paymentInterval = durationSeed % uint64(365 days) + 1;
+        f.paymentInterval = WORK_UNIT + durationSeed % uint64(365 days - WORK_UNIT + 1);
         f.nextPaymentDue = T + f.paymentInterval;
         f.maturity = f.nextPaymentDue;
         h.fund(1, f);

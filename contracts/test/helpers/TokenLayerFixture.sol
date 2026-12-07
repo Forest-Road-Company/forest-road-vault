@@ -124,6 +124,14 @@ abstract contract TokenLayerFixture is Test {
         usdfr.renounceRole(Roles.MINTER_ROLE, admin); // no leftover deployer privileges
         reserves.grantRole(Roles.CONTROLLER_ROLE, address(controller));
         reserves.grantRole(Roles.CREDIT_ROLE, creditModule);
+        reserves.setBorrowerPayoutRegistry(address(compliance));
+        compliance.setFundingRecipientAllowed(borrower, true);
+        compliance.setFundingRecipientAllowed(alice, true);
+        compliance.setFundingRecipientAllowed(bob, true);
+        compliance.setFundingRecipientAllowed(carol, true);
+        compliance.setFundingRecipientAllowed(makeAddr("escrow"), true);
+        compliance.setFundingRecipientAllowed(makeAddr("cascadeEscrow"), true);
+        compliance.setFundingRecipientAllowed(makeAddr("facilitySink"), true);
         // AUDIT FIX (R16-M1): `burnLoss` moved off CREDIT_ROLE onto LOSS_BURNER_ROLE, and both
         // endpoints are now governance-named. This mirrors `Deploy.s.sol`: `creditModule` stands
         // in for DefaultManager (mints yield AND burns loss from itself / the vault), and the

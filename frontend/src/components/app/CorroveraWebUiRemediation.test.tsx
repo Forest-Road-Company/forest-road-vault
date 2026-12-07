@@ -10,10 +10,13 @@ import {createRetryableDynamic, RemotePanelBoundary} from "@/components/app/Remo
 import {SolanaRateStateBanner} from "@/components/app/SolanaLiveStatus";
 import {resetSolanaWalletStore, SolanaWalletProvider, useSolanaWallet} from "@/components/app/SolanaWalletProvider";
 import {RedeemCard} from "@/components/app/RedeemCard";
+import {BaseBuyPanel} from "@/components/app/BaseBuyPanel";
 import {BaseBuyTracker} from "@/components/app/BaseCctpTrackers";
 import {useBaseWriteFlow} from "@/components/app/useBaseWriteFlow";
 import {useBscWriteFlow} from "@/components/app/useBscWriteFlow";
-import {BASE_BRIDGE, BASE_MAINNET_PIN, baseBuyHookData} from "@/lib/baseBridge";
+import {BASE_BRIDGE, BASE_MAINNET_PIN, baseBuyHookData, buildCurveSwapCalldata} from "@/lib/baseBridge";
+import {CURVE_QUOTE_LIFETIME_MS} from "@/lib/curvePoolQuote";
+import {computeDepthUtilizationBps, computePriceImpactBps, normalizeTo18, rankSmartRoutes, sharesToUsd18} from "@/lib/chainSmartRouter";
 import {loadBaseBuyRecords, saveBaseBuyRecord, type BaseBuyJournalRecord} from "@/lib/baseJournal";
 import {SOLANA_RATE_STATE_BYTE_LEN, SOLANA_RATE_STATE_DISCRIMINATOR} from "@/lib/solanaBridge";
 
@@ -38,9 +41,15 @@ vi.mock("@/config/contracts", async (importOriginal) => {
   return {...actual, CHAIN_ID: 1, CONTRACTS: {...actual.CONTRACTS, sUSDfr: "0xAF559d1D59B33ca4b950AB2091372Af8a773E234"}};
 });
 
+const wagmiHarness = {
+  address: "0x1111111111111111111111111111111111111111" as Address,
+  chainId: 1 as number,
+  connector: undefined as undefined | {getProvider: () => Promise<{request: (a: {method: string; params?: unknown[]}) => Promise<unknown>}>},
+};
+
 vi.mock("wagmi", () => ({
-  useAccount: () => ({address: "0x1111111111111111111111111111111111111111", chainId: 1, connector: undefined}),
-  useSwitchChain: () => ({switchChainAsync: vi.fn(), isPending: false}),
+  useAccount: () => ({address: wagmiHarness.address, isConnected: true, chainId: wagmiHarness.chainId, connector: wagmiHarness.connector}),
+  useSwitchChain: () => ({switchChain: vi.fn(), switchChainAsync: vi.fn(), isPending: false, error: null}),
   usePublicClient: () => ({
     getBlock: vi.fn(async () => ({timestamp: BigInt(NOW)})),
     getBlockNumber: vi.fn(async () => 100n),
@@ -63,6 +72,10 @@ vi.mock("@/components/app/useNowSeconds", () => ({useNowSeconds: () => NOW}));
 
 afterEach(() => {
   mockReads = {};
+  wagmiHarness.address = "0x1111111111111111111111111111111111111111";
+  wagmiHarness.chainId = 1;
+  wagmiHarness.connector = undefined;
+  delete (window as unknown as {phantom?: unknown}).phantom;
   resetSolanaWalletStore();
   vi.restoreAllMocks();
 });
@@ -1089,5 +1102,1220 @@ describe("Corrovera UI Remediation Regressions (CRV-WEB-16, 24, 28)", () => {
     expect(ctx.error).toMatch(/Mainnet/i);
 
     unreg?.();
+  });
+
+  // ── Round-6 Fix-Check #5 UI Remediation Regressions (CRV-FC5-08A/B/C-UI) ────────────────
+
+  it("CRV-FC5-08A/B/C-UI [MEDIUM, POC-FC5-08A/B/C-UI]: SolanaWalletProvider rejects off-mainnet connect() without stale fallback, detects wallet.accounts-only devnet switches, rolls back changeSubscribed on throw, and clears UI when detach throws", async () => {
+    // Part A: connect() returning explicitly devnet res.accounts MUST reject and NOT fall back to stale wallet.accounts
+    const devnetPk = Keypair.generate().publicKey.toBase58();
+    const staleMainnetPk = Keypair.generate().publicKey.toBase58();
+    const walletA = {
+      name: "FC5InvertedA",
+      version: "1.0.0",
+      chains: ["solana:mainnet", "solana:devnet"],
+      accounts: [{address: staleMainnetPk, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          version: "1.0.0",
+          connect: vi.fn(async () => ({accounts: [{address: devnetPk, chains: ["solana:devnet"]}]})),
+        },
+        "standard:disconnect": {version: "1.0.0", disconnect: vi.fn(async () => undefined)},
+        "standard:events": {version: "1.0.0", on: vi.fn(() => () => undefined)},
+      },
+    };
+
+    // Part B: change({chains}) WITHOUT props.accounts when wallet.accounts mutated to devnet MUST disconnect
+    const pkB = Keypair.generate().publicKey.toBase58();
+    let emitChangeB: ((p: {chains?: readonly string[]}) => void) | null = null;
+    const walletB = {
+      name: "FC5InvertedB",
+      version: "1.0.0",
+      chains: ["solana:mainnet", "solana:devnet"],
+      accounts: [{address: pkB, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          version: "1.0.0",
+          connect: vi.fn(async () => ({accounts: [{address: pkB, chains: ["solana:mainnet"]}]})),
+        },
+        "standard:disconnect": {version: "1.0.0", disconnect: vi.fn(async () => undefined)},
+        "standard:events": {
+          version: "1.0.0",
+          on: (_ev: string, fn: (p: {chains?: readonly string[]}) => void) => {
+            emitChangeB = fn;
+            return () => {
+              throw new Error("throwing unsubscribe must not leave UI stuck connected");
+            };
+          },
+        },
+      },
+    };
+
+    // Part C: throwing eventsFeat.on MUST roll back changeSubscribed=false so reconnect subscribes cleanly
+    const pkC = Keypair.generate().publicKey.toBase58();
+    let onCallsC = 0;
+    const walletC = {
+      name: "FC5InvertedC",
+      version: "1.0.0",
+      chains: ["solana:mainnet"],
+      accounts: [{address: pkC, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          version: "1.0.0",
+          connect: vi.fn(async () => ({accounts: [{address: pkC, chains: ["solana:mainnet"]}]})),
+        },
+        "standard:disconnect": {version: "1.0.0", disconnect: vi.fn(async () => undefined)},
+        "standard:events": {
+          version: "1.0.0",
+          on: vi.fn(() => {
+            onCallsC += 1;
+            if (onCallsC === 1) throw new Error("transient extension bridge error");
+            return () => undefined;
+          }),
+        },
+      },
+    };
+
+    let ctx!: ReturnType<typeof useSolanaWallet>;
+    function Probe() {
+      ctx = useSolanaWallet();
+      return null;
+    }
+
+    render(
+      <SolanaWalletProvider>
+        <Probe />
+      </SolanaWalletProvider>,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    let unreg: (() => void) | undefined;
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("wallet-standard:register-wallet", {
+          detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+            unreg = register(walletA, walletB, walletC);
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(ctx.availableWallets).toContain("FC5InvertedA");
+      expect(ctx.availableWallets).toContain("FC5InvertedB");
+      expect(ctx.availableWallets).toContain("FC5InvertedC");
+    });
+
+    // Inverted POC-FC5-08A-UI
+    await act(async () => {
+      await ctx.connect("FC5InvertedA");
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.walletPubkey).toBeNull();
+    expect(ctx.error).toMatch(/Mainnet/i);
+
+    // Inverted POC-FC5-08B-UI (+ throwing changeUnsub must NOT keep UI stuck connected!)
+    await act(async () => {
+      await ctx.connect("FC5InvertedB");
+    });
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(pkB);
+    walletB.accounts = [{address: pkB, chains: ["solana:devnet"]}];
+    act(() => {
+      emitChangeB?.({chains: ["solana:mainnet", "solana:devnet"]});
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.walletPubkey).toBeNull();
+    expect(ctx.error).toMatch(/Mainnet/i);
+
+    // Inverted POC-FC5-08C-UI
+    await act(async () => {
+      await ctx.connect("FC5InvertedC");
+    });
+    expect(onCallsC).toBe(1);
+    expect(ctx.connected).toBe(false);
+    await act(async () => {
+      await ctx.connect("FC5InvertedC");
+    });
+    expect(onCallsC).toBe(2);
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(pkC);
+    await act(async () => {
+      await ctx.disconnect();
+    });
+    expect(ctx.connected).toBe(false);
+
+    unreg?.();
+  });
+
+  it("CRV-FC6-06 [MEDIUM, inverted POC-FC6-08a/b/c]: SolanaWalletProvider rolls back listeners on Wallet Standard & legacy throw, rejects explicit empty accounts=[], and reconciles Mainnet switches on change({})", async () => {
+    const aliceSol = Keypair.generate().publicKey.toBase58();
+    const bobSol = Keypair.generate().publicKey.toBase58();
+    let onCallsA = 0;
+    const unsubSpyA = vi.fn();
+    let emitChangeC: ((props: {accounts?: unknown[]; chains?: string[]}) => void) | null = null;
+    let connectReturnsEmpty = true;
+
+    const stdWalletA = {
+      name: "FC6StdA",
+      chains: ["solana:mainnet"],
+      accounts: [{address: aliceSol, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          connect: vi.fn(async () => ({accounts: [{address: aliceSol, chains: ["solana:mainnet"]}]})),
+        },
+        "standard:disconnect": {disconnect: vi.fn(async () => undefined)},
+        "standard:events": {
+          on: vi.fn(() => {
+            onCallsA += 1;
+            if (onCallsA === 1) throw new Error("transient extension event failure");
+            return unsubSpyA;
+          }),
+        },
+      },
+    };
+    const stdWalletC = {
+      name: "FC6StdC",
+      chains: ["solana:mainnet"],
+      accounts: [{address: aliceSol, chains: ["solana:mainnet"]}],
+      features: {
+        "standard:connect": {
+          connect: vi.fn(async () =>
+            connectReturnsEmpty
+              ? {accounts: []}
+              : {accounts: [{address: aliceSol, chains: ["solana:mainnet"]}]},
+          ),
+        },
+        "standard:disconnect": {disconnect: vi.fn(async () => undefined)},
+        "standard:events": {
+          on: vi.fn((_ev: string, cb: (props: {accounts?: unknown[]; chains?: string[]}) => void) => {
+            emitChangeC = cb;
+            return () => undefined;
+          }),
+        },
+      },
+    };
+
+    const legacyListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    const legacyOff = vi.fn();
+    (window as unknown as {phantom?: unknown}).phantom = {
+      solana: {
+        isPhantom: true,
+        publicKey: {toBase58: () => aliceSol},
+        connect: vi.fn(async () => ({publicKey: {toBase58: () => aliceSol}})),
+        disconnect: vi.fn(async () => undefined),
+        on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+          if (event === "disconnect") throw new Error("disconnect listener unsupported");
+          const arr = legacyListeners.get(event) ?? [];
+          arr.push(fn);
+          legacyListeners.set(event, arr);
+        }),
+        off: legacyOff,
+      },
+    };
+
+    let ctx!: ReturnType<typeof useSolanaWallet>;
+    function Probe() {
+      ctx = useSolanaWallet();
+      return null;
+    }
+    render(
+      <SolanaWalletProvider>
+        <Probe />
+      </SolanaWalletProvider>,
+    );
+    const unregHolder: {fn: (() => void) | null} = {fn: null};
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      window.dispatchEvent(
+        new CustomEvent("wallet-standard:register-wallet", {
+          detail: (api: {register: (...wallets: unknown[]) => () => void}) => {
+            unregHolder.fn = api.register(stdWalletA, stdWalletC);
+          },
+        }),
+      );
+    });
+
+    // Inverted POC-FC6-08a: throwing eventsFeat.on("change") rolls back eventListeners so subsequent disconnect calls unsubSpyA()!
+    await act(async () => {
+      await ctx.connect("FC6StdA");
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.error).toMatch(/transient extension event failure/);
+    await act(async () => {
+      await ctx.connect("FC6StdA");
+    });
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(aliceSol);
+    await act(async () => {
+      await ctx.disconnect();
+    });
+    expect(ctx.connected).toBe(false);
+    expect(unsubSpyA).toHaveBeenCalledTimes(1);
+
+    // Inverted POC-FC6-08b: legacy provider throwing in on("disconnect") detaches accountChanged and NEVER allows ghost connection!
+    await act(async () => {
+      await ctx.connect("Phantom");
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.providerName).toBeNull();
+    expect(ctx.error).toMatch(/disconnect listener unsupported/);
+    expect(legacyOff).toHaveBeenCalled();
+    act(() => {
+      for (const fn of legacyListeners.get("accountChanged") ?? []) fn({toBase58: () => bobSol});
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.walletPubkey).toBeNull();
+    expect(ctx.providerName).toBeNull();
+
+    // Inverted POC-FC6-08c (part 1): explicit empty connect() accounts:[] MUST NOT fall back to stale wallet.accounts!
+    await act(async () => {
+      await ctx.connect("FC6StdC");
+    });
+    expect(ctx.connected).toBe(false);
+    expect(ctx.walletPubkey).toBeNull();
+    expect(ctx.error).toMatch(/did not grant access/i);
+
+    // Inverted POC-FC6-08c (part 2): connect succeeds, then change({chains:["solana:mainnet"]}) omitting props.accounts reconciles live wallet.accounts -> updates to bobSol!
+    connectReturnsEmpty = false;
+    await act(async () => {
+      await ctx.connect("FC6StdC");
+    });
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(aliceSol);
+    stdWalletC.accounts = [{address: bobSol, chains: ["solana:mainnet"]}];
+    act(() => {
+      emitChangeC?.({chains: ["solana:mainnet"]});
+    });
+    expect(ctx.connected).toBe(true);
+    expect(ctx.walletPubkey).toBe(bobSol);
+
+    unregHolder.fn?.();
+  });
+
+  it("CRV-FC6-05 [MEDIUM, inverted POC-FC6-09]: BaseBuyPanel venueScope invalidation during in-flight simulation blocks wallet eth_sendTransaction completely", async () => {
+    const prevChain = process.env.NEXT_PUBLIC_CHAIN_ID;
+    const prevBaseBuy = process.env.NEXT_PUBLIC_BASE_BUY;
+    const prevBaseMint = process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT;
+    try {
+      process.env.NEXT_PUBLIC_CHAIN_ID = "1";
+      process.env.NEXT_PUBLIC_BASE_BUY = "true";
+      process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT = "true";
+
+      const ALICE = getAddress("0x1111111111111111111111111111111111111111");
+      const blockHash = `0x${"11".repeat(32)}` as Hex;
+      const sendTxSpy = vi.fn(async () => `0x${"de".repeat(32)}` as Hex);
+      const baseProvider = {
+        request: vi.fn(async ({method}: {method: string}) => {
+          if (method === "eth_chainId") return "0x2105";
+          if (method === "eth_accounts") return [ALICE];
+          if (method === "eth_blockNumber") return "0x1c9c380";
+          if (method === "eth_getBlockByNumber") return {number: "0x1c9c380", hash: blockHash};
+          if (method === "eth_sendTransaction") return sendTxSpy();
+          return "0x";
+        }),
+      };
+      wagmiHarness.address = ALICE;
+      wagmiHarness.chainId = 8453;
+      wagmiHarness.connector = {getProvider: async () => baseProvider};
+
+      const bindings = {
+        adapter: BASE_MAINNET_PIN.adapter,
+        oft: BASE_MAINNET_PIN.oft,
+        buyComposer: BASE_MAINNET_PIN.buyComposer,
+        depositComposer: BASE_MAINNET_PIN.depositComposer,
+        curvePool: BASE_MAINNET_PIN.curvePool,
+        curveAdapter: BASE_MAINNET_PIN.curveAdapter,
+        usdcIndex: 0,
+        susdfrIndex: 1,
+        stakeRouteId: BASE_MAINNET_PIN.stakeRouteId,
+        ethereumStartBlock: BASE_MAINNET_PIN.ethereumStartBlock,
+        baseStartBlock: BASE_MAINNET_PIN.baseStartBlock,
+        codeHashes: BASE_MAINNET_PIN.codeHashes,
+      };
+      const nowSec = Math.floor(Date.now() / 1000);
+      const createdAt = Date.now();
+      const amountIn = 100_000_000n;
+      const expectedOut = 95n * 10n ** 18n;
+      const slippageBps = 50n;
+      const minOut = (expectedOut * (10_000n - slippageBps)) / 10_000n;
+      const oracleRate18 = 1_050_000_000_000_000_000n;
+      const poolInBalance = 500_000_000_000n;
+      const poolOutBalance = 500_000n * 10n ** 18n;
+      const fairUsd18 = normalizeTo18(amountIn, 6);
+      const actualUsd18 = sharesToUsd18(expectedOut, oracleRate18);
+      const poolOutLiquidityUsd18 = sharesToUsd18(poolOutBalance, oracleRate18);
+      const priceImpactBps = computePriceImpactBps(actualUsd18, fairUsd18);
+      const depthUtilizationBps = computeDepthUtilizationBps(expectedOut, poolOutBalance);
+      const curveCalldata = buildCurveSwapCalldata({
+        pool: BASE_MAINNET_PIN.curvePool,
+        i: 0,
+        j: 1,
+        dx: amountIn,
+        minDy: minOut,
+        receiver: ALICE,
+      }).data;
+      const curveQuoteWire = {
+        version: 1,
+        chainId: 8453,
+        direction: "buy",
+        account: ALICE,
+        pool: BASE_MAINNET_PIN.curvePool,
+        adapter: BASE_MAINNET_PIN.curveAdapter,
+        tokenIn: BASE_BRIDGE.baseUsdc,
+        tokenOut: BASE_MAINNET_PIN.oft,
+        tokenInDecimals: 6,
+        tokenOutDecimals: 18,
+        tokenInSymbol: "USDC",
+        tokenOutSymbol: "sUSDfr",
+        i: 0,
+        j: 1,
+        amountIn: amountIn.toString(),
+        expectedOut: expectedOut.toString(),
+        minOut: minOut.toString(),
+        slippageBps: slippageBps.toString(),
+        oracleRate18: oracleRate18.toString(),
+        poolInBalance: poolInBalance.toString(),
+        poolOutBalance: poolOutBalance.toString(),
+        poolOutLiquidityUsd18: poolOutLiquidityUsd18.toString(),
+        poolFeeBps: 4,
+        priceImpactBps,
+        depthUtilizationBps,
+        calldata: curveCalldata,
+        block: {number: String(BigInt(BASE_MAINNET_PIN.baseStartBlock) + 100n), timestamp: String(nowSec), hash: `0x${"ab".repeat(32)}`},
+        createdAt,
+        expiresAt: createdAt + CURVE_QUOTE_LIFETIME_MS,
+      };
+      const ranking = rankSmartRoutes([
+        {
+          venue: "curve",
+          label: "Base Curve Pool",
+          speed: "instant",
+          speedLabel: "~2 sec",
+          available: true,
+          expectedOut,
+          minOut,
+          outputDecimals: 18,
+          outputSymbol: "sUSDfr",
+          grossOutUsd18: actualUsd18,
+          nativeFeeWei: 0n,
+          nativeSymbol: "ETH",
+          feeUsd18: 0n,
+          netOutUsd18: actualUsd18,
+          priceImpactBps,
+          poolLiquidityUsd18: poolOutLiquidityUsd18,
+          depthUtilizationBps,
+        },
+      ], "buy");
+      const rankingWire = JSON.parse(JSON.stringify(ranking, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
+
+      let curveEnabledServer = true;
+      let resolveCurveSim: ((res: Response) => void) | null = null;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === "/api/base/buy") {
+          return new Response(
+            JSON.stringify({ok: true, bindings, primaryMintEnabled: true, curveEnabled: curveEnabledServer}),
+            {status: 200},
+          );
+        }
+        if (url === "/api/base/buy/quote") {
+          return new Response(JSON.stringify({ok: true, ranking: rankingWire, quotes: {curve: curveQuoteWire}}), {status: 200});
+        }
+        if (url === "/api/base/read") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {method?: string; params?: Array<{to?: string; data?: string}>};
+          if (body.method === "eth_chainId") return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x2105"}), {status: 200});
+          if (body.method === "eth_blockNumber") return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x1c9c380"}), {status: 200});
+          if (body.method === "eth_getBlockByNumber") {
+            return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: {number: "0x1c9c380", hash: blockHash}}), {status: 200});
+          }
+          if (body.method === "eth_getBalance") {
+            return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${(10n ** 17n).toString(16)}`}), {status: 200});
+          }
+          if (body.method === "eth_call") {
+            const txObj = body.params?.[0];
+            if (txObj?.to?.toLowerCase() === BASE_MAINNET_PIN.curvePool.toLowerCase()) {
+              return new Promise<Response>((resolve) => {
+                resolveCurveSim = resolve;
+              });
+            }
+            // USDC balanceOf / allowance -> 500 USDC (already approved)
+            return new Response(
+              JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${(500_000_000n).toString(16).padStart(64, "0")}`}),
+              {status: 200},
+            );
+          }
+        }
+        return new Response(JSON.stringify({ok: false, message: "unexpected"}), {status: 503});
+      });
+
+      const {rerender} = render(<BaseBuyPanel active />);
+      const inputEl = await screen.findByLabelText(/USDC amount on Base/i);
+      fireEvent.change(inputEl, {target: {value: "100"}});
+      fireEvent.click(screen.getByRole("button", {name: /Compare best route/i}));
+      const submitBtn = await screen.findByRole("button", {name: /Swap on Base Curve/i});
+
+      // Trigger execution -> pauses inside Curve eth_call simulation.
+      fireEvent.click(submitBtn);
+      await waitFor(() => expect(resolveCurveSim).not.toBeNull());
+
+      // Disable Curve mid-simulation -> flips venueScope!
+      curveEnabledServer = false;
+      rerender(<BaseBuyPanel active={false} />);
+      rerender(<BaseBuyPanel active />);
+      await waitFor(() => expect(screen.queryByRole("button", {name: /Swap on Base Curve/i})).not.toBeInTheDocument());
+
+      // Now resolve the paused Curve simulation -> eth_sendTransaction MUST NOT be called!
+      await act(async () => {
+        resolveCurveSim!(
+          new Response(
+            JSON.stringify({jsonrpc: "2.0", id: 1, result: `0x${(95n * 10n ** 18n).toString(16).padStart(64, "0")}`}),
+            {status: 200},
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(sendTxSpy).not.toHaveBeenCalled();
+
+      // Verify BaseRedeemPanel also gates every flow.run call with assertCurrentSubmission & venueScope
+      const baseRedeemSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components/app/BaseRedeemPanel.tsx"),
+        "utf8",
+      );
+      expect(baseRedeemSrc).toContain("useBaseWriteFlow(owner, chainId, venueScope)");
+      expect(baseRedeemSrc.split("assertCurrentSubmission").length - 1).toBeGreaterThanOrEqual(4);
+    } finally {
+      if (prevChain === undefined) delete process.env.NEXT_PUBLIC_CHAIN_ID;
+      else process.env.NEXT_PUBLIC_CHAIN_ID = prevChain;
+      if (prevBaseBuy === undefined) delete process.env.NEXT_PUBLIC_BASE_BUY;
+      else process.env.NEXT_PUBLIC_BASE_BUY = prevBaseBuy;
+      if (prevBaseMint === undefined) delete process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT;
+      else process.env.NEXT_PUBLIC_BASE_PRIMARY_MINT = prevBaseMint;
+    }
+  });
+
+  it("CRV-FC7-05 & CRV-FC7-06 [MEDIUM, inverted POC-FC7-09 & POC-FC7-12]: SolanaWalletProvider burns generation token on failed listener attach without off/removeListener, falls back from throwing off to removeListener, and re-emits empty-accounts change after pending disconnect settles", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const alice = Keypair.generate().publicKey.toBase58();
+    const bob = Keypair.generate().publicKey.toBase58();
+
+    function Harness() {
+      const w = useSolanaWallet();
+      return (
+        <div>
+          <span data-testid="fc7-pk">{w.walletPubkey ?? "none"}</span>
+          <span data-testid="fc7-err">{w.error ?? "ok"}</span>
+          <button type="button" onClick={() => void w.connect("Phantom")}>connect-phantom</button>
+          <button type="button" onClick={() => void w.connect("StdWallet")}>connect-std</button>
+          <button type="button" onClick={() => void w.disconnect()}>disconnect</button>
+        </div>
+      );
+    }
+
+    // 1. POC-FC7-09 (CRV-FC7-05): Legacy provider WITHOUT `off` or `removeListener` throws on
+    // `on("disconnect")` during attempt 1 (after registering `accountChanged`). Attempt 2 succeeds
+    // with a fresh monotonic generation so firing the leaked attempt-1 handler MUST NOT tear down session 2.
+    resetSolanaWalletStore();
+    const savedPhantom = win.phantom;
+    const savedSolana = win.solana;
+    try {
+      const leakedHandlers: Array<(arg?: unknown) => void> = [];
+      let disconnectCalls = 0;
+      const legacyProvider = {
+        isPhantom: true,
+        publicKey: {toBase58: () => alice},
+        connect: vi.fn(async () => ({publicKey: {toBase58: () => alice}})),
+        disconnect: vi.fn(async () => undefined),
+        on: vi.fn((ev: string, fn: (arg?: unknown) => void) => {
+          if (ev === "accountChanged") leakedHandlers.push(fn);
+          if (ev === "disconnect") {
+            disconnectCalls += 1;
+            if (disconnectCalls === 1) throw new Error("disconnect listener unsupported on first call");
+          }
+        }),
+        // Intentionally NO `off` and NO `removeListener`!
+      };
+      win.phantom = {solana: legacyProvider};
+      win.solana = undefined;
+
+      const view1 = render(
+        <SolanaWalletProvider>
+          <Harness />
+        </SolanaWalletProvider>,
+      );
+      await userEvent.click(view1.getByText("connect-phantom"));
+      await waitFor(() => expect(view1.getByTestId("fc7-err").textContent).toMatch(/unsupported/i));
+      expect(view1.getByTestId("fc7-pk").textContent).toBe("none");
+      expect(leakedHandlers).toHaveLength(1);
+
+      // Attempt 2 succeeds!
+      await userEvent.click(view1.getByText("connect-phantom"));
+      await waitFor(() => expect(view1.getByTestId("fc7-pk").textContent).toBe(alice));
+      expect(leakedHandlers).toHaveLength(2);
+
+      // Fire the leaked attempt-1 `accountChanged(null)` handler — MUST be inert!
+      act(() => {
+        leakedHandlers[0]!(null);
+      });
+      expect(view1.getByTestId("fc7-pk").textContent).toBe(alice);
+
+      // Live attempt-2 `accountChanged(bob)` still works cleanly!
+      act(() => {
+        leakedHandlers[1]!({toBase58: () => bob});
+      });
+      expect(view1.getByTestId("fc7-pk").textContent).toBe(bob);
+
+      // Also verify `off` throwing falls back to `removeListener` during rollback!
+      const removeListenerSpy = vi.fn();
+      let offThrowsCalls = 0;
+      const fallbackProvider = {
+        isPhantom: true,
+        publicKey: {toBase58: () => alice},
+        connect: vi.fn(async () => ({publicKey: {toBase58: () => alice}})),
+        disconnect: vi.fn(async () => undefined),
+        on: vi.fn((ev: string) => {
+          if (ev === "offMainnet") throw new Error("offMainnet failed");
+        }),
+        off: vi.fn(() => {
+          offThrowsCalls += 1;
+          throw new Error("off broken");
+        }),
+        removeListener: removeListenerSpy,
+      };
+      await userEvent.click(view1.getByText("disconnect"));
+      win.phantom = {solana: fallbackProvider};
+      await userEvent.click(view1.getByText("connect-phantom"));
+      await waitFor(() => expect(view1.getByTestId("fc7-err").textContent).toMatch(/offMainnet failed/i));
+      expect(offThrowsCalls).toBeGreaterThanOrEqual(3);
+      expect(removeListenerSpy).toHaveBeenCalledTimes(3);
+      view1.unmount();
+    } finally {
+      win.phantom = savedPhantom;
+      win.solana = savedSolana;
+      resetSolanaWalletStore();
+    }
+
+    // 2. POC-FC7-12 (CRV-FC7-06): Wallet Standard `change({chains: ["solana:mainnet"]})` with empty
+    // `wallet.accounts = []` suppressed during a prior hanging disconnect MUST still disconnect the
+    // UI when a subsequent `change({chains: ["solana:mainnet"]})` fires after disconnect settles.
+    const savedPhantom2 = win.phantom;
+    const savedSolana2 = win.solana;
+    try {
+      win.phantom = undefined;
+      win.solana = undefined;
+      let resolvePendingDisconnect: (() => void) | null = null;
+      let changeCb: ((props: {chains?: string[]; accounts?: Array<{address: string; chains: string[]}>}) => void) | null = null;
+      const stdWallet = {
+        name: "StdWallet",
+        chains: ["solana:mainnet"],
+        accounts: [{address: alice, chains: ["solana:mainnet"]}] as Array<{address: string; chains: string[]}>,
+        features: {
+          "standard:connect": {
+            connect: vi.fn(async () => ({accounts: stdWallet.accounts})),
+          },
+          "standard:disconnect": {
+            disconnect: vi.fn(
+              () =>
+                new Promise<void>((resolve) => {
+                  resolvePendingDisconnect = resolve;
+                }),
+            ),
+          },
+          "standard:events": {
+            on: vi.fn((ev: string, cb: (props: {chains?: string[]; accounts?: Array<{address: string; chains: string[]}>}) => void) => {
+              if (ev === "change") changeCb = cb;
+              return () => undefined;
+            }),
+          },
+        },
+      };
+      // Register via Wallet Standard `wallet-standard:register-wallet` event.
+      const view2 = render(
+        <SolanaWalletProvider>
+          <Harness />
+        </SolanaWalletProvider>,
+      );
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("wallet-standard:register-wallet", {
+            detail: (api: {register: (w: unknown) => void}) => api.register(stdWallet),
+          }),
+        );
+      });
+
+      // Connect session 1 -> trigger hanging disconnect -> reconnect session 2 while disconnect is still pending.
+      await userEvent.click(view2.getByText("connect-std"));
+      await waitFor(() => expect(view2.getByTestId("fc7-pk").textContent).toBe(alice));
+      await userEvent.click(view2.getByText("disconnect"));
+      await waitFor(() => expect(view2.getByTestId("fc7-pk").textContent).toBe("none"));
+      await userEvent.click(view2.getByText("connect-std"));
+      await waitFor(() => expect(view2.getByTestId("fc7-pk").textContent).toBe(alice));
+
+      // Sanity: metadata-only change while account [alice] is still active keeps alice connected.
+      act(() => {
+        changeCb!({chains: ["solana:mainnet"]});
+      });
+      expect(view2.getByTestId("fc7-pk").textContent).toBe(alice);
+
+      // Step 2: While prior disconnect is STILL pending, wallet revokes accounts -> [] and fires metadata-only change.
+      stdWallet.accounts = [];
+      act(() => {
+        changeCb!({chains: ["solana:mainnet"]});
+      });
+      // Suppressed during pending prior disconnect.
+      expect(view2.getByTestId("fc7-pk").textContent).toBe(alice);
+
+      // Step 3: Prior disconnect settles!
+      await act(async () => {
+        resolvePendingDisconnect!();
+        await Promise.resolve();
+      });
+
+      // Step 4: CRV-FC8-07 (POC-FC8-07 inverted): Even WITHOUT any second `change` event,
+      // `releasePending()` reconciles live `target.publicKey === null` and disconnects immediately!
+      await waitFor(() => expect(view2.getByTestId("fc7-pk").textContent).toBe("none"));
+      // And any subsequent metadata-only `change({chains: ["solana:mainnet"]})` keeps it cleanly disconnected.
+      act(() => {
+        changeCb!({chains: ["solana:mainnet"]});
+      });
+      expect(view2.getByTestId("fc7-pk").textContent).toBe("none");
+      view2.unmount();
+    } finally {
+      win.phantom = savedPhantom2;
+      win.solana = savedSolana2;
+      resetSolanaWalletStore();
+    }
+  });
+
+  it("CRV-FC8-07 [MEDIUM, inverted POC-FC8-07]: Wallet Standard single final change({accounts: []}) during pending disconnect reconciles automatically when disconnect() settles without requiring a second change event", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const savedPhantom = win.phantom;
+    const savedSolana = win.solana;
+    const pk1 = Keypair.generate().publicKey;
+    const pk1Str = pk1.toBase58();
+    const pk1Bytes = pk1.toBytes();
+    let emitChange: ((props: {accounts?: unknown[]; chains?: string[]}) => void) | null = null;
+    let resolveDisconnect!: () => void;
+    let unreg: (() => void) | undefined;
+
+    try {
+      win.phantom = undefined;
+      win.solana = undefined;
+      resetSolanaWalletStore();
+      const wsWallet = {
+        name: "SingleEventClearWalletFC8",
+        version: "1.0.0",
+        chains: ["solana:mainnet"],
+        accounts: [
+          {address: pk1Str, publicKey: pk1Bytes, chains: ["solana:mainnet"], features: ["solana:signAndSendTransaction"]},
+        ] as unknown[],
+        features: {
+          "standard:connect": {
+            version: "1.0.0",
+            connect: vi.fn(async () => ({accounts: wsWallet.accounts})),
+          },
+          "standard:disconnect": {
+            version: "1.0.0",
+            disconnect: vi.fn(
+              () =>
+                new Promise<void>((r) => {
+                  resolveDisconnect = r;
+                }),
+            ),
+          },
+          "standard:events": {
+            version: "1.0.0",
+            on: vi.fn((ev: string, fn: (props: {accounts?: unknown[]; chains?: string[]}) => void) => {
+              if (ev === "change") emitChange = fn;
+              return () => {};
+            }),
+          },
+          "solana:signAndSendTransaction": {version: "1.0.0", signAndSendTransaction: vi.fn()},
+        },
+      };
+
+      let ctx!: ReturnType<typeof useSolanaWallet>;
+      function Harness() {
+        ctx = useSolanaWallet();
+        return null;
+      }
+      const view = render(
+        <SolanaWalletProvider>
+          <Harness />
+        </SolanaWalletProvider>,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("wallet-standard:register-wallet", {
+            detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+              unreg = register(wsWallet);
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+
+      // Connect -> start hanging disconnect -> immediately reconnect
+      await act(async () => {
+        await ctx.connect("SingleEventClearWalletFC8");
+      });
+      act(() => {
+        void ctx.disconnect();
+      });
+      await act(async () => {
+        await ctx.connect("SingleEventClearWalletFC8");
+      });
+      expect(ctx.connected).toBe(true);
+      expect(ctx.walletPubkey).toBe(pk1Str);
+
+      // Wallet revokes accounts=[] and emits its SINGLE final change({accounts: []}) while prior disconnect is pending
+      act(() => {
+        wsWallet.accounts = [];
+        emitChange?.({accounts: []});
+      });
+
+      // Prior disconnect settles -> releasePending() reconciles target.publicKey === null -> UI disconnects immediately!
+      await act(async () => {
+        resolveDisconnect();
+        await new Promise((r) => setTimeout(r, 25));
+      });
+      expect(ctx.connected).toBe(false);
+      expect(ctx.walletPubkey).toBeNull();
+      view.unmount();
+    } finally {
+      unreg?.();
+      win.phantom = savedPhantom;
+      win.solana = savedSolana;
+      resetSolanaWalletStore();
+    }
+  });
+
+  it("CRV-FC9-02 [MEDIUM, inverted POC-FC9-02]: releasePending() preserves live Session 2 on wallet.accounts=[] Wallet Standard & legacy provider.publicKey===null (no CRV-FC2-10 regression), catches legacy publicKey=undefined clears, and guards throwing publicKey getters", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const savedPhantom = win.phantom;
+    const savedSolana = win.solana;
+    const pk1 = Keypair.generate().publicKey;
+    const pk1Str = pk1.toBase58();
+
+    try {
+      // Vector A2: Legacy provider returns {publicKey: pk1} from connect() while provider.publicKey stays null -> live Session 2 MUST stay connected!
+      {
+        win.phantom = undefined;
+        win.solana = undefined;
+        resetSolanaWalletStore();
+        let resolveDisconnect1!: () => void;
+        const listeners = new Map<string, Set<(...a: unknown[]) => void>>();
+        const legacyNullProvider = {
+          publicKey: null as PublicKey | null,
+          connect: vi.fn(async () => ({publicKey: pk1})),
+          disconnect: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveDisconnect1 = res;
+              }),
+          ),
+          on(ev: string, fn: (...a: unknown[]) => void) {
+            if (!listeners.has(ev)) listeners.set(ev, new Set());
+            listeners.get(ev)!.add(fn);
+          },
+          off(ev: string, fn: (...a: unknown[]) => void) {
+            listeners.get(ev)?.delete(fn);
+          },
+        };
+        win.phantom = {solana: legacyNullProvider};
+        let ctx!: ReturnType<typeof useSolanaWallet>;
+        function Probe() {
+          ctx = useSolanaWallet();
+          return null;
+        }
+        const view = render(
+          <SolanaWalletProvider>
+            <Probe />
+          </SolanaWalletProvider>,
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        let discPromise!: Promise<void>;
+        act(() => {
+          discPromise = ctx.disconnect();
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        await act(async () => {
+          resolveDisconnect1();
+          await discPromise;
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        expect(ctx.connected).toBe(true);
+        view.unmount();
+        resetSolanaWalletStore();
+      }
+
+      // Vector A1: Wallet Standard with wallet.accounts = [] ALWAYS -> delayed change({accounts: []}) from Disconnect 1 MUST NOT tear down live Session 2!
+      {
+        win.phantom = undefined;
+        win.solana = undefined;
+        resetSolanaWalletStore();
+        let resolveDisconnect1!: () => void;
+        let emitChange: ((props: {accounts?: unknown[]}) => void) | undefined;
+        const wsWallet = {
+          name: "AccountsEmptyWalletFC9",
+          version: "1.0.0",
+          chains: ["solana:mainnet"],
+          accounts: [] as unknown[],
+          features: {
+            "standard:connect": {
+              version: "1.0.0",
+              connect: async () => ({
+                accounts: [
+                  {
+                    address: pk1Str,
+                    publicKey: pk1.toBytes(),
+                    chains: ["solana:mainnet"],
+                    features: ["solana:signAndSendTransaction"],
+                  },
+                ],
+              }),
+            },
+            "standard:disconnect": {
+              version: "1.0.0",
+              disconnect: () =>
+                new Promise<void>((res) => {
+                  resolveDisconnect1 = res;
+                }),
+            },
+            "standard:events": {
+              version: "1.0.0",
+              on: (ev: string, fn: (props: {accounts?: unknown[]}) => void) => {
+                if (ev === "change") emitChange = fn;
+                return () => {};
+              },
+            },
+            "solana:signAndSendTransaction": {version: "1.0.0", signAndSendTransaction: vi.fn()},
+          },
+        };
+        let ctx!: ReturnType<typeof useSolanaWallet>;
+        function Probe() {
+          ctx = useSolanaWallet();
+          return null;
+        }
+        const view = render(
+          <SolanaWalletProvider>
+            <Probe />
+          </SolanaWalletProvider>,
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        let unreg: (() => void) | undefined;
+        act(() => {
+          window.dispatchEvent(
+            new CustomEvent("wallet-standard:register-wallet", {
+              detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+                unreg = register(wsWallet);
+              },
+            }),
+          );
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        await act(async () => {
+          await ctx.connect("AccountsEmptyWalletFC9");
+        });
+        act(() => {
+          void ctx.disconnect();
+        });
+        await act(async () => {
+          await ctx.connect("AccountsEmptyWalletFC9");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        act(() => {
+          emitChange?.({accounts: []});
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        await act(async () => {
+          resolveDisconnect1();
+          await new Promise((r) => setTimeout(r, 25));
+        });
+        // Live Session 2 MUST stay connected!
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        expect(ctx.connected).toBe(true);
+        // Subsequent genuine disconnect after Disconnect 1 settled DOES disconnect cleanly!
+        act(() => {
+          emitChange?.({accounts: []});
+        });
+        expect(ctx.walletPubkey).toBeNull();
+        unreg?.();
+        view.unmount();
+        resetSolanaWalletStore();
+      }
+
+      // Vector B: Legacy provider clearing publicKey = undefined during pending Disconnect 1 MUST reconcile & disconnect!
+      {
+        win.phantom = undefined;
+        win.solana = undefined;
+        resetSolanaWalletStore();
+        let resolveDisconnect1!: () => void;
+        const listeners = new Map<string, Set<(...a: unknown[]) => void>>();
+        const legacyUndefProvider: {
+          publicKey: PublicKey | undefined;
+          connect: ReturnType<typeof vi.fn>;
+          disconnect: ReturnType<typeof vi.fn>;
+          on: (ev: string, fn: (...a: unknown[]) => void) => void;
+          off: (ev: string, fn: (...a: unknown[]) => void) => void;
+        } = {
+          publicKey: pk1,
+          connect: vi.fn(async () => {
+            legacyUndefProvider.publicKey = pk1;
+            return {publicKey: pk1};
+          }),
+          disconnect: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveDisconnect1 = res;
+              }),
+          ),
+          on(ev: string, fn: (...a: unknown[]) => void) {
+            if (!listeners.has(ev)) listeners.set(ev, new Set());
+            listeners.get(ev)!.add(fn);
+          },
+          off(ev: string, fn: (...a: unknown[]) => void) {
+            listeners.get(ev)?.delete(fn);
+          },
+        };
+        win.phantom = {solana: legacyUndefProvider};
+        let ctx!: ReturnType<typeof useSolanaWallet>;
+        function Probe() {
+          ctx = useSolanaWallet();
+          return null;
+        }
+        const view = render(
+          <SolanaWalletProvider>
+            <Probe />
+          </SolanaWalletProvider>,
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        let discPromise!: Promise<void>;
+        act(() => {
+          discPromise = ctx.disconnect();
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        act(() => {
+          legacyUndefProvider.publicKey = undefined;
+          listeners.get("disconnect")?.forEach((fn) => fn());
+        });
+        await act(async () => {
+          resolveDisconnect1();
+          await discPromise;
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        expect(ctx.walletPubkey).toBeNull();
+        expect(ctx.connected).toBe(false);
+        view.unmount();
+        resetSolanaWalletStore();
+      }
+
+      // Vector D: Throwing publicKey getter inside releasePending() MUST be caught safely and fail closed (no unhandled rejection)!
+      {
+        win.phantom = undefined;
+        win.solana = undefined;
+        resetSolanaWalletStore();
+        let resolveDisconnect1!: () => void;
+        let shouldThrowGetter = false;
+        const throwingProvider = {
+          get publicKey() {
+            if (shouldThrowGetter) throw new Error("extension getter crashed");
+            return pk1;
+          },
+          connect: vi.fn(async () => ({publicKey: pk1})),
+          disconnect: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveDisconnect1 = res;
+              }),
+          ),
+          on: vi.fn(),
+          off: vi.fn(),
+        };
+        win.phantom = {solana: throwingProvider};
+        let ctx!: ReturnType<typeof useSolanaWallet>;
+        function Probe() {
+          ctx = useSolanaWallet();
+          return null;
+        }
+        const view = render(
+          <SolanaWalletProvider>
+            <Probe />
+          </SolanaWalletProvider>,
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        let discPromise!: Promise<void>;
+        act(() => {
+          discPromise = ctx.disconnect();
+        });
+        await act(async () => {
+          await ctx.connect("Phantom");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        shouldThrowGetter = true;
+        await act(async () => {
+          resolveDisconnect1();
+          await discPromise;
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        expect(ctx.walletPubkey).toBeNull();
+        expect(ctx.error).toMatch(/invalid public key/i);
+        view.unmount();
+        resetSolanaWalletStore();
+      }
+
+      // Vector E (internal adversarial F3 & F4): Throwing wallet.accounts / wallet.chains getters on Wallet Standard change({accounts: []}) or change({chains: ["solana:devnet"]}) MUST NOT abort disconnect/offMainnet teardown, and in-place address mutation MUST emit accountChanged!
+      {
+        win.phantom = undefined;
+        win.solana = undefined;
+        resetSolanaWalletStore();
+        const pk2Str = Keypair.generate().publicKey.toBase58();
+        let emitChange: ((props: {accounts?: unknown[]; chains?: string[]}) => void) | undefined;
+        let throwAccounts = false;
+        let throwChains = false;
+        const mutableAccount = {
+          address: pk1Str,
+          publicKey: pk1.toBytes(),
+          chains: ["solana:mainnet"],
+          features: ["solana:signAndSendTransaction"],
+        };
+        const wsWallet = {
+          name: "ThrowingGetterWalletFC9",
+          version: "1.0.0",
+          get chains() {
+            if (throwChains) throw new Error("chains getter failed");
+            return ["solana:mainnet"];
+          },
+          get accounts() {
+            if (throwAccounts) throw new Error("accounts getter failed");
+            return [mutableAccount];
+          },
+          features: {
+            "standard:connect": {
+              version: "1.0.0",
+              connect: async () => ({accounts: [mutableAccount]}),
+            },
+            "standard:disconnect": {version: "1.0.0", disconnect: async (): Promise<void> => undefined},
+            "standard:events": {
+              version: "1.0.0",
+              on: (ev: string, fn: (props: {accounts?: unknown[]; chains?: string[]}) => void) => {
+                if (ev === "change") emitChange = fn;
+                return () => {};
+              },
+            },
+            "solana:signAndSendTransaction": {version: "1.0.0", signAndSendTransaction: vi.fn()},
+          },
+        };
+        let ctx!: ReturnType<typeof useSolanaWallet>;
+        function Probe() {
+          ctx = useSolanaWallet();
+          return null;
+        }
+        const view = render(
+          <SolanaWalletProvider>
+            <Probe />
+          </SolanaWalletProvider>,
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        let unreg: (() => void) | undefined;
+        act(() => {
+          window.dispatchEvent(
+            new CustomEvent("wallet-standard:register-wallet", {
+              detail: ({register}: {register: (...w: unknown[]) => () => void}) => {
+                unreg = register(wsWallet);
+              },
+            }),
+          );
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 15));
+        });
+        await act(async () => {
+          await ctx.connect("ThrowingGetterWalletFC9");
+        });
+        expect(ctx.walletPubkey).toBe(pk1Str);
+        // F4: In-place address mutation + metadata-only change({chains}) MUST detect pk1 -> pk2!
+        act(() => {
+          mutableAccount.address = pk2Str;
+          emitChange?.({chains: ["solana:mainnet"]});
+        });
+        expect(ctx.walletPubkey).toBe(pk2Str);
+        // F3: Throwing wallet.accounts + wallet.chains getters during change({accounts: []}) MUST NOT abort disconnect!
+        throwAccounts = true;
+        throwChains = true;
+        act(() => {
+          emitChange?.({accounts: []});
+        });
+        expect(ctx.walletPubkey).toBeNull();
+        expect(ctx.connected).toBe(false);
+        // Round-2 catch: Throwing wallet.chains getter inside releasePending() MUST fail closed!
+        throwAccounts = false;
+        throwChains = false;
+        let resolveDiscChains!: () => void;
+        wsWallet.features["standard:disconnect"].disconnect = () =>
+          new Promise<void>((res) => {
+            resolveDiscChains = res;
+          });
+        await act(async () => {
+          await ctx.connect("ThrowingGetterWalletFC9");
+        });
+        expect(ctx.walletPubkey).toBe(pk2Str);
+        act(() => {
+          void ctx.disconnect();
+        });
+        await act(async () => {
+          await ctx.connect("ThrowingGetterWalletFC9");
+        });
+        expect(ctx.walletPubkey).toBe(pk2Str);
+        throwChains = true;
+        await act(async () => {
+          resolveDiscChains();
+          await new Promise((r) => setTimeout(r, 25));
+        });
+        expect(ctx.walletPubkey).toBeNull();
+        expect(ctx.connected).toBe(false);
+        unreg?.();
+        view.unmount();
+        resetSolanaWalletStore();
+      }
+    } finally {
+      win.phantom = savedPhantom;
+      win.solana = savedSolana;
+      resetSolanaWalletStore();
+    }
   });
 });

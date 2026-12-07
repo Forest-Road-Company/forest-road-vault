@@ -12,6 +12,9 @@ interface IComplianceRegistry {
     event AllowlistUpdated(address indexed account, bool allowed);
     /// @notice Emitted when an account's sanctions/jurisdiction-block status changes.
     event JurisdictionBlockUpdated(address indexed account, bool blocked);
+    /// @notice Timelocked governance changed an address's borrower-payout approval.
+    /// @dev This list is deliberately independent of the operational KYC allowlist.
+    event FundingRecipientApprovalUpdated(address indexed account, bool approved);
 
     /// @notice True if `account` has passed KYC and may use the gated primary paths
     ///         (USDfr mint/redeem). Holding and transferring are permissionless.
@@ -19,6 +22,10 @@ interface IComplianceRegistry {
 
     /// @notice True if `account` is on the sanctions/jurisdiction blocklist.
     function isJurisdictionBlocked(address account) external view returns (bool);
+
+    /// @notice True only when timelocked governance approved `account` as a borrower-payout
+    ///         destination and the account is not currently jurisdiction-blocked.
+    function isFundingRecipientAllowed(address account) external view returns (bool);
 
     /// @notice True for a governance-designated internal protocol module.
     function isProtocolExempt(address module) external view returns (bool);

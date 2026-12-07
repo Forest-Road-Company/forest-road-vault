@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IRedemptionQueue} from "../../src/interfaces/IRedemptionQueue.sol";
+import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 
 interface IERC20Min {
@@ -38,6 +39,13 @@ interface IVaultU {
 ///      `RedemptionQueue.closeEpoch`. `test_boundary_creditRescuesTheSettlementItWithheldFrom`
 ///      MUST fail. A boundary suite that survives that mutation is testing nothing.
 contract FixQ01FloorBoundaries is CreditLayerFixture {
+    /// @dev LMV-09: these tests construct an already-qualified budget, then stress
+    /// its exact rounding/floor arithmetic. Use real primary cash held for 21 days.
+    function _mintQualifiedUSDfrTo(address who, uint256 assets) internal {
+        _mintUSDfrTo(who, assets);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
+    }
+
     uint256 internal constant MIN_RESIDUE_VALUE = 1e12; // must mirror RedemptionQueue
     uint256 internal constant MAX_MIN_REDEMPTION_VALUE = 100e18; // must mirror RedemptionQueue
 
@@ -58,7 +66,7 @@ contract FixQ01FloorBoundaries is CreditLayerFixture {
     /// @dev Build the narrow band the credit governs, with the floor placed `floorGap` wei below
     ///      the epoch budget. Returns the head request id and the budget.
     function _armBand(uint256 floorGap) internal returns (uint256 idHead, uint256 budget) {
-        _mintUSDfrTo(alice, 5_900e18);
+        _mintQualifiedUSDfrTo(alice, 5_900e18);
         vm.prank(alice);
         usdfr.transfer(bob, 3_000e18);
 
@@ -233,7 +241,7 @@ contract FixQ01FloorBoundaries is CreditLayerFixture {
     ///      above anything the budget can pay, so no legitimate credit can bridge the gap. An
     ///      over-credit implementation would commit anyway; the correct one refuses.
     function test_boundary_creditCannotBridgeAGapLargerThanTheMargin() public {
-        _mintUSDfrTo(alice, 5_900e18);
+        _mintQualifiedUSDfrTo(alice, 5_900e18);
         _stake(alice, 400e18);
 
         uint256 budget = queue.availableLiquidity();
@@ -303,7 +311,7 @@ contract FixQ01FloorBoundaries is CreditLayerFixture {
         for (uint256 i = 0; i < floors.length; i++) {
             uint256 snap = vm.snapshotState();
 
-            _mintUSDfrTo(alice, 5_900e18);
+            _mintQualifiedUSDfrTo(alice, 5_900e18);
             _stake(alice, 400e18);
             vm.prank(admin);
             queue.setMinRedemptionValue(floors[i]);

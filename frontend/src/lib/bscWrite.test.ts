@@ -59,7 +59,7 @@ describe("the BNB Chain alignment tolerance (Corrovera BP-W2-02)", () => {
 describe("receipts", () => {
   const client = (o: {missing?: number; head: bigint; blockHash?: Hex; status?: "success" | "reverted"; chain?: number}) => {
     let misses = o.missing ?? 0;
-    return {getChainId: async () => o.chain ?? 56, getBlockNumber: async () => o.head, getBlock: async () => ({hash: o.blockHash ?? `0x${"bb".repeat(32)}`}),
+    return {getChainId: async () => o.chain ?? 56, getBlockNumber: async () => o.head, getBlock: async () => ({number: 100n, hash: o.blockHash ?? `0x${"bb".repeat(32)}`}),
       getTransactionReceipt: async () => {if (misses-- > 0) throw new TransactionReceiptNotFoundError({hash: TX}); return {transactionHash: TX, blockNumber: 100n, blockHash: `0x${"bb".repeat(32)}`, status: o.status ?? "success"};}};
   };
   const fast = {pollMs: 0, sleep: async () => {}};

@@ -4,11 +4,13 @@ pragma solidity 0.8.30;
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 import {ClaimBridge} from "../../src/ClaimBridge.sol";
+import {IsUSDfr} from "../../src/interfaces/IsUSDfr.sol";
 import {IDefaultManager} from "../../src/interfaces/IDefaultManager.sol";
 import {ICuratorModule} from "../../src/interfaces/ICuratorModule.sol";
 import {IWaterfallEngine} from "../../src/interfaces/IWaterfallEngine.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {Roles} from "../../src/libraries/Roles.sol";
+import {DefaultAccrualLib} from "../../src/libraries/DefaultAccrualLib.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 
 /// @title H-5 — permissionless, REVERSIBLE past-due mark-down for receivable classes
@@ -84,13 +86,118 @@ contract FixH05MarkPastDueTest is CreditLayerFixture {
         );
     }
 
+    /// @notice A verified interest-only receipt advances the due date and cures a marked loan
+    ///         without changing principal. The cleanup must run in the interest-only branch.
+    function test_h5_interestOnlyCureClearsPastDueMark() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _markPastDueFilm(PRINCIPAL);
+        uint64 markedDue = bridge.facility(id).nextPaymentDue;
+        uint256 deployed = reserves.deployedTo(id);
+        assertEq(defaultManager.pastDueContribution(id), deployed);
+
+        IWaterfallEngine.Payment memory payment = _preparePayment(id, 1e18, 0);
+        vm.expectEmit(true, true, false, true, address(defaultManager));
+        emit PastDueCleared(id, FILM, deployed);
+        vm.prank(servicer);
+        waterfall.distribute(payment);
+
+        assertGt(bridge.facility(id).nextPaymentDue, markedDue, "authenticated due date advanced");
+        assertEq(reserves.deployedTo(id), deployed, "interest-only receipt kept principal");
+        assertEq(defaultManager.pastDueContribution(id), 0, "stale mark cleared");
+        assertEq(defaultManager.pastDueExposure(), 0, "aggregate mark cleared");
+        assertEq(defaultManager.pendingSeniorImpairment(), 0, "senior impairment restored");
+    }
+
+    /// @notice Paying one missed interval must not briefly clear a mark if the next due date is
+    ///         still past grace. The second verified coupon can cure the now-current episode.
+    function test_h5_interestOnlyCatchUpStaysMarkedUntilCurrent() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _liveFilmFacility(PRINCIPAL);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        uint256 grace = defaultManager.graceWindow(FILM);
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + grace + 1);
+        vm.prank(carol);
+        defaultManager.markPastDue(id);
+
+        _repay(id, 1e18, 0);
+        assertEq(reserves.deployedTo(id), PRINCIPAL, "first coupon is interest-only");
+        assertEq(defaultManager.pastDueContribution(id), PRINCIPAL, "still-overdue episode remains marked");
+
+        _repay(id, 2e18, 0);
+        assertEq(defaultManager.pastDueContribution(id), 0, "current episode is cured");
+        assertEq(defaultManager.pastDueExposure(), 0, "aggregate mark reconciles");
+    }
+
+    function test_h5_otherCreditRoleCannotForgeAnInterestCure() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _markPastDueFilm(PRINCIPAL);
+        vm.prank(admin);
+        defaultManager.grantRole(Roles.CREDIT_ROLE, carol);
+        vm.prank(carol);
+        vm.expectRevert(DefaultAccrualLib.DefaultAccrual_WrongModules.selector);
+        defaultManager.onPerformingInterestPayment(id);
+        assertEq(defaultManager.pastDueContribution(id), PRINCIPAL);
+    }
+
+    /// @notice HN-02: the attested schedule, rather than the interest/principal split, decides cure.
+    function test_hn02_principalOnlyCurrentReceiptClearsTheMarkAndExitGate() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _markPastDueFilm(PRINCIPAL);
+        uint64 markedDue = bridge.facility(id).nextPaymentDue;
+        uint256 revisionBefore = defaultManager.impairmentRevision();
+        assertGt(defaultManager.unresolvedPastDueExposure(), 0, "freeze reached before receipt");
+
+        _repay(id, 0, PRINCIPAL / 4);
+
+        assertGt(bridge.facility(id).nextPaymentDue, markedDue, "verified date advanced");
+        assertEq(reserves.deployedTo(id), 3 * PRINCIPAL / 4, "partial principal returned");
+        assertEq(defaultManager.pastDueContribution(id), 0, "current episode cured");
+        assertEq(defaultManager.unresolvedPastDueExposure(), 0, "verified cure opens the exit gate");
+        assertGt(defaultManager.impairmentRevision(), revisionBefore, "cure invalidates old assessments");
+    }
+
+    function test_hn02_principalCatchUpKeepsTheGateUntilTheVerifiedDateIsCurrent() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _liveFilmFacility(PRINCIPAL);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + defaultManager.graceWindow(FILM) + 1);
+        defaultManager.markPastDue(id);
+
+        _repay(id, 0, PRINCIPAL / 4);
+        assertEq(defaultManager.pastDueContribution(id), 3 * PRINCIPAL / 4, "still overdue after first receipt");
+        assertGt(defaultManager.unresolvedPastDueExposure(), 0, "exit freeze preserved");
+        _repay(id, 0, PRINCIPAL / 4);
+        assertEq(defaultManager.pastDueContribution(id), 0, "next attested receipt is current");
+        assertEq(defaultManager.unresolvedPastDueExposure(), 0, "exit freeze resolved");
+    }
+
+    function test_hn02_unattestedPrincipalCannotChangeTheScheduleOrCure() public {
+        _seedSeniors(1_000_000e18);
+        uint256 id = _markPastDueFilm(PRINCIPAL);
+        IWaterfallEngine.Payment memory payment = _preparePayment(id, 0, PRINCIPAL / 4);
+        // The attestation binds every payment field, including this principal amount.
+        payment.principal += 1e18;
+        uint64 beforeDue = bridge.facility(id).nextPaymentDue;
+        vm.prank(servicer);
+        vm.expectRevert(abi.encodeWithSelector(IWaterfallEngine.Waterfall_PaymentNotAttested.selector, id));
+        waterfall.distribute(payment);
+        assertEq(bridge.facility(id).nextPaymentDue, beforeDue);
+        assertEq(defaultManager.pastDueContribution(id), PRINCIPAL);
+        assertGt(defaultManager.unresolvedPastDueExposure(), 0);
+    }
+
     /// @notice A PERFORMING PARTIAL paydown of a past-due facility re-anchors the mark DOWN to the
     ///         live outstanding, so the NAV is depressed only by what is still deployed (not the
     ///         whole mark-time snapshot).
     function test_h5_performingPartialPaydownReanchorsThePastDueMarkDown() public {
         _seedSeniors(1_000_000e18);
         uint256 baseImpair = defaultManager.pendingSeniorImpairment();
-        uint256 id = _markPastDueFilm(PRINCIPAL);
+        uint256 id = _liveFilmFacility(PRINCIPAL);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        // This regression exercises re-anchoring while a single payment remains overdue.
+        // A now-current attested schedule instead cures under the owner's HN-02 decision.
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + defaultManager.graceWindow(FILM) + 1);
+        defaultManager.markPastDue(id);
         uint256 paydown = PRINCIPAL / 4;
 
         // Inline the receipt (see the note in the full-repayment test): `vm.expectEmit` must bind to
@@ -452,7 +559,11 @@ contract FixH05MarkPastDueTest is CreditLayerFixture {
     function test_h5_clearPastDueRemovesImpairmentAndReachesTerminal() public {
         _seedSeniors(1_000_000e18);
         uint256 exitClean = vault.previewRedeem(10 ** vault.decimals());
-        uint256 id = _markPastDueFilm(PRINCIPAL);
+        uint256 id = _liveFilmFacility(PRINCIPAL);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        // Still overdue after one partial receipt; the independently attested servicer cure remains exercised.
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + defaultManager.graceWindow(FILM) + 1);
+        defaultManager.markPastDue(id);
         // INVERTED DELIBERATELY (OWNER DECISION 2026-08-07): was `PRINCIPAL` — the defect's
         // equal-footing mark. The clear path this test guards is unchanged.
         assertEq(defaultManager.pendingSeniorImpairment(), _weightedPastDue(PRINCIPAL), "marked while past due");
@@ -523,7 +634,11 @@ contract FixH05MarkPastDueTest is CreditLayerFixture {
     ///         at-risk), which is strictly stronger than the old `assertGt` over-mark it replaced.
     function test_h5_pastDueExposurePartialRepaymentThenClear() public {
         _seedSeniors(1_000_000e18);
-        uint256 id = _markPastDueFilm(PRINCIPAL);
+        uint256 id = _liveFilmFacility(PRINCIPAL);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        // Still overdue after one partial receipt; the independently attested servicer cure remains exercised.
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + defaultManager.graceWindow(FILM) + 1);
+        defaultManager.markPastDue(id);
         assertEq(defaultManager.pastDueExposure(), PRINCIPAL, "full at-risk marked");
 
         // 250k returns in cash while the facility is still Active (partial -> Amortizing). The
@@ -650,40 +765,9 @@ contract FixH05MarkPastDueTest is CreditLayerFixture {
         defaultManager.setGraceWindow(0, 1 days);
     }
 
-    // ── THE COOLDOWN-COVERAGE PROPERTY (partial, honest) ──────────────────
-
-    /// @notice A senior who requested exit while a facility was performing cannot settle at PAR once
-    ///         that facility is marked past due INSIDE the redeemer's cooldown — because
-    ///         `markPastDue` depresses the conservative NAV, and the queue settles at that rate.
-    ///         (Residual, honestly stated in NatSpec: the anchors differ, so a redeemer whose
-    ///         cooldown elapses BEFORE the mark lands can still exit at par — that par-exit window is
-    ///         narrowed, not closed.)
-    /// @dev RE-POINTED TO THE RAMP MODEL, NOT WEAKENED (OWNER DECISION 2026-08-07 / G2W).
-    ///
-    ///      WHAT CHANGED AND WHY. The final assertion used to read
-    ///      `assertApproxEqAbs(claimable, impairedExit, 1e12)` — "the settlement price equals the
-    ///      price standing at the moment of the mark". That equality was only ever true because the
-    ///      mark was STATIC once made. It is not an anti-par safety property, it is a statement
-    ///      that nothing further happens between the mark and the settlement, and under the relief
-    ///      ramp something does: the unattested weight winds UP from 5,000 bps towards full as the
-    ///      remaining cooldown elapses. Keeping the old equality would have meant asserting that
-    ///      the relief must NOT expire, i.e. pinning the thing the ramp exists to remove.
-    ///
-    ///      SO IT IS TIGHTENED, IN THE DIRECTION THAT PROTECTS THE STAYING SENIOR. The test now
-    ///      asserts the settlement price is STRICTLY BELOW the mark-time price and pins it to the
-    ///      exact ramped weight computed from `Config` constants — an independent recomputation,
-    ///      not a read of `pastDueRampWeightBps`, so a mutation of the ramp reddens this test
-    ///      instead of moving the expectation with it. `assertLt(claimable, parExit)` — the
-    ///      property this test actually guards — is untouched and still first-class.
-    ///
-    ///      THE UNCOMFORTABLE HALF, STATED RATHER THAN HIDDEN. Alice requested BEFORE the mark, so
-    ///      she settles part-way up the ramp (14 of 21 days => 8,333 bps) rather than at full
-    ///      weight. She therefore still leaves with more than a zero-recovery outcome would leave
-    ///      her, and the seniors who stay wear that difference. That is exactly the bounded
-    ///      under-mark window Forest Road accepted; a senior who requests AT or AFTER the mark
-    ///      cannot settle before `requestedAt + DEFAULT_REDEEM_COOLDOWN`, by which point the weight
-    ///      is full — asserted separately in
-    ///      `test_g2w_ramp_aSeniorWhoRequestsAtTheMarkCannotSettleBeforeFullWeight`.
+    /// @notice LMV-09: even a pre-mark queue request cannot burn recovery rights while
+    /// the mark remains reversible and unattested. The per-loan price ramp remains
+    /// readable; an attested default then permits settlement at the full loss mark.
     function test_h5_queuedSeniorCannotSettleAtParOncePastDue() public {
         // lower the grace so the mark lands well inside the cooldown (structural bound still holds)
         vm.startPrank(admin);
@@ -728,29 +812,31 @@ contract FixH05MarkPastDueTest is CreditLayerFixture {
             "at the instant of the mark the relief is at its maximum: the launch weight, nothing more"
         );
 
-        // the cooldown elapses; the queue settles at the marked-down rate, not at par
         uint256 settleAt = queue.eligibleToSettleAt(reqId);
         vm.warp(settleAt);
+        uint256 elapsed = settleAt - markedAt;
+        assertLt(elapsed, Config.DEFAULT_REDEEM_COOLDOWN, "view sampled part-way through the independent ramp");
+        uint256 relief = PRINCIPAL * (Config.BPS - Config.DEFAULT_PAST_DUE_WEIGHT_BPS)
+            * (Config.DEFAULT_REDEEM_COOLDOWN - elapsed) / (Config.DEFAULT_REDEEM_COOLDOWN * Config.BPS);
+        assertApproxEqAbs(vault.previewRedeem(shares), parExit - PRINCIPAL + relief, 1e12);
+        uint256 supplyBefore = vault.totalSupply();
+        vm.expectRevert(abi.encodeWithSelector(IsUSDfr.SUSDfr_UnresolvedPastDue.selector, PRINCIPAL));
         queue.closeEpoch(10);
         (, uint256 remaining, uint256 claimable,,) = queue.request(reqId);
-        assertEq(remaining, 0, "fully served: budget was not the constraint");
-        assertLt(claimable, parExit, "the queued senior settles BELOW par, having been marked mid-cooldown");
-        // THE RE-POINT. The relief has partly wound off between the mark and the settlement, so the
-        // settlement price is STRICTLY WORSE for the leaver than the mark-time price — the ramp
-        // moving in the direction that protects whoever stays. Recomputed here from `Config`
-        // constants, deliberately NOT from `registry.pastDueRampWeightBps`, so that a mutation of
-        // the ramp reddens this assertion instead of sliding the expectation with it.
-        assertLt(claimable, impairedExit, "the relief wound OFF between the request's mark and its settlement");
-        uint256 elapsed = settleAt - markedAt;
-        assertLt(elapsed, Config.DEFAULT_REDEEM_COOLDOWN, "precondition: alice settles part-way up the ramp");
-        uint256 rampedBps = Config.DEFAULT_PAST_DUE_WEIGHT_BPS
-            + ((Config.BPS - Config.DEFAULT_PAST_DUE_WEIGHT_BPS) * elapsed) / Config.DEFAULT_REDEEM_COOLDOWN;
-        assertApproxEqAbs(
-            claimable,
-            parExit - (PRINCIPAL * rampedBps + Config.BPS - 1) / Config.BPS,
-            1e12,
-            "settled at exactly the RAMPED conservative past-due rate for its own elapsed"
-        );
+        assertEq(remaining, shares, "the reversible mark cannot destroy queued shares");
+        assertEq(claimable, 0);
+        assertEq(vault.totalSupply(), supplyBefore);
+
+        _attestDefault(id);
+        vm.prank(servicer);
+        defaultManager.declareDefault(id, FILM_REF);
+        assertEq(vault.unresolvedPastDueExposure(), 0);
+        queue.closeEpoch(10);
+        (, remaining, claimable,,) = queue.request(reqId);
+        assertEq(remaining, 0);
+        assertLt(claimable, parExit);
+        assertLt(claimable, impairedExit);
+        assertApproxEqAbs(claimable, parExit - PRINCIPAL, 1e12, "attested full-weight conservative settlement");
 
         vm.prank(alice);
         uint256 assets = queue.claim(reqId);

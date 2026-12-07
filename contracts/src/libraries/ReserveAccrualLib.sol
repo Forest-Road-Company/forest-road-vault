@@ -6,7 +6,11 @@ import {ReserveManager} from "../ReserveManager.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
-    IContinuousAccrual, IAccrualToken, IAccrualController, IAccrualVault
+    IContinuousAccrual,
+    IAccrualToken,
+    IAccrualController,
+    IAccrualVault,
+    IReliefPricingCache
 } from "../interfaces/IContinuousAccrual.sol";
 import {IWaterfallEngine} from "../interfaces/IWaterfallEngine.sol";
 import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
@@ -18,12 +22,18 @@ import {Config} from "./Config.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
 
+interface IMixedReserveImplementation {
+    function mixedInterestVersion() external pure returns (bytes32);
+}
+
 /// @title ReserveAccrualLib
 /// @notice Reserve-owned continuous accounting configuration, views and exact physical delivery.
 /// @dev Public library methods execute in the reserve. Its host retains governance and reentrancy
 ///      guards. All backing proofs use this reserve's own storage, independently of cached views.
 library ReserveAccrualLib {
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
     /// @notice Preserves the credit adapter's existing cash-capacity error selector.
+
     error AccrualCredit_ExposureCapacity();
 
     /// @notice Capacity for the full signed obligation, with fixed cash or scheduled PIK terms.
@@ -73,6 +83,10 @@ library ReserveAccrualLib {
     error ReserveAccrual_DeliveryMismatch(uint8 measurement, uint256 expected, uint256 actual);
     /// @notice Only the permanently bound waterfall can synchronize its configured interest fee.
     error ReserveAccrual_NotWaterfall();
+    /// @notice Only the permanently bound bridge can atomically activate mixed facilities.
+    error ReserveAccrual_NotBridge();
+    /// @notice An activated proxy cannot downgrade to an incompatible implementation.
+    error ReserveAccrual_MixedVersionMismatch(address implementation);
 
     /// @notice Immutable module identities were configured before activation.
     event AccrualConfigured(address indexed token, address indexed controller, address indexed vault);
@@ -82,6 +96,7 @@ library ReserveAccrualLib {
     event AccrualMaterialized(uint256 indexed nonce, uint64 indexed at, uint8 legs, uint256 senior, uint256 fee);
     /// @notice The old fee epoch closed before this rate or recipient became effective.
     event AccrualFeeConfigured(uint16 feeBps, address indexed recipient, uint64 indexed at);
+    event MixedInterestEnabled(bytes32 indexed version);
 
     /// @notice Installs immutable identities; the reserve host authenticates governance.
     function configure(ReserveManager.ReserveStorage storage native, IContinuousAccrual.Modules memory m) public {
@@ -141,6 +156,26 @@ library ReserveAccrualLib {
         }
         s.enabled = true;
         emit AccrualEnabled(at, feeBps, recipient);
+    }
+
+    /// @notice Irreversibly admits mixed facilities as one leg of the bridge's atomic activation.
+    function enableMixedInterest() public {
+        requireFresh();
+        ReserveAccrualStorageLib.State storage s = ReserveAccrualStorageLib.state();
+        if (msg.sender != s.modules.bridge) revert ReserveAccrual_NotBridge();
+        if (s.mixedInterestEnabled) revert ReserveAccrual_AlreadyConfigured();
+        s.mixedInterestEnabled = true;
+        emit MixedInterestEnabled(_MIXED_INTEREST_VERSION);
+    }
+
+    /// @notice Probes a prospective implementation after the irreversible feature latch is set.
+    function requireMixedImplementation(address implementation) public view {
+        if (!ReserveAccrualStorageLib.state().mixedInterestEnabled) return;
+        (bool ok, bytes memory data) =
+            implementation.staticcall(abi.encodeCall(IMixedReserveImplementation.mixedInterestVersion, ()));
+        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+            revert ReserveAccrual_MixedVersionMismatch(implementation);
+        }
     }
 
     /// @notice Every bound consumer must point back to this native reserve before preparation.
@@ -293,6 +328,9 @@ library ReserveAccrualLib {
         senior = (legs & 1) == 0 ? 0 : beforeBook.seniorUnissued;
         fee = (legs & 2) == 0 ? 0 : beforeBook.feeUnissued;
         if (senior == 0 && fee == 0) return (0, 0);
+        if (s.modules.defaultManager.code.length != 0) {
+            try IReliefPricingCache(s.modules.defaultManager).prepareReliefPricing{gas: 3_000_000}() {} catch {} // A cache failure never substitutes a price or bypasses authoritative view checks.
+        }
         IContinuousAccrual.Delivery memory d;
         d.pricing = IAccrualVault(s.modules.vault).accrualPricingState();
         if (!d.pricing.materializationAllowed) revert ReserveAccrual_VaultBusy();

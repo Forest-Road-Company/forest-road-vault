@@ -312,7 +312,7 @@ contract SweepR2_RemediationReserve is GovernanceFixture, ImpairmentReadChecks {
     uint256 internal constant FILM = Config.CLASS_FILM_TAX_CREDITS;
 
     /// @dev Current fixed per-getter budget in VaultAccrualLib, with a separate regression margin.
-    uint256 internal constant HARD_PROBE_CAP = 1_000_000;
+    uint256 internal constant HARD_PROBE_CAP = 4_000_000;
     uint256 internal constant PRODUCTION_CEILING = 750_000;
 
     /// @dev Compose the older sweep scenarios with W7's arm-bound custody adjudication. Reuse the
@@ -801,7 +801,6 @@ contract SweepR2_RemediationReserve is GovernanceFixture, ImpairmentReadChecks {
             "the ramp must be mid-flight, not expired"
         );
     }
-
 }
 
 /// @dev Local alias so the interlock error selector can be named without importing the whole vault

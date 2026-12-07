@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IRedemptionQueue} from "../../src/interfaces/IRedemptionQueue.sol";
+import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 import {MockImpairmentSource} from "../helpers/MockImpairmentSource.sol";
 
@@ -22,10 +23,17 @@ import {MockImpairmentSource} from "../helpers/MockImpairmentSource.sol";
 ///         THE FIX: the fill's VALUE is checked before any state is mutated. A fill worth zero
 ///         assets is never taken; the request stays QUEUED and settles later at a real price.
 contract Fix_C01_QueueZeroValueFillTest is CreditLayerFixture {
+    /// @dev LMV-09: these tests construct an already-qualified budget, then stress
+    /// its exact rounding/floor arithmetic. Use real primary cash held for 21 days.
+    function _mintQualifiedUSDfrTo(address who, uint256 assets) internal {
+        _mintUSDfrTo(who, assets);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
 
     function _stakeVault(address who, uint256 amount) internal returns (uint256 shares) {
-        _mintUSDfrTo(who, amount);
+        _mintQualifiedUSDfrTo(who, amount);
         vm.startPrank(who);
         usdfr.approve(address(vault), amount);
         shares = vault.deposit(amount, who);

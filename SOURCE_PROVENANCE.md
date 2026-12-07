@@ -4,6 +4,18 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 7 December 2026 Stage 2 Contracts & Corrovera Fix-Check #11 Frontend Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `contracts/src/` (`98` files), `contracts/test/` (`367` files), `contracts/script/` (`6` files), `contracts/{foundry.lock,foundry.toml,remappings.txt,slither-baseline.json,storage-layout.json}` | `58a056d4d385970548d757b9c8f2fc57b066f655` | Exact allowlisted export (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`; `0` transformations under `contracts/src/`). Upgrades the public Ethereum V2 contract tree from the 20 September 2026 genesis snapshot to the live audited LMV Stage 2 mainnet contract source (`ConservativeExitImpairmentSource`, `SUSDfrExitValueOracle`, `ADR-0040` funding-recipient policy, continuous accrual, `LMV-09`/`LMV-18` fixes, and upgraded protocol libraries). Withheld deployment manifests and tests importing private deployment scripts are automatically excluded by the allowlist closure. Preserves `contracts/lib/` gitlinks, `contracts/deployments/fixtures/morpho-collateral-points-parity.json`, `contracts/natspec-staleness-baseline.json`, and `contracts/solidity-format-baseline.json`. |
+| `frontend/` (`544` files), `.env.example` | `58a056d4d385970548d757b9c8f2fc57b066f655` | Exact allowlisted export (`--scope full`, parked KYC routes, `docs/operations/`, `tools/npm-audit-exceptions-frontend.json`, and `frontend/src/lib/bscDeploymentManifest.test.ts` excluded). Publishes the Corrovera Website Fix-Check #11 (`GO_FOR_MERGE`, `8234cdee`) frontend remediation live on `https://forestroadvault.com`. Preserves public `.gitignore`, `ADR/`, `bsc/`, `solana/`, `audit-reports/`, `docs/curator-vault/`, and `tools/` files untouched. |
+
+Standalone verification inside this public repository tree (`58a056d4`):
+- **Contracts (`contracts/`):** `forge build` compiled **`520` files** with Solc `0.8.30` (`0` errors); `forge test --no-match-path "test/fork/*"` passed **`3,079 / 3,079` tests across `289` suites** (`0` failed, `0` skipped, including `1,024`-run fuzz and invariant suites).
+- **Frontend (`frontend/`):** `tsc --noEmit` (`0`), `eslint --max-warnings 0 src` (`0`), `audit-logic-test.mts` (`ALL PASS`, 3 partial-checkout skips), `contract-ui-sync-test.mts` (**`556 / 556` PASS** against the published Stage 2 `contracts/src/`), and targeted Vitest suites (`morphoPoints.test.ts`, `route.test.ts`, `readAfterReceipt.test.ts`, `liquidityDiscard.test.ts`, `corroveraWebRemediation.test.ts`) passed **`312 / 313`** (sole partial-checkout miss: `CRV-FC8-08` reading withheld `contracts/deployments/solana-mainnet.json`).
+- **Secret / Leak Scan:** `0` hits across all `1,221` text files (`UNDECIDED: 0`, `Secret scan: clean`).
+
 ## 7 December 2026 Live Status & Public Docs Sync
 
 | Surface | Private Source Commit | Scope & Transformation |

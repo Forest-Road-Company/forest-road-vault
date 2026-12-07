@@ -264,10 +264,10 @@ check(
 );
 check(
   "write flow reports the mined replacement hash and rejects cancel/different-call replacement",
-  writeFlow.includes("onReplaced: ({reason})") &&
+  writeFlow.includes("onReplaced: (info) =>") &&
     writeFlow.includes("hash: minedHash") &&
-    writeFlow.includes('replacement.reason === "cancelled"') &&
-    writeFlow.includes('replacement.reason === "replaced"'),
+    writeFlow.includes('finalReplacementReason === "cancelled"') &&
+    writeFlow.includes('finalReplacementReason === "replaced"'),
 );
 check(
   "write flow suppresses stale results after an account switch",

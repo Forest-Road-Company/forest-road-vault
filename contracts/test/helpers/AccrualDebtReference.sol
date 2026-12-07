@@ -68,11 +68,15 @@ library AccrualDebtReference {
             n.interest -= interestLeg;
         }
         n.paid += total;
+        // Returned capital cannot be the basis of another PIK coupon. Earned,
+        // unpaid interest remains separate until its contractual capitalization.
+        bool retiredPikCapital = n.pik && n.principal == 0 && n.frozenBasis != 0;
+        if (retiredPikCapital) n.frozenBasis = 0;
         if (n.principal + n.interest == 0) {
             n.active = false;
             n.stopped = true;
         } else if (n.active) {
-            if (capReached || (!n.pik && principalLeg != 0) || at >= n.epochEnd) {
+            if (capReached || (!n.pik && principalLeg != 0) || at >= n.epochEnd || retiredPikCapital) {
                 restart(n, at);
             } else {
                 n.epochCap += total;

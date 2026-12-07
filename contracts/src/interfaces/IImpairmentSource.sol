@@ -12,6 +12,11 @@ pragma solidity 0.8.30;
 ///      uplift supplied by those junior layers from the performance-fee base. See ADR-0022 §Y
 ///      and ADR-0031.
 interface IImpairmentSource {
+    /// @notice Reversible, unattested past-due face that forbids destructive sUSDfr settlement.
+    /// @dev Zero only after verified servicing/cure or conversion to an attested legal default.
+    ///      Price and oracle reads remain available while this value is nonzero.
+    function unresolvedPastDueExposure() external view returns (uint256);
+
     /// @notice Senior principal impaired by declared-but-unrealized defaults, net of junior capacity.
     /// @return The impairment in USDfr (18 decimals); zero when the junior layers fully cover.
     function pendingSeniorImpairment() external view returns (uint256);

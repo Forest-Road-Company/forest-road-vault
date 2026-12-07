@@ -590,7 +590,7 @@ contract PikLivenessTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, id, a)),
+            bridge.amendmentTermsHash(id, amendmentId, a),
             uint64(block.timestamp),
             true
         );
@@ -621,7 +621,7 @@ contract PikLivenessTest is CreditLayerFixture {
         MockAttestationOracle(address(oracle)).setPayload(
             tokenId,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, tokenId, a)),
+            bridge.amendmentTermsHash(tokenId, amendmentId, a),
             uint64(block.timestamp),
             true
         );
@@ -959,7 +959,7 @@ contract PikLivenessTest is CreditLayerFixture {
     ///      happened to exceed the crank's cost in THIS fixture's empty commitment ledger. That is the
     ///      fourth time in this effort a comment has asserted something the code did not do.
     ///
-    ///      IT IS NOW TRUE OF THE CODE. `DefaultAccrualLib.settlePikPeriod` forwards `available - (available >> 3)` and
+    ///      IT IS NOW TRUE OF THE CODE. `DefaultAccrualLib.settlePikPeriod` forwards `available - (available >> 1)` and
     ///      retains an exact eighth. Seven eighths is below 63/64, so the explicit cap always binds and
     ///      the retained eighth is untouchable by the callee. Starving the crank therefore also starves
     ///      the mark, because the tail's cost driver is the same array the crank walks, at half the
@@ -1267,8 +1267,8 @@ contract PikLivenessTest is CreditLayerFixture {
     }
 
     /// @notice Retained gas must finish marking after an external crank consumes its allowance.
-    /// @dev The fixed-class ledger shortens the marking tail. A two-million call budget
-    ///      still distinguishes retention of one eighth from one sixty-fourth in this fixture.
+    /// @dev The per-loan timestamp index increases the marking tail. A two-million call budget
+    ///      still distinguishes retention of one half from one sixty-fourth in this fixture.
     function test_pik_retainedGasSupportsMarkingAfterAnExhaustedCrank() public {
         for (uint256 i = 0; i < LEDGER_ROWS; ++i) {
             uint256 id = _liveFilmFacility(5_000e18);

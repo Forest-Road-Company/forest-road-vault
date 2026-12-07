@@ -339,7 +339,7 @@ contract AttestationOracle is
             //   oracle fact but cannot restore the mint gate, and the exact hash is tombstoned.
             //
             //   DOES NOT WORK — CreditIssued. The H-4/P-32 terms binding makes
-            //   `ClaimBridge._requireMintAttestations` demand the deal-identity payloads equal
+            //   `BridgeFundingLib.requireMintAttestations` demand the deal-identity payloads equal
             //   `_creditTermsHash(facility)` EXACTLY, and that hash is a pure function of the signed terms: there is no free
             //   field to vary. Once revoked, that (facilityId, CreditIssued, termsHash) triple is
             //   dead forever, so a PENDING facility cannot be funded and cannot be amended

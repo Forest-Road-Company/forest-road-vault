@@ -162,6 +162,7 @@ contract WaterfallEngine is
     /// @dev NOT 365. Actual/360 divides actual elapsed days by a 360-day year, which is the
     ///      convention the facility signed.
     uint256 internal constant _ACTUAL360_YEAR = 360 days;
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.WaterfallEngine")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant WATERFALL_STORAGE_LOCATION =
@@ -194,6 +195,7 @@ contract WaterfallEngine is
         uint256 roundingBefore;
         bool continuous;
         bool performing;
+        bool mixed;
     }
 
     /// @custom:oz-upgrades-unsafe-allow constructor
@@ -279,6 +281,11 @@ contract WaterfallEngine is
     /// @notice Permanent accounting source, or zero before integration.
     function accrualReserve() external view returns (address) {
         return _storage().accrualReserve;
+    }
+
+    /// @notice Exact cross-module version used by activation and downgrade checks.
+    function mixedInterestVersion() external pure returns (bytes32) {
+        return _MIXED_INTEREST_VERSION;
     }
 
     /// @inheritdoc IWaterfallEngine
@@ -418,6 +425,9 @@ contract WaterfallEngine is
         context.continuous = _accrualEnabled($);
         if (context.continuous) {
             context.roundingBefore = IAccrualRounding($.accrualReserve).roundingLossUnabsorbed();
+            if (context.facility.pik) {
+                context.mixed = WaterfallAccrualLib.mixedFacility($.accrualReserve, address($.bridge), payment.tokenId);
+            }
         }
 
         // A PIK FACILITY NEVER SETTLES A PERIOD IN CASH. Without this the same period could be
@@ -427,7 +437,7 @@ contract WaterfallEngine is
         // actually uses, because capitalised interest compounds into principal and comes back that
         // way (spec decision 7). The designation cannot be amended, so this can never be a
         // legitimate transitional state.
-        if (context.facility.pik && payment.interest != 0) {
+        if (context.facility.pik && !context.mixed && payment.interest != 0) {
             revert Waterfall_PikCashInterestNotPermitted(payment.tokenId);
         }
 
@@ -447,6 +457,9 @@ contract WaterfallEngine is
         // EXTRACTED, NOT SIMPLIFIED: the native USDC receipt requires its own accounting
         // frame and `--via-ir` is not an option for the shipped build, so the settlement moves
         // whole into `_settleReceipt`. Every check, and their order, is unchanged.
+        // R13-M1: invalidate an older amendment before receipt/asset/fee callbacks.
+        // If attestation, cash delivery or any later check fails, the advance rolls back too.
+        $.bridge.recordServicingReceipt(payment.tokenId);
         uint256 outstanding = _settleReceipt($, payment, context.continuous);
         if (payment.principal != 0 || context.continuous) {
             $.registry.recordExposureDecrease(
@@ -465,7 +478,8 @@ contract WaterfallEngine is
         bool terminalDueNoOp = context.facility.nextPaymentDue == context.facility.maturity
             && payment.nextPaymentDue == context.facility.maturity;
         if (
-            context.performing && outstanding != 0 && !terminalDueNoOp && (!context.continuous || !context.facility.pik)
+            context.performing && outstanding != 0 && !terminalDueNoOp
+                && (!context.continuous || !context.facility.pik || context.mixed)
         ) {
             $.bridge.setNextPaymentDue(payment.tokenId, payment.nextPaymentDue);
         }
@@ -534,6 +548,16 @@ contract WaterfallEngine is
                 IDefaultManager dm = $.defaultManager;
                 if (address(dm) != address(0)) dm.onDefaultRecovery(payment.tokenId);
             }
+        }
+
+        // A verified performing receipt may advance the attested schedule even when it is
+        // principal-only (HN-02, owner decision 15 November 2026). Preserve the existing cure
+        // checks: the due date must advance beyond the marked episode and be within grace.
+        // Retention does not depend on this order (a still-overdue cure returns early); running
+        // after the re-anchor and fee accrual fixes the event order: re-anchor, then clear.
+        if (context.performing && (payment.interest != 0 || payment.principal != 0)) {
+            IDefaultManager dm = $.defaultManager;
+            if (address(dm) != address(0)) dm.onPerformingInterestPayment(payment.tokenId);
         }
 
         // AUDIT FIX (M): the principal leg lowers deployed principal (backing) with no
@@ -1330,8 +1354,10 @@ contract WaterfallEngine is
         if (received != total) revert Waterfall_BackingWouldBreak(payment.tokenId);
     }
 
-    function _authorizeUpgrade(address) internal view override onlyRole(Roles.UPGRADER_ROLE) {
+    function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         _requireAccrualIdle();
+        address reserve = _storage().accrualReserve;
+        if (reserve != address(0)) WaterfallAccrualLib.requireMixedImplementation(reserve, implementation);
     }
 
     function _storage() private pure returns (WaterfallStorage storage $) {

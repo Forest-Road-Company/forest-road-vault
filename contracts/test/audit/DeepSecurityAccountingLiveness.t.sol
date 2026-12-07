@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
+import {IsUSDfr} from "../../src/interfaces/IsUSDfr.sol";
 import {ICuratorModule} from "../../src/interfaces/ICuratorModule.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
@@ -73,10 +74,12 @@ contract DeepSecurityAccountingLivenessTest is CreditLayerFixture {
         uint256 temporarilyImprovedQuote = vault.previewRedeem(requestShares);
         assertGt(temporarilyImprovedQuote, impairedQuote);
 
+        // LMV-09: extra junior capital does not attest the unresolved servicing fact.
+        vm.expectRevert(abi.encodeWithSelector(IsUSDfr.SUSDfr_UnresolvedPastDue.selector, principal));
         queue.closeEpoch(10);
         (, uint256 sharesRemaining, uint256 assetsClaimable,,) = queue.request(requestId);
-        assertEq(sharesRemaining, 0);
-        assertEq(assetsClaimable, temporarilyImprovedQuote);
+        assertEq(sharesRemaining, requestShares, "no recovery rights burned during reversible risk");
+        assertEq(assetsClaimable, 0);
 
         // INVERTED (SWEEP-2 CSG-F1). The mark credits `min(declared + pastDue, poolBalance)` —
         // here the WHOLE 20m pool against a 20m past-due principal — so NOTHING may leave, and the
@@ -91,6 +94,20 @@ contract DeepSecurityAccountingLivenessTest is CreditLayerFixture {
         assertEq(curator.poolBalance(FILM), 2 * target, "layer-1 capital that lifted the mark stayed put");
         assertEq(defaultManager.pendingSeniorImpairment(), 0, "and the mark it lifted stays lifted");
         assertEq(usdfr.balanceOf(secondCurator), 0, "no junior capital escaped the settlement it priced");
+
+        // Attesting the default permits the exit without weakening the earlier
+        // past-due headroom proof. The legal default additionally freezes the class.
+        _attestDefault(facilityId);
+        vm.prank(servicer);
+        defaultManager.declareDefault(facilityId, FILM_REF);
+        queue.closeEpoch(10);
+        (, sharesRemaining, assetsClaimable,,) = queue.request(requestId);
+        assertEq(sharesRemaining, 0);
+        assertEq(assetsClaimable, temporarilyImprovedQuote);
+        vm.expectRevert(abi.encodeWithSelector(ICuratorModule.Curator_ClassDefaultFrozen.selector, FILM));
+        vm.prank(secondCurator);
+        curator.withdrawFirstLoss(FILM, target);
+        assertEq(curator.poolBalance(FILM), 2 * target, "capital remains locked after actual settlement");
 
         uint256 aliceBefore = usdfr.balanceOf(alice);
         vm.prank(alice);

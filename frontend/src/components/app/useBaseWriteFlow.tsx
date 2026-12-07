@@ -46,13 +46,13 @@ export type BaseRunParams = {
   describeError?: (error: unknown) => string;
 };
 
-export function useBaseWriteFlow(owner?: Address, chainId?: number) {
+export function useBaseWriteFlow(owner?: Address, chainId?: number, extraScope?: string) {
   const [status, setStatus] = useState<BaseWriteStatus>({phase: "idle"});
   const generation = useRef(0);
   const busyRef = useRef(false);
   const unmountedRef = useRef(false);
   const activeAbortRef = useRef<AbortController | null>(null);
-  const scopeKey = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
+  const scopeKey = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}:${extraScope ?? ""}`;
   const lastScope = useRef<string>(scopeKey);
 
   useEffect(() => {
@@ -117,13 +117,14 @@ export function useBaseWriteFlow(owner?: Address, chainId?: number) {
       if (!isCurrent()) return null;
       p.checkResult?.(data);
       if (!isCurrent()) return null;
+      p.assertBeforeWallet?.();
       set({phase: "signing", label: p.label});
       submitted = await sendBaseCall(
         p.provider,
         p.account,
         p.call,
         () => {
-          if (!isCurrent()) throw new Error("Connected wallet changed before signing.");
+          if (!isCurrent()) throw new Error("Connected wallet or venue configuration changed before signing.");
           p.assertBeforeWallet?.();
         },
         {requireEoa: p.requireEoa},

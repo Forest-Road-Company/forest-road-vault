@@ -139,6 +139,54 @@ contract ComplianceRegistryTest is TokenLayerFixture {
         compliance.setJurisdictionBlocked(address(0), true);
     }
 
+    // ── borrower-payout allowlist ───────────────────────────────────────
+
+    function test_setFundingRecipientAllowed_isIndependentFromKycAndEmits() public {
+        address recipient = makeAddr("funding-recipient-only");
+        assertFalse(compliance.isAllowed(recipient));
+        assertFalse(compliance.isFundingRecipientAllowed(recipient));
+
+        vm.expectEmit(true, false, false, true, address(compliance));
+        emit IComplianceRegistry.FundingRecipientApprovalUpdated(recipient, true);
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(recipient, true);
+
+        assertFalse(compliance.isAllowed(recipient), "payout approval must not grant KYC");
+        assertTrue(compliance.isFundingRecipientAllowed(recipient));
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(recipient, false);
+        assertFalse(compliance.isFundingRecipientAllowed(recipient));
+    }
+
+    function test_setFundingRecipientAllowed_requiresTimelockAdmin() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, complianceAdmin, bytes32(0)
+            )
+        );
+        vm.prank(complianceAdmin);
+        compliance.setFundingRecipientAllowed(borrower, true);
+
+        vm.prank(admin);
+        vm.expectRevert(ComplianceRegistry.ComplianceRegistry_ZeroAddress.selector);
+        compliance.setFundingRecipientAllowed(address(0), true);
+    }
+
+    function test_fundingRecipientApproval_isOverriddenByJurisdictionBlockAndRestoredOnClear() public {
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(borrower, true);
+        assertTrue(compliance.isFundingRecipientAllowed(borrower));
+
+        vm.prank(complianceAdmin);
+        compliance.setJurisdictionBlocked(borrower, true);
+        assertFalse(compliance.isFundingRecipientAllowed(borrower));
+
+        vm.prank(complianceAdmin);
+        compliance.setJurisdictionBlocked(borrower, false);
+        assertTrue(compliance.isFundingRecipientAllowed(borrower));
+    }
+
     // ── canTransfer matrix (permissionless transfers + sanctions freeze) ──
 
     function test_canTransfer_burnAlwaysAllowed() public {

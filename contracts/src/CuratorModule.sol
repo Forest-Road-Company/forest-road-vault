@@ -18,6 +18,7 @@ import {IPointsModule} from "./interfaces/IPointsModule.sol";
 import {IReserveManager} from "./interfaces/IReserveManager.sol";
 import {IsUSDfr} from "./interfaces/IsUSDfr.sol";
 import {Config} from "./libraries/Config.sol";
+import {PointsHookGas} from "./libraries/PointsHookGas.sol";
 import {Roles} from "./libraries/Roles.sol";
 
 /// @title CuratorModule — per-class curator first-loss vaults (ADR-0004)
@@ -80,6 +81,16 @@ contract CuratorModule is
     ///      recapitalisation path S3-F1 exists to protect, not because 32 is expected to bind.
     uint256 private constant MAX_CLOSED_ROUND_HOPS = 32;
 
+    /// @dev Loss notifications append one class epoch and ratio, without historical traversal.
+    ///      A cold first loss measures 97,223 gas; 200k retains headroom for that constant work.
+    uint256 private constant LOSS_POINTS_HOOK_GAS = 200_000;
+    /// @dev Kept outside the optional loss CALL for fixed telemetry and the reentrancy epilogue.
+    uint256 private constant POINTS_HOOK_EPILOGUE_GAS = 30_000;
+    /// @dev Each remaining global-loss iteration can skip its observer and emit bounded telemetry.
+    uint256 private constant POINTS_HOOK_ITERATION_GAS = 10_000;
+    /// @dev Covers call setup and EIP-150 bookkeeping after the loss allowance is measured.
+    uint256 private constant POINTS_HOOK_CALL_PREPARATION_GAS = 5_000;
+
     struct ClassPool {
         uint256 balance; // USDfr actually held for this class
         uint256 totalShares; // internal pro-rata shares over `balance`
@@ -108,11 +119,18 @@ contract CuratorModule is
     ///      floor division with the dust favouring the pool.
     struct ClosedRound {
         uint256 shares; // unsettled shares OF the closed round (the denominator)
-        uint256 carriedShares; // shares of round+1 those unsettled shares collectively own
+        uint256 carriedShares; // unclaimed shares of round+1, expressed at carriedScale
         // Lazy share-scale normalization is aggregate state. Record the scale at the close so a
         // stale stake written before a later normalization is converted into this snapshot's
         // units before the remaining/remaining division.
         uint256 shareScale;
+        // A later pool normalization divides totalShares. The unclaimed aggregate must be
+        // divided ONCE before any holder takes from it; dividing each claim separately with
+        // a ceiling can distribute more shares than the normalized pool contains.
+        // Existing snapshots have zero here and are interpreted in original shareScale
+        // until first touched. Pre-upgrade snapshots already overallocated by prior
+        // settlement require a separate state inventory before an upgrade.
+        uint256 carriedScale;
     }
 
     /// @custom:storage-location erc7201:forestroad.storage.CuratorModule
@@ -323,13 +341,9 @@ contract CuratorModule is
 
     /// @notice Wires the participation-points hook so first-loss capital accrues points
     ///         (P-01). Timelocked governance only.
-    /// @dev P-48b: a CODELESS module is refused. `onCuratorStakeChange` and `onCuratorLoss`
-    ///      return no data, so solc emits an `extcodesize` guard BEFORE the call and therefore
-    ///      OUTSIDE the fail-open `try` at :609, :663 and :1464. Without this check a single
-    ///      governance call would make those hooks fail CLOSED and block `postFirstLoss`,
-    ///      `withdrawFirstLoss` and — most seriously — `absorbLoss`, defeating in one step the
-    ///      property both call sites promise in terms: "never block the never-pausable cascade".
-    ///      `P48b_CuratorCodelessPointsModule.t.sol` pins the guard and the state it prevents.
+    /// @dev P-48b: a new CODELESS module remains refused as a wiring error. The bounded observer
+    ///      also treats legacy post-install code disappearance as a failed notification, so it
+    ///      cannot turn this optional ledger into a financial liveness dependency.
     /// @param module The points ledger, or zero to disable the hook entirely.
     function setPointsModule(address module) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (module != address(0) && module.code.length == 0) revert Curator_PointsModuleNotAContract(module);
@@ -587,8 +601,11 @@ contract CuratorModule is
         if (curator == address(0)) revert Curator_ZeroAddress();
         CuratorStorage storage $ = _storage();
         ClassPool storage pool = $.pools[classId];
-        _settleStaleRound($, classId, pool, curator, $.stakes[classId][curator]);
-        _notifyPoints($, classId, curator);
+        // CORR-DELTA-05: notify points only once the stake reaches the active round; an
+        // intermediate 32-hop chunk would otherwise report `_postedOf == 0` and reset maturity.
+        if (_settleStaleRound($, classId, pool, curator, $.stakes[classId][curator])) {
+            _notifyPoints($, classId, curator);
+        }
     }
 
     // ── Cascade layer 1 (credit layer only; never pausable) ──────────────
@@ -625,7 +642,9 @@ contract CuratorModule is
         if (absorbed != 0) {
             IPointsModule pm = $.pointsModule;
             if (address(pm) != address(0)) {
-                try pm.onCuratorLoss(classId, balanceBefore, pool.balance) {} catch {}
+                _callLossPoints(
+                    pm, abi.encodeCall(pm.onCuratorLoss, (classId, balanceBefore, pool.balance)), classId, 0
+                );
             }
         }
     }
@@ -642,6 +661,7 @@ contract CuratorModule is
         uint256[5] memory balances;
         uint256[5] memory allocations;
         uint256 total;
+        IPointsModule pm = $.pointsModule;
         for (uint256 i = 0; i < Config.NUM_CLASSES; ++i) {
             balances[i] = $.pools[i + 1].balance;
             total += balances[i];
@@ -665,24 +685,33 @@ contract CuratorModule is
         }
         assert(dust == 0);
 
-        IPointsModule pm = $.pointsModule;
         for (uint256 i = 0; i < Config.NUM_CLASSES; ++i) {
             uint256 amount = allocations[i];
             if (amount == 0) continue;
             uint256 classId = i + 1;
             ClassPool storage pool = $.pools[classId];
-            uint256 balanceBefore = pool.balance;
             pool.balance -= amount;
             // NOTE (SWEEP-3 S3-F1): the ADR-0034 Y-bis senior-exit draw arrives HERE, and it is the
             // path whose residual an unprivileged redeemer picks to the wei — but the round is
             // deliberately NOT advanced here. See "WHY THE NORMALISATION IS LAZY" in
             // `postFirstLoss`.
             emit LossAbsorbed(classId, amount, amount, 0);
-            if (address(pm) != address(0)) {
-                try pm.onCuratorLoss(classId, balanceBefore, pool.balance) {} catch {}
+        }
+        // Complete the mandatory financial leg before any optional callback can exhaust gas.
+        // Every callback observes the coherent final allocation and its exact before/after ratio.
+        $.usdfr.safeTransfer(msg.sender, absorbed);
+        if (address(pm) != address(0)) {
+            for (uint256 i = 0; i < Config.NUM_CLASSES; ++i) {
+                uint256 amount = allocations[i];
+                if (amount == 0) continue;
+                _callLossPoints(
+                    pm,
+                    abi.encodeCall(pm.onCuratorLoss, (i + 1, balances[i], balances[i] - amount)),
+                    i + 1,
+                    (Config.NUM_CLASSES - i - 1) * POINTS_HOOK_ITERATION_GAS
+                );
             }
         }
-        $.usdfr.safeTransfer(msg.sender, absorbed);
     }
 
     // ── Default freeze (audit R4-EC2) ────────────────────────────────────
@@ -1115,6 +1144,7 @@ contract CuratorModule is
             snap.shares = shares;
             snap.carriedShares = residual;
             snap.shareScale = pool.shareScale;
+            snap.carriedScale = pool.shareScale;
             emit ClosedRoundSnapshotted(classId, closing, residual, shares, residual);
         }
         pool.round = closing + 1;
@@ -1129,7 +1159,7 @@ contract CuratorModule is
     ///      REMAINING / REMAINING. Both snapshot fields are decremented by exactly what this
     ///      settlement takes, so the holders who have not settled always divide the carried shares
     ///      that have not been handed out. `Math.mulDiv` floors, so the arithmetic can never hand
-    ///      out more than was carried and the rounding dust stays unowned in the pool — the same
+    ///      out more than the normalized carry and the rounding dust stays unowned in the pool — the same
     ///      direction `withdrawFirstLoss`'s ceil rounding favours. `snap.shares` starts at the
     ///      closing round's ENTIRE `totalShares`, which is an upper bound on the sum of every stake
     ///      in that round, so the subtraction cannot underflow; it is left CHECKED so that a future
@@ -1200,15 +1230,8 @@ contract CuratorModule is
             sharesScale = snap.shareScale;
             if (shares == 0) break;
             if (shares > snapShares) shares = snapShares;
-            uint256 converted = Math.mulDiv(shares, snap.carriedShares, snapShares);
-            // Keep a live residual claim reachable across a close even when the exact
-            // pro-rata share is below one current share unit. The carry is decremented
-            // with the same remaining/remaining rule, so no settlement can exceed it.
-            if (converted == 0 && snap.carriedShares != 0) converted = 1;
-            if (converted > snap.carriedShares) converted = snap.carriedShares;
-            snap.shares = snapShares - shares;
-            snap.carriedShares -= converted;
-            shares = converted;
+            sharesScale = _nextRoundScale($, classId, pool, round_);
+            shares = _takeClosedCarry(snap, shares, sharesScale);
             round_ += 1;
             if (shares == 0) break;
         }
@@ -1246,9 +1269,42 @@ contract CuratorModule is
             }
             return shares << downshift;
         }
-        uint256 upshift = toScale - fromScale;
-        if (upshift >= 256) return 1;
-        return Math.ceilDiv(shares, uint256(1) << upshift);
+        return _ceilScaleDown(shares, toScale - fromScale);
+    }
+
+    function _ceilScaleDown(uint256 shares, uint256 shift) private pure returns (uint256) {
+        if (shares == 0) return 0;
+        if (shift >= 256) return 1;
+        return Math.ceilDiv(shares, uint256(1) << shift);
+    }
+
+    function _nextRoundScale(CuratorStorage storage $, uint256 classId, ClassPool storage pool, uint256 round_)
+        private
+        view
+        returns (uint256)
+    {
+        return round_ + 1 == pool.round ? pool.shareScale : $.closedRounds[classId][round_ + 1].shareScale;
+    }
+
+    function _takeClosedCarry(ClosedRound storage snap, uint256 oldShares, uint256 nextScale)
+        private
+        returns (uint256 converted)
+    {
+        // Normalize the SHARED remaining inventory, not each claimant's output. In the
+        // saved A-12 sequence a 2-share carry and a 2-share live stake became one total
+        // share after a fourfold normalization. The old code rounded each old claimant
+        // back up to one, adding a claim beyond that single normalized share.
+        uint256 carryScale = snap.carriedScale == 0 ? snap.shareScale : snap.carriedScale;
+        if (nextScale > carryScale) {
+            snap.carriedShares = _ceilScaleDown(snap.carriedShares, nextScale - carryScale);
+            snap.carriedScale = nextScale;
+        }
+        uint256 carry = snap.carriedShares;
+        converted = Math.mulDiv(oldShares, carry, snap.shares);
+        if (converted == 0 && carry != 0) converted = 1;
+        if (converted > carry) converted = carry;
+        snap.shares -= oldShares;
+        snap.carriedShares = carry - converted;
     }
 
     /// @dev Keeps the aggregate share ratio representable without iterating curators. The
@@ -1319,13 +1375,13 @@ contract CuratorModule is
             sharesScale = snap.shareScale;
             if (shares == 0) return (0, true);
             if (shares > snapShares) shares = snapShares;
+            uint256 nextScale = _nextRoundScale($, classId, pool, round_);
             // Read-side quotes cannot predict settlement order. Floor the undecremented snapshot
             // conversion so independently queried holders remain aggregate-safe; only the write
             // path may apply its one-unit minimum while decrementing the shared carry.
-            shares = Math.mulDiv(shares, snap.carriedShares, snapShares);
-            if (shares == 0 && snap.carriedShares != 0 && receivesRemainder) shares = 1;
-            if (shares > snap.carriedShares) shares = snap.carriedShares;
+            shares = _quoteClosedCarry(snap, shares, nextScale, receivesRemainder);
             if (shares == 0) return (0, true);
+            sharesScale = nextScale;
             round_ += 1;
         }
         if (round_ == liveRound && shares != 0) {
@@ -1349,6 +1405,19 @@ contract CuratorModule is
         if (upshift >= 256) return 0;
         uint256 divisor = uint256(1) << upshift;
         return receivesRemainder ? Math.ceilDiv(shares, divisor) : shares / divisor;
+    }
+
+    function _quoteClosedCarry(ClosedRound storage snap, uint256 oldShares, uint256 nextScale, bool receivesRemainder)
+        private
+        view
+        returns (uint256 quoted)
+    {
+        uint256 carryScale = snap.carriedScale == 0 ? snap.shareScale : snap.carriedScale;
+        uint256 carry = snap.carriedShares;
+        if (nextScale > carryScale) carry = _ceilScaleDown(carry, nextScale - carryScale);
+        quoted = Math.mulDiv(oldShares, carry, snap.shares);
+        if (quoted == 0 && carry != 0 && receivesRemainder) quoted = 1;
+        if (quoted > carry) quoted = carry;
     }
 
     /// @dev Subordination requirement: live exposure must stay protected up to the
@@ -1480,15 +1549,58 @@ contract CuratorModule is
         return pool.balance > required ? pool.balance - required : 0;
     }
 
-    /// @dev Notifies the points module of the curator's new posted first-loss (P-01),
-    ///      FAIL-OPEN — a points failure must never block first-loss post/withdraw (which are
-    ///      cascade-relevant capital movements).
+    /// @dev Notifies the points module of the curator's new posted first-loss (P-01).
+    ///      Uses `PointsHookGas` classification (matching `USDfr`/`sUSDfr`, CORR-DELTA-02):
+    ///      caller-starved gas (insufficient epilogue reserve or an empty-data failure below
+    ///      `FAILURE_CLASSIFICATION_GAS`) reverts `PointsHook_InsufficientGas` so a curator
+    ///      cannot withdraw with tight gas and retain phantom points. Legacy post-install code
+    ///      disappearance, non-empty reverts, and sufficiently funded empty failures remain
+    ///      fail-open with zero returndata copy and fixed failure telemetry.
     function _notifyPoints(CuratorStorage storage $, uint256 classId, address curator) private {
         IPointsModule pm = $.pointsModule;
-        if (address(pm) != address(0)) {
-            uint256 posted = _postedOf($.pools[classId], $.stakes[classId][curator]);
-            try pm.onCuratorStakeChange(curator, classId, posted) {} catch {}
+        address module = address(pm);
+        if (module == address(0)) return;
+        uint256 posted = _postedOf($.pools[classId], $.stakes[classId][curator]);
+        bytes memory data = abi.encodeCall(pm.onCuratorStakeChange, (curator, classId, posted));
+        if (module.code.length == 0) {
+            emit CuratorPointsHookFailed(module, bytes4(data), classId, curator, 0);
+            return;
         }
+        uint256 hookGas = PointsHookGas.hookGasLimit();
+        bool ok = false;
+        uint256 returnSize = 0;
+        assembly ("memory-safe") {
+            ok := call(hookGas, module, 0, add(data, 32), mload(data), 0, 0)
+            returnSize := returndatasize()
+        }
+        if (!ok) {
+            PointsHookGas.requireSafeFailure(hookGas, returnSize);
+            emit CuratorPointsHookFailed(module, bytes4(data), classId, curator, hookGas);
+        }
+    }
+
+    /// @dev Observer-only loss hook: cap gas at `LOSS_POINTS_HOOK_GAS`, retain all mandatory
+    ///      work, copy no returndata, and stay unconditionally fail-open so a broken points
+    ///      module can never block the never-pausable loss cascade.
+    function _callLossPoints(IPointsModule points, bytes memory data, uint256 classId, uint256 followingReserve)
+        private
+    {
+        address module = address(points);
+        bool hasCode = module.code.length != 0;
+        uint256 retained = POINTS_HOOK_EPILOGUE_GAS + POINTS_HOOK_CALL_PREPARATION_GAS + followingReserve;
+        uint256 available = gasleft();
+        uint256 hookGas = 0;
+        if (hasCode && available > retained) {
+            hookGas = available - retained;
+            if (hookGas > LOSS_POINTS_HOOK_GAS) hookGas = LOSS_POINTS_HOOK_GAS;
+        }
+        bool ok = false;
+        if (hookGas != 0) {
+            assembly ("memory-safe") {
+                ok := call(hookGas, module, 0, add(data, 32), mload(data), 0, 0)
+            }
+        }
+        if (!ok) emit CuratorPointsHookFailed(module, bytes4(data), classId, address(0), hookGas);
     }
 
     /// @dev AUDIT FIX (F3-PA-c). The governance path the pre-arm must outlast, UNBOUNDED except

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
+import {SettlementLiquidityLib} from "./SettlementLiquidityLib.sol";
 import {ReserveManager} from "../ReserveManager.sol";
 import {IReserveManager} from "../interfaces/IReserveManager.sol";
 import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
@@ -141,6 +142,7 @@ library ReserveIncidentLib {
         $.idleUSDCUnits += units;
         $.reserveLossRecoveryCapacityUnits[armId] = capacity - units;
         credited = ReserveStorageLib.normalize(units);
+        SettlementLiquidityLib.receipt(credited, ReserveStorageLib.normalize($.idleUSDCUnits));
         emit IReserveManager.RecoveredIdleUSDCCredited(armId, units, credited, evidenceHash);
     }
 

@@ -2,11 +2,19 @@
 pragma solidity 0.8.30;
 
 import {IRedemptionQueue} from "../../src/interfaces/IRedemptionQueue.sol";
+import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
 import {MockImpairmentSource} from "../helpers/MockImpairmentSource.sol";
 
 /// @title ANGLE 3 — C-1 and the legitimate loud stop, against the Q-01 residue-margin fix.
 contract A3_C1AndLoudStop is CreditLayerFixture {
+    /// @dev LMV-09: these tests construct an already-qualified budget, then stress
+    /// its exact rounding/floor arithmetic. Use real primary cash held for 21 days.
+    function _mintQualifiedUSDfrTo(address who, uint256 assets) internal {
+        _mintUSDfrTo(who, assets);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
+    }
+
     uint256 internal constant MIN_RESIDUE_VALUE = 1e12;
 
     MockImpairmentSource internal src;
@@ -18,7 +26,7 @@ contract A3_C1AndLoudStop is CreditLayerFixture {
     }
 
     function _stakeVault(address who, uint256 amount) internal returns (uint256 shares) {
-        _mintUSDfrTo(who, amount);
+        _mintQualifiedUSDfrTo(who, amount);
         vm.startPrank(who);
         usdfr.approve(address(vault), amount);
         shares = vault.deposit(amount, who);
@@ -296,7 +304,7 @@ contract A3_C1AndLoudStop is CreditLayerFixture {
     ///         distribute at least that floor". Measure a committing settlement's actual
     ///         distribution against its floor.
     function test_A3_committingSettlementCanDistributeBelowItsFloor() public {
-        _mintUSDfrTo(alice, 5_900e18);
+        _mintQualifiedUSDfrTo(alice, 5_900e18);
         vm.prank(alice);
         usdfr.transfer(bob, 3_000e18);
 
@@ -335,7 +343,7 @@ contract A3_C1AndLoudStop is CreditLayerFixture {
     ///         Inflated credit (previewRedeem(budgetCappedFill)) -> commits below the floor.
     function test_A3_creditUpperBoundDiscriminatesWithoutGovernance() public {
         // idle reserve chosen so availableLiquidity at 1bp lands 1e8 wei UNDER the $1 floor
-        _mintUSDfrTo(alice, 9_999_999_999e12);
+        _mintQualifiedUSDfrTo(alice, 9_999_999_999e12);
         vm.startPrank(alice);
         usdfr.approve(address(vault), 5_000e18);
         uint256 aliceShares = vault.deposit(5_000e18, alice);

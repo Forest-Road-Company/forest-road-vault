@@ -195,6 +195,11 @@ contract AssessedImpairmentSource is Initializable, AccessControlUpgradeable, UU
     ///      though it may improve redemption protection. New overdue income is fully reserved
     ///      here as well as in redemption pricing. Expired, invalid, cleared, or
     ///      pre-upgrade assessments fail conservatively to the base source's gross view.
+    function unresolvedPastDueExposure() external view returns (uint256) {
+        return _storage().baseSource.unresolvedPastDueExposure();
+    }
+
+    /// @inheritdoc IImpairmentSource
     function performanceFeeImpairment() external view returns (uint256) {
         AssessmentStorage storage $ = _storage();
         if (!$.performanceFeeImpairmentSnapshotted || $.validUntil == 0 || block.timestamp > $.validUntil) {

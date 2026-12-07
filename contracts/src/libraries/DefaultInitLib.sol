@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {ClaimBridge} from "../ClaimBridge.sol";
 import {Config} from "./Config.sol";
+import {LossProtectionLib} from "./LossProtectionLib.sol";
 import {DefaultManager} from "../DefaultManager.sol";
 import {IAttestationOracle} from "../interfaces/IAttestationOracle.sol";
 import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
@@ -62,6 +63,7 @@ library DefaultInitLib {
                 || m.curator == address(0) || m.oracle == address(0) || m.usdfr == address(0) || m.vault == address(0)
         ) revert IDefaultManager.DefaultManager_ZeroAddress();
 
+        LossProtectionLib.initializeHistorical(0, bytes32(0));
         $.bridge = ClaimBridge(m.bridge);
         $.registry = ICollateralRegistry(m.registry);
         $.reserves = IReserveManager(m.reserves);

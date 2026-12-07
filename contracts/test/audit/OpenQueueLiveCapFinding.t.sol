@@ -109,6 +109,8 @@ contract OpenQueueLiveCapFindingTest is CreditLayerFixture {
 
         // liquidity comes flooding back mid-settlement...
         _mintUSDfrTo(bob, 500_000e18);
+        assertEq(queue.availableLiquidity(), liveCap, "temporary primary cash cannot restore qualification");
+        _recapitalize(bob, 500_000e6);
         assertGt(queue.availableLiquidity(), 500_000e18, "live liquidity fully restored and then some");
         assertEq(queue.settlementBudgetRemaining(), 1_000e18, "STICKY: recovery does not re-inflate a latched budget");
 
@@ -160,6 +162,8 @@ contract OpenQueueLiveCapFindingTest is CreditLayerFixture {
 
         // 25x the liquidity mid-settlement; the budget must stay spent.
         _mintUSDfrTo(bob, 500_000e18);
+        assertEq(queue.availableLiquidity(), snapshot, "temporary primary mint cannot raise live qualification");
+        _recapitalize(bob, 500_000e6);
         assertGt(queue.availableLiquidity(), snapshot * 25, "live liquidity dwarfs the snapshot");
         assertEq(queue.settlementBudgetRemaining(), 0, "a spike cannot resurrect an exhausted budget");
 
@@ -244,6 +248,16 @@ contract OpenQueueLiveCapFindingTest is CreditLayerFixture {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
+
+    /// @dev A real irreversible receipt can raise current qualified cash. It acquires
+    /// no USDfr claim; this deliberately differs from the refundable primary mint above.
+    function _recapitalize(address who, uint256 units) internal {
+        usdc.mint(who, units);
+        vm.startPrank(who);
+        usdc.approve(address(reserves), units);
+        reserves.recapitalize(units);
+        vm.stopPrank();
+    }
 
     /// @dev §1.3 queue invariants, spot-checked: FIFO (everything before the head is
     ///      fully filled, nothing after it is partially advanced past the head) and

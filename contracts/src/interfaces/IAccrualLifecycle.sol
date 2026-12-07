@@ -14,6 +14,16 @@ interface IAccrualLifecycle {
         uint64 maturity;
     }
 
+    /// @notice Prospective fixed Actual/360 terms for one concurrent cash/PIK facility.
+    struct MixedTerms {
+        uint16 cashRateBps;
+        uint16 pikRateBps;
+        uint32 yearSeconds;
+        uint64 nextPikCapitalization;
+        uint64 pikCapitalizationInterval;
+        uint64 maturity;
+    }
+
     /// @notice Contractual debt, separately disclosed from the reserve's streamed accounting face.
     struct Debt {
         uint256 principal;
@@ -24,6 +34,17 @@ interface IAccrualLifecycle {
         uint64 maturity;
         bool pik;
         bool active;
+        bool known;
+    }
+
+    /// @notice Current unpaid interest separated by its legal settlement leg.
+    /// @dev `mixed` distinguishes a concurrent facility from the equivalent balances on a
+    ///      one-leg note. Unknown or disabled records return the all-zero shape.
+    struct InterestLegs {
+        uint256 cash;
+        uint256 pik;
+        uint64 accruedThrough;
+        bool mixed;
         bool known;
     }
 
@@ -39,6 +60,9 @@ interface IAccrualLifecycle {
     /// @notice Applies the bridge's consumed, authenticated amendment prospectively.
     function amendAccruingLoan(uint256 facilityId, Terms calldata terms) external;
 
+    /// @notice Applies the bridge's consumed, authenticated two-leg amendment prospectively.
+    function amendMixedAccruingLoan(uint256 facilityId, MixedTerms calldata terms) external;
+
     /// @notice Aligns and permanently stops the facility before its default declaration snapshot.
     function stopAccruingLoan(uint256 facilityId) external;
 
@@ -48,11 +72,17 @@ interface IAccrualLifecycle {
     /// @notice Contractual debt through the capped, coherent portfolio frontier, in constant time.
     function accruedDebt(uint256 facilityId) external view returns (Debt memory);
 
+    /// @notice Current cash-pay and PIK balances through the same coherent frontier, in constant time.
+    function accruedInterestLegs(uint256 facilityId) external view returns (InterestLegs memory);
+
     /// @notice Additional unposted interest on a class's marked past-due cohort.
     function accruedPastDue(uint256 classId) external view returns (uint256 amount);
 
     /// @notice Streamed book face not yet posted for one facility; distinct from canonical interest.
     function unpostedAccruedLoan(uint256 facilityId) external view returns (uint256 amount);
+    /// @notice Read at most 100 facility contributions through one coherent portfolio frontier.
+    /// @dev Values equal individual unpostedAccruedLoan reads in the supplied order, including duplicates.
+    function unpostedAccruedLoans(uint256[] calldata facilityIds) external view returns (uint256[] memory amounts);
 }
 
 /// @notice The reserve alone advances already signed PIK capitalization boundaries.
@@ -105,7 +135,8 @@ interface IAccrualRoundingRegistry {
 interface IAccrualReceipts {
     /// @notice Measures an attested receipt and discharges separately tracked principal and interest.
     function repayAccruingLoan(uint256 facilityId, address payer, uint256 principal, uint256 interest)
-        external returns (uint256 outstanding);
+        external
+        returns (uint256 outstanding);
 
     /// @notice Releases a fully extinguished, resolved facility's active-book slot after its risk hooks.
     function retireAccruedLoan(uint256 facilityId) external;
