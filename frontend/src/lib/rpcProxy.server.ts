@@ -446,6 +446,8 @@ const APPROVE_SELECTOR = toFunctionSelector("approve(address,uint256)").toLowerC
 
 export {RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS, RPC_PROXY_UPSTREAM_TIMEOUT_MS};
 export const RPC_PROXY_UPSTREAM_ENV = "RPC_PROXY_UPSTREAM_URL";
+export const RPC_PROXY_FALLBACK_ENV = "RPC_PROXY_FALLBACK_URL";
+export const RPC_PROXY_PRIMARY_COOLDOWN_MS = 30_000;
 
 /**
  * The largest answer body the route returns. A Vercel Function refuses to return a (non-streamed)
@@ -1910,6 +1912,7 @@ type ChainVerdict =
 
 const settledChains = new Map<string, {verdict: "verified" | "mismatch"; at: number}>();
 const pendingChains = new Map<string, Promise<ChainVerdict>>();
+const primaryCooldownUntil = new Map<string, number>();
 const rpcProxyRateBuckets = new Map<string, number[]>();
 
 function rightmostIp(header: string | null): string | undefined {
@@ -1986,11 +1989,35 @@ export function checkRpcProxyRateLimit(
   return {allowed: true, retryAfterSec: 0};
 }
 
-/** Clears the per-instance chain-check and fallback rate-limit memory. Tests only. */
+/** Clears the per-instance chain-check, primary cooldown, and fallback rate-limit memory. Tests only. */
 export function resetRpcProxyStateForTests(): void {
   settledChains.clear();
   pendingChains.clear();
+  primaryCooldownUntil.clear();
   rpcProxyRateBuckets.clear();
+}
+
+function resolveFallbackUpstream(
+  raw: string | undefined,
+  primaryUrl: string,
+  chainId: number,
+): {url: string; secrets: string[]} | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  const parsed = rpcProxyUpstream(value, chainId);
+  if (!parsed) {
+    logFailure("fallback_upstream_invalid");
+    return null;
+  }
+  if (new URL(parsed.url).origin === new URL(primaryUrl).origin) {
+    logFailure("fallback_upstream_same_origin");
+    return null;
+  }
+  return parsed;
+}
+
+function isFailoverEligibleFailure(name: FailureName): boolean {
+  return name === "upstreamUnavailable" || name === "upstreamTimeout" || name === "upstreamRateLimited";
 }
 
 async function probeChain(upstream: string, chainId: number, timeoutMs: number): Promise<ChainVerdict> {
@@ -2149,6 +2176,8 @@ async function forward(
 export type RpcProxyOptions = {
   /** Defaults to process.env.RPC_PROXY_UPSTREAM_URL, read per request. */
   upstreamUrl?: string;
+  /** Optional distinct-origin secondary upstream; defaults to process.env.RPC_PROXY_FALLBACK_URL. */
+  fallbackUpstreamUrl?: string;
   /** Defaults to this build's NEXT_PUBLIC_CHAIN_ID. */
   chainId?: number;
   /** Defaults to RPC_PROXY_UPSTREAM_TIMEOUT_MS. */
@@ -2261,7 +2290,7 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     }
   }
 
-  let admitted = entries
+  const admitted = entries
     .filter((_, index) => refusals[index] === null)
     .map((entry) => {
       if (
@@ -2280,132 +2309,213 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
 
   if (admitted.length > 0) {
     const known = {entries, refusals, asBatch};
-    const upstream = rpcProxyUpstream(
+    const primary = rpcProxyUpstream(
       options.upstreamUrl ?? process.env[RPC_PROXY_UPSTREAM_ENV],
       chainId,
     );
-    if (!upstream) {
+    if (!primary) {
       logFailure("upstream_unconfigured_or_invalid");
       return failure("unconfigured", known);
     }
-    const verdict = await checkChain(upstream.url, chainId, options.probeTimeoutMs ?? RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS);
-    if (verdict.status === "mismatch") return failure("wrongChain", known);
-    if (verdict.status === "rateLimited") return failure("upstreamRateLimited", known, verdict.retryAfter);
-    if (verdict.status === "unavailable") return failure("upstreamUnavailable", known);
-    if (permit2Checks.size > 0) {
-      // CRV-FC5-11: Deduplicate and batch `eth_getCode` checks for 0x8a10 Permit2 entries into one upstream call.
-      const codeCache = new Map<string, boolean>();
-      const timeoutMs = options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS;
-      const uniqueTargets: Array<{cacheKey: string; from: Address; blockTag: string}> = [];
-      const seenKeys = new Set<string>();
-      for (const p2 of permit2Checks.values()) {
-        const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
-        if (!seenKeys.has(cacheKey)) {
-          seenKeys.add(cacheKey);
-          uniqueTargets.push({cacheKey, from: p2.from, blockTag: p2.blockTag});
-        }
+    const fallback = resolveFallbackUpstream(
+      options.fallbackUpstreamUrl ?? process.env[RPC_PROXY_FALLBACK_ENV],
+      primary.url,
+      chainId,
+    );
+    const combinedSecrets = fallback ? [...primary.secrets, ...fallback.secrets] : primary.secrets;
+    const cooldownKey = `${chainId}:${primary.url}`;
+    const now = Date.now();
+    const inPrimaryCooldown = fallback !== null && (primaryCooldownUntil.get(cooldownKey) ?? 0) > now;
+    const candidates =
+      fallback === null
+        ? [{upstream: primary, role: "primary" as const}]
+        : inPrimaryCooldown
+          ? [
+              {upstream: fallback, role: "fallback" as const},
+              {upstream: primary, role: "primary" as const},
+            ]
+          : [
+              {upstream: primary, role: "primary" as const},
+              {upstream: fallback, role: "fallback" as const},
+            ];
+    const probeTimeoutMs = options.probeTimeoutMs ?? RPC_PROXY_CHAIN_PROBE_TIMEOUT_MS;
+    const baseTimeoutMs = options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS;
+    const startedAt = Date.now();
+
+    const executeOnCandidate = async (
+      candidate: {url: string; secrets: string[]},
+      role: "primary" | "fallback",
+      attemptTimeoutMs: number,
+    ): Promise<
+      | {ok: true; refusals: (JsonRpcError | null)[]; outcomes: Map<number, {result: unknown} | {error: JsonRpcError}>}
+      | {ok: false; failure: FailureName; retryAfter?: number; failClosed?: boolean}
+    > => {
+      const verdict = await checkChain(candidate.url, chainId, probeTimeoutMs);
+      if (verdict.status === "mismatch") {
+        // Primary chain mismatch fails closed immediately; fallback chain mismatch rejects only fallback.
+        return {ok: false, failure: "wrongChain", failClosed: role === "primary"};
       }
-      const rpcPayload =
-        uniqueTargets.length === 1
-          ? {jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [uniqueTargets[0]!.from, uniqueTargets[0]!.blockTag]}
-          : uniqueTargets.map((t, idx) => ({
-              jsonrpc: "2.0",
-              id: idx + 1,
-              method: "eth_getCode",
-              params: [t.from, t.blockTag],
-            }));
-      const codeRes = await postUpstream(upstream.url, rpcPayload, timeoutMs, request.signal);
-      if (!codeRes.ok) {
-        if (codeRes.failure === "tooBig") {
-          for (const t of uniqueTargets) codeCache.set(t.cacheKey, false);
-        } else if (codeRes.failure === "upstreamRateLimited") {
-          return failure("upstreamRateLimited", known, codeRes.retryAfter);
+      if (verdict.status === "rateLimited") {
+        return {ok: false, failure: "upstreamRateLimited", retryAfter: verdict.retryAfter};
+      }
+      if (verdict.status === "unavailable") {
+        return {ok: false, failure: "upstreamUnavailable"};
+      }
+      const nextRefusals = [...refusals];
+      let candidateAdmitted = admitted;
+      if (permit2Checks.size > 0) {
+        // CRV-FC5-11: Deduplicate and batch `eth_getCode` checks for 0x8a10 Permit2 entries into one upstream call.
+        const codeCache = new Map<string, boolean>();
+        const uniqueTargets: Array<{cacheKey: string; from: Address; blockTag: string}> = [];
+        const seenKeys = new Set<string>();
+        for (const p2 of permit2Checks.values()) {
+          const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
+          if (!seenKeys.has(cacheKey)) {
+            seenKeys.add(cacheKey);
+            uniqueTargets.push({cacheKey, from: p2.from, blockTag: p2.blockTag});
+          }
+        }
+        const rpcPayload =
+          uniqueTargets.length === 1
+            ? {jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [uniqueTargets[0]!.from, uniqueTargets[0]!.blockTag]}
+            : uniqueTargets.map((t, idx) => ({
+                jsonrpc: "2.0",
+                id: idx + 1,
+                method: "eth_getCode",
+                params: [t.from, t.blockTag],
+              }));
+        const codeRes = await postUpstream(candidate.url, rpcPayload, attemptTimeoutMs, request.signal);
+        if (!codeRes.ok) {
+          if (codeRes.failure === "tooBig") {
+            for (const t of uniqueTargets) codeCache.set(t.cacheKey, false);
+          } else if (codeRes.failure === "upstreamRateLimited") {
+            return {ok: false, failure: "upstreamRateLimited", retryAfter: codeRes.retryAfter};
+          } else {
+            return {ok: false, failure: codeRes.failure};
+          }
+        } else if (uniqueTargets.length === 1) {
+          // CRV-FC6-10: Strict JSON-RPC 2.0 envelope check matching `upstreamEntry` (rejects non-"2.0",
+          // wrong id, and malformed objects containing both `error` and `result`).
+          const parsed = upstreamEntry(codeRes.body);
+          const hasBoth =
+            isPlainObject(codeRes.body) &&
+            "error" in codeRes.body &&
+            codeRes.body.error !== undefined &&
+            codeRes.body.error !== null &&
+            "result" in codeRes.body;
+          const isEoa =
+            !hasBoth &&
+            parsed !== null &&
+            parsed.id === 1 &&
+            "result" in parsed.outcome &&
+            typeof parsed.outcome.result === "string" &&
+            parsed.outcome.result.toLowerCase() === "0x";
+          codeCache.set(uniqueTargets[0]!.cacheKey, isEoa);
         } else {
-          return failure(codeRes.failure, known);
-        }
-      } else if (uniqueTargets.length === 1) {
-        // CRV-FC6-10: Strict JSON-RPC 2.0 envelope check matching `upstreamEntry` (rejects non-"2.0",
-        // wrong id, and malformed objects containing both `error` and `result`).
-        const parsed = upstreamEntry(codeRes.body);
-        const hasBoth =
-          isPlainObject(codeRes.body) &&
-          "error" in codeRes.body &&
-          codeRes.body.error !== undefined &&
-          codeRes.body.error !== null &&
-          "result" in codeRes.body;
-        const isEoa =
-          !hasBoth &&
-          parsed !== null &&
-          parsed.id === 1 &&
-          "result" in parsed.outcome &&
-          typeof parsed.outcome.result === "string" &&
-          parsed.outcome.result.toLowerCase() === "0x";
-        codeCache.set(uniqueTargets[0]!.cacheKey, isEoa);
-      } else {
-        // CRV-FC6-10: Strict batch JSON-RPC 2.0 validation — exact length, unique integer IDs
-        // 1..uniqueTargets.length, mutually exclusive `result`/`error`, fail-closed on anomalies.
-        const rows = Array.isArray(codeRes.body) ? codeRes.body : null;
-        const byId = new Map<number, unknown>();
-        let envelopeValid = rows !== null && rows.length === uniqueTargets.length;
-        if (envelopeValid && rows) {
-          for (const row of rows) {
-            const parsed = upstreamEntry(row);
-            const hasBoth =
-              isPlainObject(row) &&
-              "error" in row &&
-              row.error !== undefined &&
-              row.error !== null &&
-              "result" in row;
-            if (
-              hasBoth ||
-              parsed === null ||
-              parsed.id < 1 ||
-              parsed.id > uniqueTargets.length ||
-              byId.has(parsed.id)
-            ) {
-              envelopeValid = false;
-              break;
+          // CRV-FC6-10: Strict batch JSON-RPC 2.0 validation — exact length, unique integer IDs
+          // 1..uniqueTargets.length, mutually exclusive `result`/`error`, fail-closed on anomalies.
+          const rows = Array.isArray(codeRes.body) ? codeRes.body : null;
+          const byId = new Map<number, unknown>();
+          let envelopeValid = rows !== null && rows.length === uniqueTargets.length;
+          if (envelopeValid && rows) {
+            for (const row of rows) {
+              const parsed = upstreamEntry(row);
+              const hasBoth =
+                isPlainObject(row) &&
+                "error" in row &&
+                row.error !== undefined &&
+                row.error !== null &&
+                "result" in row;
+              if (
+                hasBoth ||
+                parsed === null ||
+                parsed.id < 1 ||
+                parsed.id > uniqueTargets.length ||
+                byId.has(parsed.id)
+              ) {
+                envelopeValid = false;
+                break;
+              }
+              byId.set(parsed.id, "result" in parsed.outcome ? parsed.outcome.result : undefined);
             }
-            byId.set(parsed.id, "result" in parsed.outcome ? parsed.outcome.result : undefined);
+          }
+          for (let idx = 0; idx < uniqueTargets.length; idx += 1) {
+            const resVal = envelopeValid ? byId.get(idx + 1) : undefined;
+            codeCache.set(uniqueTargets[idx]!.cacheKey, typeof resVal === "string" && resVal.toLowerCase() === "0x");
           }
         }
-        for (let idx = 0; idx < uniqueTargets.length; idx += 1) {
-          const resVal = envelopeValid ? byId.get(idx + 1) : undefined;
-          codeCache.set(uniqueTargets[idx]!.cacheKey, typeof resVal === "string" && resVal.toLowerCase() === "0x");
-        }
-      }
-      for (const [index, p2] of permit2Checks) {
-        const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
-        if (!codeCache.get(cacheKey)) {
-          refusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
-        }
-      }
-      admitted = entries
-        .filter((_, index) => refusals[index] === null)
-        .map((entry) => {
-          if (
-            PUBLIC_CHAINS.has(chainId) &&
-            (entry.method === "eth_call" || entry.method === "eth_estimateGas") &&
-            entry.params &&
-            isPlainObject(entry.params[0]) &&
-            entry.params[0].gas === undefined
-          ) {
-            const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
-            return {...entry, params: nextParams};
+        for (const [index, p2] of permit2Checks) {
+          const cacheKey = `${p2.from.toLowerCase()}@${p2.blockTag}`;
+          if (!codeCache.get(cacheKey)) {
+            nextRefusals[index] = {...ENTRY_REFUSALS.callDisallowedTarget};
           }
-          return entry;
-        });
-    }
-    if (admitted.length > 0) {
+        }
+        candidateAdmitted = entries
+          .filter((_, index) => nextRefusals[index] === null)
+          .map((entry) => {
+            if (
+              PUBLIC_CHAINS.has(chainId) &&
+              (entry.method === "eth_call" || entry.method === "eth_estimateGas") &&
+              entry.params &&
+              isPlainObject(entry.params[0]) &&
+              entry.params[0].gas === undefined
+            ) {
+              const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
+              return {...entry, params: nextParams};
+            }
+            return entry;
+          });
+      }
+      if (candidateAdmitted.length === 0) {
+        return {ok: true, refusals: nextRefusals, outcomes: new Map()};
+      }
       const forwarded = await forward(
-        upstream,
-        admitted,
+        {url: candidate.url, secrets: combinedSecrets},
+        candidateAdmitted,
         asBatch,
-        options.upstreamTimeoutMs ?? RPC_PROXY_UPSTREAM_TIMEOUT_MS,
+        attemptTimeoutMs,
         request.signal,
       );
-      if (!forwarded.ok) return failure(forwarded.failure, {entries, refusals, asBatch}, forwarded.retryAfter);
-      outcomes = forwarded.outcomes;
+      if (!forwarded.ok) {
+        return {ok: false, failure: forwarded.failure, retryAfter: forwarded.retryAfter};
+      }
+      return {ok: true, refusals: nextRefusals, outcomes: forwarded.outcomes};
+    };
+
+    let lastFailure: {failure: FailureName; retryAfter?: number} = {failure: "upstreamUnavailable"};
+    let succeeded = false;
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const {upstream: candidate, role} = candidates[idx]!;
+      const elapsed = Date.now() - startedAt;
+      const attemptTimeoutMs =
+        idx === 0
+          ? baseTimeoutMs
+          : baseTimeoutMs < 5_000
+            ? baseTimeoutMs
+            : Math.max(1_000, Math.min(baseTimeoutMs, 26_000 - elapsed));
+      const res = await executeOnCandidate(candidate, role, attemptTimeoutMs);
+      if (res.ok) {
+        if (role === "primary") primaryCooldownUntil.delete(cooldownKey);
+        for (let i = 0; i < res.refusals.length; i += 1) refusals[i] = res.refusals[i]!;
+        outcomes = res.outcomes;
+        succeeded = true;
+        break;
+      }
+      lastFailure = {failure: res.failure, retryAfter: res.retryAfter};
+      if (res.failClosed || !isFailoverEligibleFailure(res.failure) || request.signal.aborted) {
+        return failure(res.failure, known, res.retryAfter);
+      }
+      if (idx + 1 < candidates.length) {
+        if (role === "primary") {
+          primaryCooldownUntil.set(cooldownKey, Date.now() + RPC_PROXY_PRIMARY_COOLDOWN_MS);
+          logFailure("upstream_failover_to_fallback");
+        } else {
+          logFailure("fallback_failed_retrying_primary");
+        }
+      }
+    }
+    if (!succeeded) {
+      return failure(lastFailure.failure, known, lastFailure.retryAfter);
     }
   }
 
