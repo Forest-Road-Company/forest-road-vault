@@ -2,6 +2,7 @@ import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import type { NextConfig } from "next";
 import {PHASE_PRODUCTION_BUILD} from "next/constants.js";
+import {getAddress, isAddress} from "viem";
 import {isPrivateOrReservedHost} from "./src/lib/serverHostGuard.mjs";
 
 const sourceRevision = process.env.VERCEL_GIT_COMMIT_SHA?.toLowerCase();
@@ -78,6 +79,7 @@ const MULTICHAIN_BOOLEAN_FLAGS = [
   "NEXT_PUBLIC_SOLANA_REDEEM",
   "NEXT_PUBLIC_SOLANA_KAMINO_MARKET",
   "NEXT_PUBLIC_SOLANA_JUPITER_MARKET",
+  "NEXT_PUBLIC_YN_VAULT_ENABLED",
   "BASE_CURVE_ENABLED",
 ] as const;
 
@@ -198,6 +200,53 @@ export function evaluateRpcProxyBuild(
   if (solanaEnabled) {
     const p1 = requireHttpsEnv(env, "SOLANA_RPC_URL", "enabled Solana routes would answer 503");
     if (p1) return {enforced, problem: p1};
+  }
+
+  // CRV-YN-FE-02: On mainnet builds with /yn enabled, require strict EIP-55 checksummed
+  // addresses (no whitespace padding) and committed YN_APPROVED_MANIFEST_SHA256 pin.
+  if (env.NEXT_PUBLIC_YN_VAULT_ENABLED === "true") {
+    const rawVault = env.NEXT_PUBLIC_YN_VAULT_ADDRESS;
+    if (
+      !rawVault ||
+      rawVault !== rawVault.trim() ||
+      !isAddress(rawVault, {strict: true}) ||
+      getAddress(rawVault) !== rawVault ||
+      rawVault.toLowerCase() === "0x0000000000000000000000000000000000000000"
+    ) {
+      return {
+        enforced,
+        problem:
+          "NEXT_PUBLIC_YN_VAULT_ADDRESS must be a strict EIP-55 checksummed non-zero address with no whitespace when NEXT_PUBLIC_YN_VAULT_ENABLED=true.",
+      };
+    }
+    const rawSylva = env.NEXT_PUBLIC_YN_SYLVA_ADDRESS;
+    if (rawSylva !== undefined && rawSylva !== "") {
+      if (
+        rawSylva !== rawSylva.trim() ||
+        !isAddress(rawSylva, {strict: true}) ||
+        getAddress(rawSylva) !== rawSylva ||
+        rawSylva.toLowerCase() === "0x0000000000000000000000000000000000000000"
+      ) {
+        return {
+          enforced,
+          problem:
+            "NEXT_PUBLIC_YN_SYLVA_ADDRESS must be a strict EIP-55 checksummed non-zero address with no whitespace when set.",
+        };
+      }
+    }
+    const approvedYnSha = env.YN_APPROVED_MANIFEST_SHA256;
+    if (
+      !approvedYnSha ||
+      approvedYnSha !== approvedYnSha.trim() ||
+      !/^[0-9a-fA-F]{64}$/.test(approvedYnSha) ||
+      /^0{64}$/.test(approvedYnSha)
+    ) {
+      return {
+        enforced,
+        problem:
+          "YN_APPROVED_MANIFEST_SHA256 is required (64-hex SHA-256 of the committed mainnet YN deployment manifest) when NEXT_PUBLIC_YN_VAULT_ENABLED=true on mainnet.",
+      };
+    }
   }
 
   return {enforced, problem: null};
@@ -379,6 +428,7 @@ export default function createNextConfig(phase: string): NextConfig {
       NEXT_PUBLIC_SOLANA_REDEEM: canonicalEnv.NEXT_PUBLIC_SOLANA_REDEEM === "true" ? "true" : "false",
       NEXT_PUBLIC_SOLANA_KAMINO_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ? "true" : "false",
       NEXT_PUBLIC_SOLANA_JUPITER_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" ? "true" : "false",
+      NEXT_PUBLIC_YN_VAULT_ENABLED: canonicalEnv.NEXT_PUBLIC_YN_VAULT_ENABLED === "true" ? "true" : "false",
     },
     turbopack: {
       root: process.cwd(),

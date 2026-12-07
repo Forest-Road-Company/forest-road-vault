@@ -1,4 +1,4 @@
-import { IS_TESTNET } from "@/config/contracts";
+import { IS_LOCAL_FORK, IS_TESTNET, NETWORK_NAME } from "@/config/contracts";
 
 /**
  * Deployment status, stated before anything else on the page. This is a
@@ -24,12 +24,14 @@ export function TestnetBanner() {
             IS_TESTNET ? "text-warn" : "text-on-navy-accent"
           }`}
         >
-          {IS_TESTNET ? "Sepolia preview" : "Ethereum contracts deployed"}
+          {IS_LOCAL_FORK ? "Local fork preview" : IS_TESTNET ? "Sepolia preview" : "Ethereum contracts deployed"}
         </span>
         <span className={IS_TESTNET ? "text-ink-muted" : "text-on-navy-muted"}>
-          {IS_TESTNET
-            ? "This build reads Sepolia and its test assets have no value. A separate Ethereum mainnet contract deployment exists; this preview is not that application and does not show that every launch gate is closed."
-            : "Transactions may use real assets. Primary-market minting and instant redemption are KYC-gated; deployment does not mean every product or entry path is open. Review the legal and risk disclosures."}
+          {IS_LOCAL_FORK
+            ? `This local build reads ${NETWORK_NAME} (chain 31337) and its test transactions have no real-world value. A separate Ethereum mainnet deployment exists; this local sandbox is isolated from production.`
+            : IS_TESTNET
+              ? "This build reads Sepolia and its test assets have no value. A separate Ethereum mainnet contract deployment exists; this preview is not that application and does not show that every launch gate is closed."
+              : "Transactions may use real assets. Primary-market minting and instant redemption are KYC-gated; deployment does not mean every product or entry path is open. Review the legal and risk disclosures."}
         </span>
       </p>
     </div>

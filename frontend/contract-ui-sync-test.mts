@@ -270,9 +270,11 @@ check(
     writeFlow.includes('finalReplacementReason === "replaced"'),
 );
 check(
-  "write flow suppresses stale results after an account switch",
+  "write flow suppresses stale results after an account or chain switch",
   writeFlow.includes("flowGeneration.current") &&
-    writeFlow.includes("getConnection(config).address") &&
+    writeFlow.includes("const conn = getConnection(config);") &&
+    writeFlow.includes("conn.address?.toLowerCase() !== owner.toLowerCase()") &&
+    writeFlow.includes("conn.chainId === undefined || conn.chainId !== startChainId") &&
     writeFlow.includes("if (!isCurrentFlow()) return;"),
 );
 check(

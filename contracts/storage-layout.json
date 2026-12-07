@@ -1659,6 +1659,14 @@
       {
         "type": "uint256",
         "name": "grossShares"
+      },
+      {
+        "type": "uint256",
+        "name": "feeDilutionIndexRay"
+      },
+      {
+        "type": "uint256",
+        "name": "exitForfeitureIndexRay"
       }
     ],
     "namespace": "forestroad.storage.VaultAccrual",
@@ -1718,6 +1726,256 @@
     ],
     "namespace": "forestroad.storage.MintRedeemController",
     "slot": "0x78d32d002402115460f3fdc161605476f91264ca4d3e131f8b3d65ead1f69100"
+  },
+  "contracts/src/partners/YieldNetworkVaultMath.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "tvlCapUsdc"
+      },
+      {
+        "type": "bool",
+        "name": "allowlistEnabled"
+      },
+      {
+        "type": "bool",
+        "name": "depositsPaused"
+      },
+      {
+        "type": "uint64",
+        "name": "launchAt"
+      },
+      {
+        "type": "uint64",
+        "name": "lastAccrualAt"
+      },
+      {
+        "type": "uint64",
+        "name": "rateRefAt"
+      },
+      {
+        "type": "uint64",
+        "name": "preLaunchSubsidyUnlockAt"
+      },
+      {
+        "type": "uint16",
+        "name": "lastMgmtFeeBps"
+      },
+      {
+        "type": "bool",
+        "name": "programFinalized"
+      },
+      {
+        "type": "uint256",
+        "name": "lastRate"
+      },
+      {
+        "type": "uint256",
+        "name": "lastObservedRate"
+      },
+      {
+        "type": "uint256",
+        "name": "lastConservativeRate"
+      },
+      {
+        "type": "uint256",
+        "name": "lastFeeIndexRay"
+      },
+      {
+        "type": "uint256",
+        "name": "lastExitIndexRay"
+      },
+      {
+        "type": "uint256",
+        "name": "initialLaunchRate"
+      },
+      {
+        "type": "uint256",
+        "name": "lossScaleWad"
+      },
+      {
+        "type": "uint256",
+        "name": "accScaledFloorFactor"
+      },
+      {
+        "type": "int256",
+        "name": "accNetYieldPerShare"
+      },
+      {
+        "type": "int256",
+        "name": "maxAccNetYieldSeen"
+      },
+      {
+        "type": "uint256",
+        "name": "finalRateAtProgramEnd"
+      },
+      {
+        "type": "uint256",
+        "name": "totalActiveShares"
+      },
+      {
+        "type": "uint256",
+        "name": "totalActivePrincipal18"
+      },
+      {
+        "type": "uint256",
+        "name": "totalPrincipalFloorProduct36"
+      },
+      {
+        "type": "uint256",
+        "name": "unsettledUserCount"
+      },
+      {
+        "type": "uint256",
+        "name": "totalDepositedUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "claimableSurplusShares"
+      },
+      {
+        "type": "uint256",
+        "name": "totalSurplusSharesRetained"
+      },
+      {
+        "type": "uint256",
+        "name": "subsidyBalanceUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "totalSubsidyFundedUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "totalOwedShortfallUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "totalClaimedShortfall18"
+      },
+      {
+        "type": "LossEvent[]",
+        "name": "lossEvents"
+      },
+      {
+        "type": "mapping(address account => bool allowed)",
+        "name": "depositorAllowed"
+      },
+      {
+        "type": "mapping(address account => UserAccount)",
+        "name": "users"
+      },
+      {
+        "type": "mapping(address account => uint32)",
+        "name": "userLossEpoch"
+      },
+      {
+        "type": "mapping(uint256 requestId => WithdrawalRecord)",
+        "name": "withdrawals"
+      },
+      {
+        "type": "mapping(address account => uint256[])",
+        "name": "userRequestIds"
+      }
+    ],
+    "namespace": "forestroad.storage.YieldNetworkVault",
+    "slot": "0xd14b1829e41bd29f740e7ef065cff563787dece055a5aab01c299a0611f2bb00"
+  },
+  "contracts/src/partners/YieldNetworkVaultMath.sol:LossEvent": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "scaledFactorAtLoss"
+      },
+      {
+        "type": "int256",
+        "name": "accNetYieldAtLoss"
+      },
+      {
+        "type": "uint256",
+        "name": "prevLossScaleWad"
+      },
+      {
+        "type": "uint256",
+        "name": "newLossScaleWad"
+      }
+    ]
+  },
+  "contracts/src/partners/YieldNetworkVaultMath.sol:UserAccount": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "activeShares"
+      },
+      {
+        "type": "uint256",
+        "name": "activePrincipal18"
+      },
+      {
+        "type": "uint256",
+        "name": "depositedBasis18"
+      },
+      {
+        "type": "uint256",
+        "name": "floorFactorPaid"
+      },
+      {
+        "type": "int256",
+        "name": "yieldIndexPaid"
+      },
+      {
+        "type": "uint256",
+        "name": "cumReq18"
+      },
+      {
+        "type": "int256",
+        "name": "cumActSigned18"
+      },
+      {
+        "type": "uint256",
+        "name": "claimedShortfall18"
+      },
+      {
+        "type": "uint256",
+        "name": "settledSurplus18"
+      },
+      {
+        "type": "uint256",
+        "name": "owedUsdcSnapshot"
+      },
+      {
+        "type": "bool",
+        "name": "countedUnsettled"
+      },
+      {
+        "type": "bool",
+        "name": "programSettled"
+      }
+    ]
+  },
+  "contracts/src/partners/YieldNetworkVaultMath.sol:WithdrawalRecord": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "address",
+        "name": "owner"
+      },
+      {
+        "type": "uint256",
+        "name": "shares"
+      },
+      {
+        "type": "uint64",
+        "name": "requestedAt"
+      },
+      {
+        "type": "uint256",
+        "name": "claimedUsdfr"
+      }
+    ]
   },
   "contracts/src/PointsModule.sol:BscPointsCheckpoint": {
     "kind": "mapping-value",

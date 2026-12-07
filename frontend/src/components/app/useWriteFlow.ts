@@ -6,7 +6,7 @@
  * skip simulation, and every failure surfaces a decoded, human-readable revert.
  */
 
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {
   useAccount,
   useConfig,
@@ -22,6 +22,8 @@ import {decodeWriteError, type DecodedError} from "@/lib/errors";
 import {probeRpcAlignment, type RpcRequest} from "@/lib/rpcAlignment";
 import {ReceiptStatusUnknownError, waitForReceiptRobustly} from "@/lib/receiptWait";
 import {EXPECTED_CHAIN} from "@/lib/wagmi";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const RECEIPT_TIMEOUT_MS = 90_000;
 /** Show the delayed hint + Stop checking control after 30s so a dropped tx never traps the user for 90s. */
@@ -71,11 +73,14 @@ export type WriteStatus =
   | {phase: "unknown"; hash: `0x${string}`}
   | {phase: "error"; message: string; errorName: string | null};
 
+type PendingWriteStatus = Extract<WriteStatus, {phase: "pending"}>;
+type RetainedPendingEntry = PendingWriteStatus & {generation: number};
+
 export function useWriteFlow() {
   const [status, setStatus] = useState<WriteStatus>({phase: "idle"});
   const publicClient = usePublicClient();
   const {data: walletClient} = useWalletClient();
-  const {address} = useAccount();
+  const {address, chainId} = useAccount();
   const {writeContractAsync} = useWriteContract();
   const queryClient = useQueryClient();
   const config = useConfig();
@@ -88,32 +93,135 @@ export function useWriteFlow() {
       delayedHintTimerRef.current = null;
     }
   }, []);
+  const sessionKey = `${(address ?? "").toLowerCase()}:${chainId ?? ""}`;
+  const statusSessionRef = useRef(sessionKey);
   const statusRef = useRef<WriteStatus>(status);
-  useEffect(() => {
-    statusRef.current = status;
-  }, [status]);
-  const updateStatus = useCallback((next: WriteStatus) => {
-    statusRef.current = next;
-    setStatus(next);
+  const unmountedRef = useRef(false);
+  // CRV-YN41-08(b) + Adversarial R1-F1: Retain unresolved `keepPendingUntilReceipt` broadcast locks
+  // per normalized `(address, chainId)` session WITH owning `generation` so returning `A -> B -> A`
+  // restores the pending hash + synchronous `isBusy()` lock + explicit `unlockStopped()` escape hatch,
+  // while superseded/unlocked flows can NEVER resurrect a dead lock or wipe a newer flow's lock.
+  const [retainedPending, setRetainedPending] = useState<Record<string, RetainedPendingEntry>>({});
+  const retainedPendingRef = useRef<Record<string, RetainedPendingEntry>>({});
+  const saveRetainedPending = useCallback(
+    (key: string, next: RetainedPendingEntry, mode: "init" | "owned") => {
+      if (unmountedRef.current) return;
+      const prev = retainedPendingRef.current[key];
+      if (mode === "owned") {
+        if (!prev || prev.generation !== next.generation) return;
+      } else if (prev && prev.generation !== next.generation) {
+        return;
+      }
+      if (
+        prev &&
+        prev.generation === next.generation &&
+        prev.hash === next.hash &&
+        prev.delayed === next.delayed &&
+        prev.stopped === next.stopped
+      ) {
+        return;
+      }
+      const updated = {...retainedPendingRef.current, [key]: next};
+      retainedPendingRef.current = updated;
+      setRetainedPending(updated);
+    },
+    [],
+  );
+  const clearRetainedPending = useCallback((key: string, expectedGeneration?: number) => {
+    const prev = retainedPendingRef.current[key];
+    if (!prev) return;
+    if (expectedGeneration !== undefined && prev.generation !== expectedGeneration) return;
+    const updated = {...retainedPendingRef.current};
+    delete updated[key];
+    retainedPendingRef.current = updated;
+    if (!unmountedRef.current) {
+      setRetainedPending(updated);
+    }
   }, []);
+  const updateStatus = useCallback(
+    (next: WriteStatus) => {
+      statusSessionRef.current = sessionKey;
+      statusRef.current = next;
+      setStatus(next);
+    },
+    [sessionKey],
+  );
 
-  // A status belongs to the account that produced it, clear it on switch
-  // (derived-state reset during render, per React's adjust-state-on-prop-change
-  // pattern; an effect would lag one paint and trip set-state-in-effect).
-  const [statusOwner, setStatusOwner] = useState(address);
-  if (statusOwner !== address) {
-    setStatusOwner(address);
-    setStatus({phase: "idle"});
+  // A status belongs to the account + chain session that produced it; clear it on switch
+  // (derived-state reset during render, per React's adjust-state-on-prop-change pattern; an
+  // effect would lag one paint and trip set-state-in-effect). If the incoming session has a
+  // retained unresolved `keepPendingUntilReceipt` broadcast, restore it in `stopped: true` state.
+  const [statusSession, setStatusSession] = useState(sessionKey);
+  if (statusSession !== sessionKey) {
+    let nextRetained = retainedPending;
+    const outgoing = retainedPending[statusSession];
+    if (outgoing && (!outgoing.delayed || !outgoing.stopped)) {
+      nextRetained = {
+        ...retainedPending,
+        [statusSession]: {
+          phase: "pending",
+          hash: outgoing.hash,
+          delayed: true,
+          stopped: true,
+          generation: outgoing.generation,
+        },
+      };
+      setRetainedPending(nextRetained);
+    }
+    const restored = nextRetained[sessionKey];
+    setStatusSession(sessionKey);
+    setStatus(
+      restored ? {phase: "pending", hash: restored.hash, delayed: true, stopped: true} : {phase: "idle"},
+    );
+  } else if (retainedPending[sessionKey] && status.phase !== "pending") {
+    // Adversarial R2-1: Unbreakable render-time invariant `Boolean(retainedPending[sessionKey]) => status.phase === "pending"`
+    // so no async/effect race can ever leave a hidden retained lock without visible hash + unlock control.
+    const retained = retainedPending[sessionKey];
+    setStatus({phase: "pending", hash: retained.hash, delayed: true, stopped: true});
   }
-  useEffect(() => {
-    // Invalidate every async continuation from the prior wallet session. The
-    // render-time owner reset above keeps stale status out of the new account's UI;
+  // CRV-YN43-FE-01 / ADV-V44-FE-01: Commit-phase layout effects eliminate the React 19 passive-effect
+  // macrotask window where `queryClient.invalidateQueries()` resuming in a microtask after a
+  // `B -> A` commit could read stale `statusSessionRef`/`statusRef` and drop the canonical outcome.
+  useIsomorphicLayoutEffect(() => {
+    const prevSession = statusSessionRef.current;
+    // Skip re-runs with no actual session change (initial mount or React <Suspense>
+    // hide/reveal re-attaching layout effects) so an active flow is never orphaned.
+    if (prevSession === sessionKey) return;
+    // Invalidate every async continuation from the prior wallet/chain session. The
+    // render-time session reset above keeps stale status out of the new session's UI;
     // this generation gate also suppresses its eventual callback/onSuccess.
     clearDelayedHint();
-    statusRef.current = {phase: "idle"};
+    const outgoing = retainedPendingRef.current[prevSession];
+    if (outgoing && (!outgoing.delayed || !outgoing.stopped)) {
+      retainedPendingRef.current = {
+        ...retainedPendingRef.current,
+        [prevSession]: {
+          phase: "pending",
+          hash: outgoing.hash,
+          delayed: true,
+          stopped: true,
+          generation: outgoing.generation,
+        },
+      };
+    }
+    statusSessionRef.current = sessionKey;
+    const restored = retainedPendingRef.current[sessionKey];
+    statusRef.current = restored
+      ? {phase: "pending", hash: restored.hash, delayed: true, stopped: true}
+      : {phase: "idle"};
     flowGeneration.current += 1;
-  }, [address, clearDelayedHint]);
-  const unmountedRef = useRef(false);
+  }, [sessionKey, clearDelayedHint]);
+  // CRV-YN43-FE-01: Declared AFTER the sessionKey effect so `statusRef.current` always
+  // reflects the exact committed React `status` state and `unlockStopped()` can never deadlock.
+  useIsomorphicLayoutEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+  const isBusy = useCallback(() => {
+    if (retainedPendingRef.current[sessionKey]) return true;
+    if (statusSessionRef.current !== sessionKey) return false;
+    const phase = statusRef.current.phase;
+    return phase === "simulating" || phase === "signing" || phase === "pending";
+  }, [sessionKey]);
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -152,6 +260,9 @@ export function useWriteFlow() {
       skipReliefGasHeadroom?: boolean;
     }) => {
       if (unmountedRef.current) return;
+      // CRV-YN4-FE-02: Synchronous re-entry guard — never let a same-tick second submission
+      // cancel the active delayed-hint timer or orphan an in-flight write in the same session.
+      if (isBusy()) return;
       clearDelayedHint();
       if (!address) {
         updateStatus({
@@ -177,13 +288,44 @@ export function useWriteFlow() {
         });
         return;
       }
+      // CRV-YN4-FE-02: Fail closed whenever wallet chainId is undefined before submitting any write.
+      if (chainId === undefined) {
+        updateStatus({
+          phase: "error",
+          message: "Your wallet network is unavailable. Reconnect on the expected network and retry.",
+          errorName: "WalletChainUnavailable",
+        });
+        return;
+      }
       const owner = address;
+      const startChainId = chainId;
+      const flowSessionKey = `${owner.toLowerCase()}:${startChainId}`;
       const generation = ++flowGeneration.current;
-      const isCurrentFlow = () =>
-        flowGeneration.current === generation &&
-        getConnection(config).address?.toLowerCase() === owner.toLowerCase();
+      // CRV-YN-FE-08 / CRV-YN4-FE-02: Fail CLOSED if wallet account changes OR if `conn.chainId` changes or drops to `undefined` mid-flight.
+      const isCurrentFlow = () => {
+        if (flowGeneration.current !== generation) return false;
+        const conn = getConnection(config);
+        if (conn.address?.toLowerCase() !== owner.toLowerCase()) return false;
+        if (conn.chainId === undefined || conn.chainId !== startChainId) return false;
+        return true;
+      };
       const setCurrentStatus = (next: WriteStatus) => {
         if (isCurrentFlow()) updateStatus(next);
+      };
+      const initRetainedPending = (next: PendingWriteStatus) => {
+        if (params.keepPendingUntilReceipt) {
+          saveRetainedPending(flowSessionKey, {...next, generation}, "init");
+        }
+      };
+      const persistRetainedPending = (next: PendingWriteStatus) => {
+        if (params.keepPendingUntilReceipt) {
+          saveRetainedPending(flowSessionKey, {...next, generation}, "owned");
+        }
+      };
+      const releaseRetainedPending = () => {
+        if (params.keepPendingUntilReceipt) {
+          clearRetainedPending(flowSessionKey, generation);
+        }
       };
       let activeHash: `0x${string}` | undefined;
       try {
@@ -245,7 +387,31 @@ export function useWriteFlow() {
           chainId: EXPECTED_CHAIN.id,
         });
         params.onSubmitted?.(hash);
-        setCurrentStatus({phase: "pending", hash});
+        if (isCurrentFlow()) {
+          initRetainedPending({phase: "pending", hash});
+          updateStatus({phase: "pending", hash});
+        } else if (params.keepPendingUntilReceipt && !unmountedRef.current) {
+          const hadOther = flowSessionKey in retainedPendingRef.current;
+          if (!hadOther) {
+            const stoppedLate: PendingWriteStatus = {phase: "pending", hash, delayed: true, stopped: true};
+            initRetainedPending(stoppedLate);
+            // Adversarial R1-F1 Vector C + R2-1 + CRV-YN43-FE-01: If the user is currently back on
+            // `flowSessionKey` (verified against live `getConnection(config)` so a wallet switch
+            // before passive effects flush can never leak Account A's stopped hash onto Account B),
+            // preempt Flow #2 before duplicate wallet handoff and surface the broadcast hash immediately.
+            const liveConn = getConnection(config);
+            const liveSessionMatches =
+              liveConn.address?.toLowerCase() === owner.toLowerCase() &&
+              liveConn.chainId !== undefined &&
+              liveConn.chainId === startChainId;
+            if (liveSessionMatches && statusSessionRef.current === flowSessionKey) {
+              clearDelayedHint();
+              flowGeneration.current += 1;
+              statusRef.current = stoppedLate;
+              setStatus(stoppedLate);
+            }
+          }
+        }
         type CanonicalReplacementReason = "cancelled" | "replaced" | "repriced";
         const parseReplacementReason = (reason: unknown): CanonicalReplacementReason | undefined =>
           reason === "cancelled" || reason === "replaced" || reason === "repriced"
@@ -266,6 +432,9 @@ export function useWriteFlow() {
           next: CanonicalReplacementReason,
         ): CanonicalReplacementReason => (prev && prev !== "repriced" ? prev : next);
         activeHash = hash;
+        // NEW-02: Track every canonical hash owned by this flow (H1 -> H2 -> H3...) so a restored
+        // stopped UI holding an earlier hash in the same replacement chain still resolves cleanly.
+        const flowHashes = new Set<string>([hash.toLowerCase()]);
         let knownReplacement: {reason: CanonicalReplacementReason; hash: `0x${string}`} | undefined;
         let stickyInvalidReplacement = false;
         const receiptStartedAt = Date.now();
@@ -281,7 +450,9 @@ export function useWriteFlow() {
               !statusRef.current.delayed &&
               !statusRef.current.stopped
             ) {
-              setCurrentStatus({phase: "pending", hash: activeHash ?? hash, delayed: true});
+              const delayedNext: PendingWriteStatus = {phase: "pending", hash: activeHash ?? hash, delayed: true};
+              persistRetainedPending(delayedNext);
+              setCurrentStatus(delayedNext);
             }
           }, PENDING_DELAYED_HINT_MS);
         }
@@ -346,6 +517,12 @@ export function useWriteFlow() {
                 hash: attemptHash,
               };
               activeHash = attemptHash;
+              flowHashes.add(attemptHash.toLowerCase());
+              persistRetainedPending({
+                phase: "pending",
+                hash: activeHash,
+                ...(!isCurrentFlow() ? {delayed: true, stopped: true} : {}),
+              });
             }
             if (
               stickyInvalidReplacement ||
@@ -357,7 +534,7 @@ export function useWriteFlow() {
               }
               clearCurrentDelayedHint();
               setCurrentStatus({phase: "unknown", hash: activeHash});
-              if (isCurrentFlow()) void queryClient.invalidateQueries();
+              if (isCurrentFlow()) void queryClient.invalidateQueries().catch(() => undefined);
               return;
             }
             const expectedHash = activeHash;
@@ -371,11 +548,18 @@ export function useWriteFlow() {
               }
               clearCurrentDelayedHint();
               setCurrentStatus({phase: "unknown", hash: hashMatches ? validRawMinedHash : activeHash});
-              if (isCurrentFlow()) void queryClient.invalidateQueries();
+              if (isCurrentFlow()) void queryClient.invalidateQueries().catch(() => undefined);
               return;
             }
             minedHash = validRawMinedHash;
+            const ownedRetained = Boolean(
+              params.keepPendingUntilReceipt &&
+                retainedPendingRef.current[flowSessionKey]?.generation === generation,
+            );
             clearCurrentDelayedHint();
+            if (!isCurrentFlow() && (!ownedRetained || unmountedRef.current)) {
+              return;
+            }
             break;
           } catch (waitError) {
             if (attemptReason !== undefined && attemptHash !== undefined) {
@@ -384,6 +568,13 @@ export function useWriteFlow() {
                 hash: attemptHash,
               };
               activeHash = attemptHash;
+              flowHashes.add(attemptHash.toLowerCase());
+              persistRetainedPending({
+                phase: "pending",
+                hash: activeHash,
+                delayed: true,
+                ...(!isCurrentFlow() ? {stopped: true} : {}),
+              });
             }
             if (!params.keepPendingUntilReceipt) {
               clearCurrentDelayedHint();
@@ -392,30 +583,79 @@ export function useWriteFlow() {
             // Broadcast already succeeded. A missing receipt is not evidence that the transaction
             // failed; another Buy would be an independent purchase under a standing allowance.
             if (!isCurrentFlow()) {
+              persistRetainedPending({phase: "pending", hash: activeHash, delayed: true, stopped: true});
               return;
             }
             if (Date.now() - receiptStartedAt >= MAX_BUY_RECEIPT_WAIT_MS) {
               clearCurrentDelayedHint();
-              setCurrentStatus({phase: "pending", hash: activeHash, delayed: true, stopped: true});
+              const stoppedNext: PendingWriteStatus = {phase: "pending", hash: activeHash, delayed: true, stopped: true};
+              persistRetainedPending(stoppedNext);
+              setCurrentStatus(stoppedNext);
               return;
             }
             clearCurrentDelayedHint();
-            setCurrentStatus({phase: "pending", hash: activeHash, delayed: true});
+            const delayedNext: PendingWriteStatus = {phase: "pending", hash: activeHash, delayed: true};
+            persistRetainedPending(delayedNext);
+            setCurrentStatus(delayedNext);
             const backoffMs = Math.min(5_000 * 2 ** Math.min(waitFailures++, 4), 60_000);
             await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
           }
         }
         // Refresh every on-chain read (balances, allowances, queue state) BEFORE
-        // reporting success, revert, or replacement, so buttons/labels never show a pre-write
-        // state (CRV-FC8-10). Mark this generation finalizing so a late click on "Stop checking"
-        // during query refresh cannot orphan an already-mined receipt.
-        if (!isCurrentFlow()) return;
-        finalizingGenRef.current = generation;
-        await queryClient.invalidateQueries();
-        if (!isCurrentFlow()) return;
+        // releasing retainedPending or reporting success, revert, or replacement, so
+        // buttons/labels never show a pre-write state (CRV-FC8-10) and a B -> A switch
+        // during `invalidateQueries()` still restores and resolves the canonical outcome
+        // cleanly without dropping `onSuccess` or deadlocking `unlockStopped()` (CRV-YN43-FE-01).
+        const currentBeforeRefresh = isCurrentFlow();
+        const ownedBeforeRefresh = Boolean(
+          !unmountedRef.current &&
+            params.keepPendingUntilReceipt &&
+            retainedPendingRef.current[flowSessionKey]?.generation === generation,
+        );
+        if (!currentBeforeRefresh && !ownedBeforeRefresh) return;
+        if (currentBeforeRefresh) {
+          finalizingGenRef.current = generation;
+        }
+        try {
+          await queryClient.invalidateQueries();
+        } catch {
+          // A query-cache refresh rejection must never strand `retainedPending` or mask a mined receipt.
+        }
+        const ownedAfterRefresh = Boolean(
+          !unmountedRef.current &&
+            params.keepPendingUntilReceipt &&
+            retainedPendingRef.current[flowSessionKey]?.generation === generation,
+        );
+        if (!unmountedRef.current) {
+          releaseRetainedPending();
+        }
+        const deliverCurrent = isCurrentFlow();
+        let deliverRestored = false;
+        if (!deliverCurrent && ownedAfterRefresh) {
+          const liveConn = getConnection(config);
+          const liveSessionMatches =
+            liveConn.address?.toLowerCase() === owner.toLowerCase() &&
+            liveConn.chainId !== undefined &&
+            liveConn.chainId === startChainId;
+          deliverRestored =
+            liveSessionMatches &&
+            statusSessionRef.current === flowSessionKey &&
+            statusRef.current.phase === "pending" &&
+            Boolean(statusRef.current.stopped) &&
+            flowHashes.has(statusRef.current.hash.toLowerCase());
+        }
+        if (!deliverCurrent && !deliverRestored) return;
+        const deliverStatus = (next: WriteStatus) => {
+          if (deliverCurrent) {
+            setCurrentStatus(next);
+          } else {
+            statusRef.current = next;
+            setStatus(next);
+          }
+        };
         const finalReplacementReason = knownReplacement?.reason;
         if (finalReplacementReason === "cancelled" || finalReplacementReason === "replaced") {
-          setCurrentStatus({
+          deliverStatus({
             phase: "error",
             message:
               finalReplacementReason === "cancelled"
@@ -430,7 +670,7 @@ export function useWriteFlow() {
         }
         if (receipt.status === "reverted") {
           // A tx that simulated fine but reverted on-chain, report it, never mask it.
-          setCurrentStatus({
+          deliverStatus({
             phase: "error",
             message: "Transaction reverted on-chain.",
             errorName: null,
@@ -438,20 +678,27 @@ export function useWriteFlow() {
           return;
         }
         if (stickyInvalidReplacement || (finalReplacementReason !== undefined && finalReplacementReason !== "repriced")) {
-          setCurrentStatus({phase: "unknown", hash: minedHash});
+          deliverStatus({phase: "unknown", hash: minedHash});
           return;
         }
         // A repriced/speed-up transaction is the same call at the same nonce. Report
         // the hash that actually mined; the superseded hash has no receipt.
-        setCurrentStatus({phase: "success", hash: minedHash});
-        if (isCurrentFlow()) params.onSuccess?.();
+        if (deliverCurrent) {
+          setCurrentStatus({phase: "success", hash: minedHash});
+          if (isCurrentFlow()) params.onSuccess?.();
+        } else {
+          const okStatus: WriteStatus = {phase: "success", hash: minedHash};
+          statusRef.current = okStatus;
+          setStatus(okStatus);
+          params.onSuccess?.();
+        }
       } catch (err) {
         if (isCurrentFlow()) clearDelayedHint();
         if (err instanceof ReceiptStatusUnknownError) {
           // Sent and possibly mined: never "failed", which would invite a duplicate submission.
           // CRV-FC8-10: Surface the latest active replacement hash rather than dead original H1.
           setCurrentStatus({phase: "unknown", hash: activeHash ?? err.hash});
-          if (isCurrentFlow()) void queryClient.invalidateQueries();
+          if (isCurrentFlow()) void queryClient.invalidateQueries().catch(() => undefined);
           return;
         }
         const decoded = (params.decodeError ?? decodeWriteError)(err);
@@ -461,10 +708,23 @@ export function useWriteFlow() {
           errorName: decoded.errorName,
         });
         // A timed-out wait can still land on-chain later, refresh reads anyway.
-        if (isCurrentFlow()) void queryClient.invalidateQueries();
+        if (isCurrentFlow()) void queryClient.invalidateQueries().catch(() => undefined);
       }
     },
-    [publicClient, walletClient, address, writeContractAsync, queryClient, config, clearDelayedHint, updateStatus],
+    [
+      publicClient,
+      walletClient,
+      address,
+      chainId,
+      writeContractAsync,
+      queryClient,
+      config,
+      clearDelayedHint,
+      updateStatus,
+      isBusy,
+      saveRetainedPending,
+      clearRetainedPending,
+    ],
   );
 
   // AUDIT FIX (RC-05): `reset` must never orphan an in-flight write. Bumping the
@@ -476,10 +736,11 @@ export function useWriteFlow() {
   const reset = useCallback(() => {
     const phase = statusRef.current.phase;
     if (phase === "simulating" || phase === "signing" || phase === "pending") return;
+    if (retainedPendingRef.current[sessionKey]) return;
     clearDelayedHint();
     flowGeneration.current += 1;
     updateStatus({phase: "idle"});
-  }, [clearDelayedHint, updateStatus]);
+  }, [clearDelayedHint, sessionKey, updateStatus]);
 
   const stopWaiting = useCallback(() => {
     const current = statusRef.current;
@@ -487,23 +748,30 @@ export function useWriteFlow() {
     if (finalizingGenRef.current === flowGeneration.current) return;
     clearDelayedHint();
     flowGeneration.current += 1;
-    updateStatus({phase: "pending", hash: current.hash, delayed: true, stopped: true});
-  }, [clearDelayedHint, updateStatus]);
+    const stoppedNext: PendingWriteStatus = {phase: "pending", hash: current.hash, delayed: true, stopped: true};
+    const existing = retainedPendingRef.current[sessionKey];
+    if (existing) {
+      saveRetainedPending(sessionKey, {...stoppedNext, generation: existing.generation}, "owned");
+    }
+    updateStatus(stoppedNext);
+  }, [clearDelayedHint, saveRetainedPending, sessionKey, updateStatus]);
 
   /** Deliberate second step after `stopWaiting()` once the user has checked their wallet or
    *  block explorer (e.g. a dropped/unbroadcast tx). Transitions to `unknown` (preserving the
    *  hash and warning, never claiming failure) and refreshes balances so the form unlocks. */
   const unlockStopped = useCallback(() => {
-    const current = statusRef.current;
-    if (current.phase !== "pending" || !current.stopped) return;
+    const current =
+      statusSessionRef.current === sessionKey ? statusRef.current : retainedPendingRef.current[sessionKey];
+    if (!current || current.phase !== "pending" || !current.stopped) return;
     clearDelayedHint();
+    clearRetainedPending(sessionKey);
     flowGeneration.current += 1;
     updateStatus({phase: "unknown", hash: current.hash});
-    void queryClient.invalidateQueries();
-  }, [clearDelayedHint, queryClient, updateStatus]);
+    void queryClient.invalidateQueries().catch(() => undefined);
+  }, [clearDelayedHint, clearRetainedPending, queryClient, sessionKey, updateStatus]);
 
   const busy =
     status.phase === "simulating" || status.phase === "signing" || status.phase === "pending";
 
-  return {status, run, reset, stopWaiting, unlockStopped, busy};
+  return {status, run, reset, stopWaiting, unlockStopped, busy, isBusy};
 }
