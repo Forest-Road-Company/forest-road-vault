@@ -185,6 +185,7 @@ export function useWriteFlow() {
       const setCurrentStatus = (next: WriteStatus) => {
         if (isCurrentFlow()) updateStatus(next);
       };
+      let activeHash: `0x${string}` | undefined;
       try {
         setCurrentStatus({phase: "simulating"});
         const beforeSimulation = await probeRpcAlignment(
@@ -245,11 +246,33 @@ export function useWriteFlow() {
         });
         params.onSubmitted?.(hash);
         setCurrentStatus({phase: "pending", hash});
-        const replacement: {reason?: "cancelled" | "replaced" | "repriced"} = {};
+        type CanonicalReplacementReason = "cancelled" | "replaced" | "repriced";
+        const parseReplacementReason = (reason: unknown): CanonicalReplacementReason | undefined =>
+          reason === "cancelled" || reason === "replaced" || reason === "repriced"
+            ? reason
+            : undefined;
+        const isHexHash = (value: unknown): value is `0x${string}` =>
+          typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
+        // CRV-FC7-09: Only clear the shared delayed-hint timer when this flow still owns it;
+        // a superseded flow settling late must never cancel a newer flow's 30s delayed-hint timer.
+        const clearCurrentDelayedHint = () => {
+          if (isCurrentFlow()) clearDelayedHint();
+        };
+        // CRV-FC7-04 / CRV-FC8-02: Persist canonical replacement metadata and active hash across
+        // retries; any sticky `"cancelled"` or `"replaced"` reason is NEVER downgraded to
+        // `"repriced"` if the replacement tx itself is later sped up.
+        const mergeReplacementReason = (
+          prev: CanonicalReplacementReason | undefined,
+          next: CanonicalReplacementReason,
+        ): CanonicalReplacementReason => (prev && prev !== "repriced" ? prev : next);
+        activeHash = hash;
+        let knownReplacement: {reason: CanonicalReplacementReason; hash: `0x${string}`} | undefined;
+        let stickyInvalidReplacement = false;
         const receiptStartedAt = Date.now();
         let waitFailures = 0;
         let receipt;
-        if (params.keepPendingUntilReceipt) {
+        let minedHash: `0x${string}` = hash;
+        if (params.keepPendingUntilReceipt && isCurrentFlow()) {
           delayedHintTimerRef.current = setTimeout(() => {
             delayedHintTimerRef.current = null;
             if (
@@ -258,21 +281,49 @@ export function useWriteFlow() {
               !statusRef.current.delayed &&
               !statusRef.current.stopped
             ) {
-              setCurrentStatus({phase: "pending", hash, delayed: true});
+              setCurrentStatus({phase: "pending", hash: activeHash ?? hash, delayed: true});
             }
           }, PENDING_DELAYED_HINT_MS);
         }
         for (;;) {
           if (!isCurrentFlow()) {
-            clearDelayedHint();
             return;
           }
+          let attemptReplaced = false;
+          let attemptInvalidReplacement = false;
+          let attemptReason: CanonicalReplacementReason | undefined;
+          let attemptHash: `0x${string}` | undefined;
           try {
             const waitArgs: WaitForTransactionReceiptParameters = {
-              hash,
+              hash: activeHash,
               timeout: RECEIPT_TIMEOUT_MS,
-              onReplaced: ({reason}) => {
-                replacement.reason = reason;
+              onReplaced: (info) => {
+                attemptReplaced = true;
+                const parsedReason = parseReplacementReason(info?.reason);
+                const parsedHash = isHexHash(info?.transaction?.hash) ? info.transaction.hash : undefined;
+                // CRV-FC9-01 / CRV-FC9-07: Merge sticky replacement reasons inside onReplaced
+                // itself (across waitForReceiptRobustly internal restarts AND across Buy retry
+                // iterations), preserve sticky `"cancelled"`/`"replaced"` even when `parsedHash` is
+                // missing, mark malformed payloads stickily so later callbacks or retry iterations
+                // can never confirm success, and preserve any prior valid `attemptHash` across
+                // malformed follow-ups without advancing to an untrusted follow-up hash once tainted.
+                if (parsedReason === "cancelled" || parsedReason === "replaced") {
+                  attemptReason = mergeReplacementReason(attemptReason, parsedReason);
+                  knownReplacement = {
+                    reason: mergeReplacementReason(knownReplacement?.reason, parsedReason),
+                    hash: knownReplacement?.hash ?? activeHash ?? hash,
+                  };
+                }
+                if (parsedReason === undefined || parsedHash === undefined) {
+                  attemptInvalidReplacement = true;
+                  stickyInvalidReplacement = true;
+                  return;
+                }
+                if (stickyInvalidReplacement) {
+                  return;
+                }
+                attemptReason = mergeReplacementReason(attemptReason, parsedReason);
+                attemptHash = parsedHash;
               },
             };
             // A Buy already keeps checking through any wait error (below). Every other write restarts
@@ -282,32 +333,102 @@ export function useWriteFlow() {
             receipt = params.keepPendingUntilReceipt
               ? await executionClient.waitForTransactionReceipt(waitArgs)
               : await waitForReceiptRobustly(executionClient, waitArgs);
-            clearDelayedHint();
+            // CRV-FC5-07 / CRV-FC6-01 / CRV-FC7-04 / CRV-FC7-08 / CRV-FC8-02 / CRV-FC9-01 /
+            // CRV-FC9-07: Persist canonical replacement `(reason, hash)` observed BEFORE any
+            // malformed event so retries and non-Buy `unknown` statuses surface the latest valid
+            // active hash rather than dead original `H1`, and fail closed on any sticky malformed
+            // replacement payload or non-canonical receipt across all retry iterations.
+            const rawMinedHash = receipt?.transactionHash;
+            const validRawMinedHash = isHexHash(rawMinedHash) ? rawMinedHash : undefined;
+            if (attemptReason !== undefined && attemptHash !== undefined) {
+              knownReplacement = {
+                reason: mergeReplacementReason(knownReplacement?.reason, attemptReason),
+                hash: attemptHash,
+              };
+              activeHash = attemptHash;
+            }
+            if (
+              stickyInvalidReplacement ||
+              attemptInvalidReplacement ||
+              (attemptReplaced && (attemptReason === undefined || attemptHash === undefined))
+            ) {
+              if (params.keepPendingUntilReceipt) {
+                throw new Error("Indeterminate replacement receipt.");
+              }
+              clearCurrentDelayedHint();
+              setCurrentStatus({phase: "unknown", hash: activeHash});
+              if (isCurrentFlow()) void queryClient.invalidateQueries();
+              return;
+            }
+            const expectedHash = activeHash;
+            const hashMatches =
+              validRawMinedHash !== undefined &&
+              validRawMinedHash.toLowerCase() === expectedHash.toLowerCase();
+            const canonicalStatus = receipt?.status === "success" || receipt?.status === "reverted";
+            if (!hashMatches || !canonicalStatus) {
+              if (params.keepPendingUntilReceipt) {
+                throw new Error("Indeterminate transaction receipt.");
+              }
+              clearCurrentDelayedHint();
+              setCurrentStatus({phase: "unknown", hash: hashMatches ? validRawMinedHash : activeHash});
+              if (isCurrentFlow()) void queryClient.invalidateQueries();
+              return;
+            }
+            minedHash = validRawMinedHash;
+            clearCurrentDelayedHint();
             break;
           } catch (waitError) {
+            if (attemptReason !== undefined && attemptHash !== undefined) {
+              knownReplacement = {
+                reason: mergeReplacementReason(knownReplacement?.reason, attemptReason),
+                hash: attemptHash,
+              };
+              activeHash = attemptHash;
+            }
             if (!params.keepPendingUntilReceipt) {
-              clearDelayedHint();
+              clearCurrentDelayedHint();
               throw waitError;
             }
             // Broadcast already succeeded. A missing receipt is not evidence that the transaction
             // failed; another Buy would be an independent purchase under a standing allowance.
             if (!isCurrentFlow()) {
-              clearDelayedHint();
               return;
             }
             if (Date.now() - receiptStartedAt >= MAX_BUY_RECEIPT_WAIT_MS) {
-              clearDelayedHint();
-              setCurrentStatus({phase: "pending", hash, delayed: true, stopped: true});
+              clearCurrentDelayedHint();
+              setCurrentStatus({phase: "pending", hash: activeHash, delayed: true, stopped: true});
               return;
             }
-            clearDelayedHint();
-            setCurrentStatus({phase: "pending", hash, delayed: true});
+            clearCurrentDelayedHint();
+            setCurrentStatus({phase: "pending", hash: activeHash, delayed: true});
             const backoffMs = Math.min(5_000 * 2 ** Math.min(waitFailures++, 4), 60_000);
             await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
           }
         }
-        const minedHash = receipt.transactionHash;
-        if (receipt.status !== "success") {
+        // Refresh every on-chain read (balances, allowances, queue state) BEFORE
+        // reporting success, revert, or replacement, so buttons/labels never show a pre-write
+        // state (CRV-FC8-10). Mark this generation finalizing so a late click on "Stop checking"
+        // during query refresh cannot orphan an already-mined receipt.
+        if (!isCurrentFlow()) return;
+        finalizingGenRef.current = generation;
+        await queryClient.invalidateQueries();
+        if (!isCurrentFlow()) return;
+        const finalReplacementReason = knownReplacement?.reason;
+        if (finalReplacementReason === "cancelled" || finalReplacementReason === "replaced") {
+          setCurrentStatus({
+            phase: "error",
+            message:
+              finalReplacementReason === "cancelled"
+                ? "Transaction cancelled in the wallet."
+                : "Transaction replaced by a different wallet transaction; the requested action was not confirmed.",
+            errorName:
+              finalReplacementReason === "cancelled"
+                ? "TransactionCancelled"
+                : "TransactionReplaced",
+          });
+          return;
+        }
+        if (receipt.status === "reverted") {
           // A tx that simulated fine but reverted on-chain, report it, never mask it.
           setCurrentStatus({
             phase: "error",
@@ -316,26 +437,8 @@ export function useWriteFlow() {
           });
           return;
         }
-        // Refresh every on-chain read (balances, allowances, queue state) BEFORE
-        // reporting success, so buttons/labels never show a pre-write state next
-        // to a "Confirmed." line. Mark this generation finalizing so a late click on
-        // "Stop checking" during query refresh cannot orphan an already-mined receipt.
-        if (!isCurrentFlow()) return;
-        finalizingGenRef.current = generation;
-        await queryClient.invalidateQueries();
-        if (!isCurrentFlow()) return;
-        if (replacement.reason === "cancelled" || replacement.reason === "replaced") {
-          setCurrentStatus({
-            phase: "error",
-            message:
-              replacement.reason === "cancelled"
-                ? "Transaction cancelled in the wallet."
-                : "Transaction replaced by a different wallet transaction; the requested action was not confirmed.",
-            errorName:
-              replacement.reason === "cancelled"
-                ? "TransactionCancelled"
-                : "TransactionReplaced",
-          });
+        if (stickyInvalidReplacement || (finalReplacementReason !== undefined && finalReplacementReason !== "repriced")) {
+          setCurrentStatus({phase: "unknown", hash: minedHash});
           return;
         }
         // A repriced/speed-up transaction is the same call at the same nonce. Report
@@ -343,10 +446,11 @@ export function useWriteFlow() {
         setCurrentStatus({phase: "success", hash: minedHash});
         if (isCurrentFlow()) params.onSuccess?.();
       } catch (err) {
-        clearDelayedHint();
+        if (isCurrentFlow()) clearDelayedHint();
         if (err instanceof ReceiptStatusUnknownError) {
           // Sent and possibly mined: never "failed", which would invite a duplicate submission.
-          setCurrentStatus({phase: "unknown", hash: err.hash});
+          // CRV-FC8-10: Surface the latest active replacement hash rather than dead original H1.
+          setCurrentStatus({phase: "unknown", hash: activeHash ?? err.hash});
           if (isCurrentFlow()) void queryClient.invalidateQueries();
           return;
         }

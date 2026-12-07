@@ -13,7 +13,14 @@ import {
 import {PublicKey} from "@solana/web3.js";
 import {BASE_BRIDGE, BASE_MAINNET_PIN, decodeBaseComposerError, parseBaseBindings, parseBaseCoreBindings} from "./baseBridge";
 import {loadBaseCoreBase, loadBaseRedeemTrackingConfig} from "./baseFeatures.server";
-import {baseBuyStorageKey, baseRedeemStorageKey, loadBaseBuyRecords, saveBaseBuyRecord} from "./baseJournal";
+import {
+  baseBuyStorageKey,
+  baseRedeemStorageKey,
+  dismissBaseJournalUnsaved,
+  listBaseJournalUnsaved,
+  loadBaseBuyRecords,
+  saveBaseBuyRecord,
+} from "./baseJournal";
 import {
   assertBaseRedeemQuote,
   type BaseRedeemInput,
@@ -637,7 +644,8 @@ describe("Round 4 multichain audit regressions", () => {
     expect(parsedCoreWithBlank.oft).toBe(BASE_MAINNET_PIN.oft);
     expect(parsedCoreWithBlank.buyComposer).toBeUndefined();
 
-    // R7-M1: baseJournal preserves records in memory across reloads & updates when localStorage throws QuotaExceededError
+    // R7-M1 steps under the 6 December 2026 storage rule: when localStorage throws QuotaExceededError the
+    // save is shown to the caller and reported, and nothing is kept in memory for a later read to return.
     const throwingStorage = {
       getItem: () => null,
       setItem: () => {
@@ -646,7 +654,7 @@ describe("Round 4 multichain audit regressions", () => {
       removeItem: () => {},
     };
     vi.stubGlobal("window", {localStorage: throwingStorage});
-    saveBaseBuyRecord({
+    const shownAfterQuota = saveBaseBuyRecord({
       txHash: TX_HASH,
       account: OWNER,
       route: "stake",
@@ -658,9 +666,10 @@ describe("Round 4 multichain audit regressions", () => {
       finality: "standard",
       createdAt: 1_795_000_000_000,
     });
-    const afterQuota = loadBaseBuyRecords(OWNER);
-    expect(afterQuota).toHaveLength(1);
-    expect(afterQuota[0]!.txHash).toBe(TX_HASH);
+    expect(shownAfterQuota.map((r) => r.txHash)).toEqual([TX_HASH]);
+    expect(loadBaseBuyRecords(OWNER)).toEqual([]);
+    expect(listBaseJournalUnsaved(OWNER).map((entry) => entry.txHash)).toEqual([TX_HASH]);
+    dismissBaseJournalUnsaved();
 
     // R8-L1: storage key helpers match lowercase account scoping
     expect(baseBuyStorageKey(OWNER)).toBe(`frv-base-cctp-buy-v1:${OWNER.toLowerCase()}`);

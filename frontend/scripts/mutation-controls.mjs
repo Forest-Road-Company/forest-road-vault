@@ -990,8 +990,8 @@ export const cases = [
     file: "src/lib/bscBuyQuote.ts",
     testFile: "src/lib/bscMainnetPrimary.test.ts",
     test: "quotes USDC through real mainnet precision, exact composer, policy and payload",
-    needle: "  if(input.route===\"mint\" && input.asset===\"USDC\")requireThat(",
-    replacement: "  if(false)requireThat(",
+    needle: "  if (input.asset === \"USDC\") {\n    requireThat(q.quotedUsdc === q.amountArrivingEthereum, \"Invalid bridge amount quote.\");",
+    replacement: "  if (false) {\n    requireThat(q.quotedUsdc === q.amountArrivingEthereum, \"Invalid bridge amount quote.\");",
   },
   {
     name: "BSC redemption retries with 3,000,000 gas",
@@ -1518,8 +1518,8 @@ export const cases = [
     file: "src/lib/bscRedeemQuote.ts",
     testFile: "src/lib/bscRedeemQuote.test.ts",
     test: "refuses a zero BNB fee, another options string or another minimum in the wire quote",
-    needle: "    && q.nativeFee > 0n && q.optionsMode === options.mode",
-    replacement: "    && q.optionsMode === options.mode",
+    needle: "    && q.nativeFee > 0n && q.nativeFee <= MAX_BSC_REDEEM_NATIVE_FEE_WEI && q.optionsMode === options.mode",
+    replacement: "    && q.nativeFee <= MAX_BSC_REDEEM_NATIVE_FEE_WEI && q.optionsMode === options.mode",
   },
   {
     name: "BSC redemption browser accepts any quote lifetime (lens W1 B4)",

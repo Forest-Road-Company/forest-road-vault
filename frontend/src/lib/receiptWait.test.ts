@@ -162,6 +162,73 @@ describe("waitForReceiptRobustly", () => {
     expect(((failure as Error).cause as Error).name).toBe("WaitForTransactionReceiptTimeoutError");
     expect(restarts).toBe(0);
   });
+
+  // CRV-FC10-08: after one malformed replacement callback the stream is not trusted again.
+  it("stops following replacements once one callback is malformed, even if a later one is well formed", async () => {
+    const H2 = `0x${"22".repeat(32)}` as Hex;
+    const H3 = `0x${"33".repeat(32)}` as Hex;
+    const polled: Hex[] = [];
+    const forwarded: unknown[] = [];
+    let attempt = 0;
+    const failure = await waitForReceiptRobustly(
+      {
+        waitForTransactionReceipt: async (args) => {
+          polled.push(args.hash);
+          attempt += 1;
+          if (attempt === 1) {
+            const onReplaced = args.onReplaced as unknown as (info: unknown) => void;
+            onReplaced({reason: "repriced", transaction: {hash: H2}});
+            onReplaced({reason: "cancelled", transaction: {hash: undefined}});
+            onReplaced({reason: "repriced", transaction: {hash: H3}});
+            throw new Error("RPC error -32008: transient");
+          }
+          throw Object.assign(new Error("Timed out while waiting for transaction"), {
+            name: "WaitForTransactionReceiptTimeoutError",
+          });
+        },
+      },
+      {hash: SENT, onReplaced: (info) => forwarded.push(info)},
+      {restarts: 1, restartDelayMs: 0, sleep: async () => {}},
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ReceiptStatusUnknownError);
+    expect(polled).toEqual([SENT, H2]);
+    expect((failure as ReceiptStatusUnknownError).hash).toBe(H2);
+    // Every callback still reaches the caller, which applies its own rule to it.
+    expect(forwarded).toHaveLength(3);
+  });
+
+  it("follows a chain of well-formed replacements", async () => {
+    const H2 = `0x${"22".repeat(32)}` as Hex;
+    const H3 = `0x${"33".repeat(32)}` as Hex;
+    const polled: Hex[] = [];
+    let attempt = 0;
+    const failure = await waitForReceiptRobustly(
+      {
+        waitForTransactionReceipt: async (args) => {
+          polled.push(args.hash);
+          attempt += 1;
+          const onReplaced = args.onReplaced as unknown as (info: unknown) => void;
+          if (attempt === 1) {
+            onReplaced({reason: "repriced", transaction: {hash: H2}});
+            throw new Error("RPC error -32008: transient");
+          }
+          if (attempt === 2) {
+            onReplaced({reason: "repriced", transaction: {hash: H3}});
+            throw new Error("RPC error -32008: transient");
+          }
+          throw Object.assign(new Error("Timed out while waiting for transaction"), {
+            name: "WaitForTransactionReceiptTimeoutError",
+          });
+        },
+      },
+      {hash: SENT},
+      {restarts: 3, restartDelayMs: 0, sleep: async () => {}},
+    ).catch((error: unknown) => error);
+
+    expect(polled).toEqual([SENT, H2, H3]);
+    expect((failure as ReceiptStatusUnknownError).hash).toBe(H3);
+  });
 });
 
 describe("isReceiptNotFoundError", () => {

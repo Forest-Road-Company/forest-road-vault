@@ -3,6 +3,8 @@
  * buy and sell/redeem surfaces. Deterministic bigint math, zero I/O, zero side effects.
  */
 import {formatUnits} from "viem";
+import {sourceAsset, type BscAsset} from "./bscBridge";
+import {getBridgeNetwork} from "./bscNetworks";
 
 export type SmartRouteVenue = "curve" | "direct" | "stake" | "mint" | "redeem";
 export type SmartRouteSpeed = "instant" | "async" | "queue";
@@ -78,24 +80,69 @@ export function sharePricesConsistent(a: bigint, b: bigint, maxDeviationBps = 2_
 }
 
 /**
- * CRV-FC4-02: Fail CLOSED on any present Stargate buy quote whose implied share price truncates to
- * `0n` or lies outside the sUSDfr NAV corridor (discarding the corrupted quote before ranking), and
- * independently cross-check BOTH `stake` and `direct` against Curve's `oracleRate18`.
+ * CRV-FC4-02 / CRV-FC5-03 / CRV-FC5-06 / CRV-FC6-09: Fail CLOSED on any present Stargate buy quote
+ * whose implied share price (from BOTH `quotedUsdc` AND decimal-normalized `amountIn` when present)
+ * truncates to `0n`, diverges between `quotedUsdc` and `amountIn`, or lies outside the sUSDfr NAV
+ * corridor, and independently cross-check ALL pairs: `(curve, stake)`, `(curve, direct)`, AND `(stake, direct)`.
  */
 export function validateBscBuySmartQuotes<
   TCurve extends {oracleRate18: bigint},
-  TStargate extends {quotedUsdc: bigint; expectedBscShares: bigint},
->(quotes: {curve: TCurve | null; direct: TStargate | null; stake: TStargate | null}): {
+  TStargate extends {
+    quotedUsdc: bigint;
+    expectedBscShares: bigint;
+    amountIn?: bigint;
+    asset?: BscAsset;
+    sourceDecimals?: number;
+  },
+>(
+  quotes: {curve: TCurve | null; direct: TStargate | null; stake: TStargate | null},
+  options?: {sourceDecimals?: number},
+): {
   curve: TCurve | null;
   direct: TStargate | null;
   stake: TStargate | null;
   refSharePrice18: bigint;
 } {
+  const resolveSourceDecimals = (q: TStargate): number | null => {
+    // CRV-FC7-10 / CRV-FC8-11: Trusted caller `options.sourceDecimals`, canonical
+    // `sourceAsset(q.asset).decimals`, or trusted network default (`testnet ? 6 : 18`) ALWAYS
+    // govern. Untrusted quote-supplied `q.sourceDecimals` can NEVER override decimals and fails
+    // closed whenever it disagrees with the trusted decimal count (whether or not `amountIn` is set).
+    let trusted: number;
+    if (options?.sourceDecimals !== undefined) {
+      trusted = options.sourceDecimals;
+    } else if (q.asset !== undefined) {
+      try {
+        trusted = sourceAsset(q.asset).decimals;
+      } catch {
+        return null;
+      }
+    } else {
+      trusted = getBridgeNetwork().testnet ? 6 : 18;
+    }
+    if (!Number.isInteger(trusted) || trusted < 0 || trusted > 36) return null;
+    if (q.sourceDecimals !== undefined && q.sourceDecimals !== trusted) return null;
+    return trusted;
+  };
   const checkedStargate = (q: TStargate | null): {quote: TStargate | null; implied: bigint | null} => {
     if (!q) return {quote: null, implied: null};
     if (q.quotedUsdc <= 0n || q.expectedBscShares <= 0n) return {quote: null, implied: null};
+    const inputDecimals = resolveSourceDecimals(q);
+    if (inputDecimals === null) return {quote: null, implied: null};
     const implied = (q.quotedUsdc * 10n ** 30n) / q.expectedBscShares;
     if (implied <= 0n || !isValidSharePriceUsd18(implied)) return {quote: null, implied: null};
+    if (q.amountIn !== undefined) {
+      if (q.amountIn <= 0n) return {quote: null, implied: null};
+      const inputUsd18 = normalizeTo18(q.amountIn, inputDecimals);
+      const impliedFromAmountIn = (inputUsd18 * 10n ** 18n) / q.expectedBscShares;
+      if (
+        impliedFromAmountIn <= 0n ||
+        !isValidSharePriceUsd18(impliedFromAmountIn) ||
+        !sharePricesConsistent(implied, impliedFromAmountIn, 500n)
+      ) {
+        return {quote: null, implied: null};
+      }
+    }
     return {quote: q, implied};
   };
   const stakeChecked = checkedStargate(quotes.stake);
@@ -107,7 +154,9 @@ export function validateBscBuySmartQuotes<
     if (directChecked.implied !== null && !sharePricesConsistent(quotes.curve.oracleRate18, directChecked.implied, 2_500n)) {
       throw new Error("BNB Chain route oracle prices disagreed. Refresh the quote.");
     }
-  } else if (
+  }
+  // CRV-FC5-06: Independent pairwise check (never `else if`), closing triangle-inequality spreads up to 4,375 bps.
+  if (
     stakeChecked.implied !== null &&
     directChecked.implied !== null &&
     !sharePricesConsistent(stakeChecked.implied, directChecked.implied, 2_500n)

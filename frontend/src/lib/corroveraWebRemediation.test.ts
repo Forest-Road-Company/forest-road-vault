@@ -14,6 +14,8 @@ import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {
   concat,
+  createPublicClient,
+  custom,
   encodeAbiParameters,
   encodeEventTopics,
   encodeFunctionData,
@@ -32,10 +34,22 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import {Keypair, PublicKey} from "@solana/web3.js";
+import {Keypair, PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, SYSVAR_REWARDS_PUBKEY} from "@solana/web3.js";
 import {privateKeyToAccount} from "viem/accounts";
 import {CONTRACTS} from "@/config/contracts";
-import {MAINNET_SHARE_BRIDGE} from "./bscBridge";
+import {
+  BRIDGE,
+  BSC_ASSETS,
+  MAINNET_SHARE_BRIDGE,
+  STARGATE_ABI,
+  bindingId,
+  bscShares,
+  buyPayload,
+  executorOptions,
+  minimumShares as bscMinimumShares,
+  plainSend,
+  type BridgeBindings,
+} from "./bscBridge";
 import {BSC_CURVE_MAINNET, parseBscCurvePoolConfig, parseBscCurvePoolPublic} from "./bscCurvePool";
 import {BSC_MORPHO} from "./bscMorphoMarket";
 import {
@@ -104,6 +118,7 @@ import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
 import {isValidSolanaUsedNonceAccount, parseAndVerifySolanaIrisMessage, validateSolanaWalletRpc} from "./solanaFeatures.server";
 import {
   assertSafePlainOftRecipient,
+  deriveSolanaUsdcAta,
   encodeSolanaDepositHookData,
   encodeSolanaRedeemComposePayload,
   evaluateSolanaRateHealth,
@@ -111,11 +126,12 @@ import {
   parseSolanaMarketsConfig,
   SOLANA_BRIDGE,
   SOLANA_MAINNET_PIN,
+  SOLANA_NON_RECIPIENT_PROGRAMS,
   type DecodedSolanaRateState,
 } from "./solanaBridge";
 import {isPrivateOrReservedHost} from "./serverHostGuard.server";
 import {buildContentSecurityPolicy, evaluateRpcProxyBuild, normalizeMultichainBuildEnv} from "../../next.config";
-import {parseBuyQuote, type BridgeReader} from "./bscBuyQuote";
+import {assertCurrentQuote, parseBuyQuote, prepareBscBuy, type BridgeReader, type BuyInput} from "./bscBuyQuote";
 import {assertRedeemQuote, bridgeJson, parseRedeemQuote, prepareRedeemQuote, type RedeemInput, type RedeemQuote} from "./bscRedeemQuote";
 import {readRedeemStatus} from "./bscRedeemStatus.server";
 import {
@@ -133,10 +149,18 @@ import {
 import {simulateBscCall, waitBscReceipt} from "./bscWrite";
 import {
   baseBuyStorageKey,
+  baseRedeemStorageKey,
+  clearBaseBuyPendingEthTx,
+  dismissBaseJournalUnsaved,
+  listBaseJournalUnsaved,
   loadBaseBuyRecords,
+  loadBaseRedeemRecords,
   removeBaseBuyRecord,
+  removeBaseRedeemRecord,
   saveBaseBuyRecord,
+  saveBaseRedeemRecord,
   type BaseBuyJournalRecord,
+  type BaseRedeemJournalRecord,
 } from "./baseJournal";
 import {simulateBaseCall, waitBaseReceipt} from "./baseWallet";
 import {MORPHO_MARKET} from "./morphoMarket";
@@ -147,7 +171,7 @@ import {POST as postBaseBuyStatus} from "@/app/api/base/buy/status/route";
 import {POST as postBaseRedeemStatus} from "@/app/api/base/redeem/status/route";
 import {GET as getBscBuyPosition} from "@/app/api/bsc/buy/position/route";
 import {buildBaseRedeemSendParam} from "./baseRedeem";
-import {fixtureBindings, MAINNET_VAULT_PROXY_CODE} from "@/test/fixtures/bscBridge";
+import {ALICE as BSC_ALICE, FixtureReader as BscFixtureReader, NOW as BSC_BUY_NOW, fixtureBindings, MAINNET_VAULT_PROXY_CODE} from "@/test/fixtures/bscBridge";
 import {
   BSC_HEAD,
   ETH_HEAD,
@@ -2624,7 +2648,7 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
 
     expect(() =>
       parseSolanaMarketsConfig({
-        susdfrMint: "So11111111111111111111111111111111111111112",
+        susdfrMint: Keypair.generate().publicKey.toBase58(),
         rateReceiverProgram: SOLANA_MAINNET_PIN.rateReceiverProgram,
         rateStatePda: SOLANA_MAINNET_PIN.rateStatePda,
         kamino: {
@@ -3046,7 +3070,7 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
     ).toThrow();
   });
 
-  it("CRV-FC2-09 [MEDIUM, POC-FC2-06 & POC-FC2-07]: BSC cursor clamps at safeBscHead+1 on reorg, validates OFTSent compose input, and baseJournal preserves consecutive quota writes", async () => {
+  it("CRV-FC2-09 [MEDIUM, POC-FC2-06 & POC-FC2-07]: BSC cursor clamps at safeBscHead+1 on reorg, validates OFTSent compose input, and baseJournal reports quota-failed writes without keeping them in memory", async () => {
     const {config, eth, bsc} = healthyChains();
     const liveSec = BigInt(Math.floor(Date.now() / 1000));
     eth.head = {...eth.head, timestamp: liveSec};
@@ -3163,7 +3187,8 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
       ),
     ).rejects.toThrow(/redemption compose payload/i);
 
-    // POC-FC2-07: consecutive QuotaExceededError writes to baseJournal preserve BOTH recA and recB
+    // POC-FC2-07 steps under the 6 December 2026 storage rule: a save that cannot be written is shown
+    // to the caller and reported, and nothing is kept in memory for a later read to return.
     const freshAcct = getAddress("0x2222222222222222222222222222222222222222");
     const origWindow = (globalThis as {window?: unknown}).window;
     (globalThis as {window?: unknown}).window = {
@@ -3186,10 +3211,11 @@ describe("Corrovera Fix-Check #3 Remediation (CRV-FC2-01..12, all 11 Round-3 PoC
         finality: "standard" as const,
         createdAt: 1_795_000_000_000,
       };
-      saveBaseBuyRecord({...baseRec, txHash: HASH_A});
-      saveBaseBuyRecord({...baseRec, txHash: HASH_B});
-      const recs = loadBaseBuyRecords(freshAcct);
-      expect(recs.map((r) => r.txHash).sort()).toEqual([HASH_A, HASH_B].sort());
+      expect(saveBaseBuyRecord({...baseRec, txHash: HASH_A}).map((r) => r.txHash)).toEqual([HASH_A]);
+      expect(saveBaseBuyRecord({...baseRec, txHash: HASH_B}).map((r) => r.txHash)).toEqual([HASH_B]);
+      expect(loadBaseBuyRecords(freshAcct)).toEqual([]);
+      expect(listBaseJournalUnsaved(freshAcct).map((entry) => entry.txHash)).toEqual([HASH_A, HASH_B]);
+      dismissBaseJournalUnsaved();
     } finally {
       (globalThis as {window?: unknown}).window = origWindow;
     }
@@ -3459,90 +3485,8 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
     }
   });
 
-  it("CRV-FC3-03 [MEDIUM, POC-FC3-03]: baseJournal preserves newer fallback pendingEthTxHash/terms on consecutive QuotaExceededError writes, honors removal tombstones, and merges on storage events", () => {
-    const owner = getAddress("0x1111111111111111111111111111111111111111");
-    const tx1 = (`0x${"11".repeat(32)}`) as Hex;
-    const tx2 = (`0x${"22".repeat(32)}`) as Hex;
-    const ethRefundTx = (`0x${"aa".repeat(32)}`) as Hex;
-    const store = new Map<string, string>();
-    let throwQuota = false;
-
-    const fakeStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        if (throwQuota) {
-          const e = new Error("QuotaExceededError");
-          e.name = "QuotaExceededError";
-          throw e;
-        }
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-    };
-    vi.stubGlobal("window", {
-      localStorage: fakeStorage,
-      dispatchEvent: () => true,
-    });
-
-    const staleR1: BaseBuyJournalRecord = {
-      txHash: tx1,
-      account: owner,
-      route: "stake",
-      amountUsdc: "0",
-      expectedBaseShares18: "0",
-      returnNativeFeeWei: "0",
-      deadline: "0",
-      finality: "standard",
-      createdAt: 1_700_000_000_000,
-    };
-    saveBaseBuyRecord(staleR1);
-    expect(store.has(baseBuyStorageKey(owner))).toBe(true);
-
-    throwQuota = true;
-
-    const updatedR1: BaseBuyJournalRecord = {
-      ...staleR1,
-      route: "mint",
-      amountUsdc: "50000000",
-      expectedBaseShares18: "49000000000000000000",
-      deadline: "1790000000",
-      pendingEthTxHash: ethRefundTx,
-      pendingEthAction: "refundToBase",
-    };
-    saveBaseBuyRecord(updatedR1);
-
-    const r2: BaseBuyJournalRecord = {
-      txHash: tx2,
-      account: owner,
-      route: "stake",
-      amountUsdc: "10000000",
-      expectedBaseShares18: "9000000000000000000",
-      returnNativeFeeWei: "1000000000000000",
-      deadline: "1790000100",
-      finality: "standard",
-      createdAt: 1_700_000_010_000,
-    };
-    // 1. Consecutive QuotaExceededError write preserves R1's pendingEthTxHash, pendingEthAction, and updated terms
-    const afterWrite2 = saveBaseBuyRecord(r2);
-    const preservedR1 = afterWrite2.find((r) => r.txHash === tx1);
-    expect(preservedR1?.pendingEthTxHash).toBe(ethRefundTx);
-    expect(preservedR1?.pendingEthAction).toBe("refundToBase");
-    expect(preservedR1?.route).toBe("mint");
-    expect(preservedR1?.amountUsdc).toBe("50000000");
-
-    // 2. Removing R1 under quota failure records a tombstone so subsequent writes NEVER resurrect R1
-    const afterRemove = removeBaseBuyRecord(owner, tx1);
-    expect(afterRemove.some((r) => r.txHash === tx1)).toBe(false);
-    const afterWrite3 = saveBaseBuyRecord(r2);
-    expect(afterWrite3.some((r) => r.txHash === tx1)).toBe(false);
-
-    // 3. Cross-tab storage event merges rather than wiping unpersisted fallback R2 (and still honors R1 tombstone)
-    const afterStorageEvent = loadBaseBuyRecords(owner, {fromStorageEvent: true});
-    expect(afterStorageEvent.some((r) => r.txHash === tx2)).toBe(true);
-    expect(afterStorageEvent.some((r) => r.txHash === tx1)).toBe(false);
-  });
+  // CRV-FC3-03: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
 
   it("CRV-FC3-05 [MEDIUM, POC-FC3-05]: rejects out-of-corridor oracleRate18/sharePriceUsd18, fixes BscBuyPanel 0n implied price, gates disabled BaseBuyPanel venues, and pins parPrice + !parMeetsFloor", () => {
     const acct = getAddress("0x5555555555555555555555555555555555555555");
@@ -4074,124 +4018,8 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
 
   // ── Round-5 Fix-Check #4 Remediation Regressions (CRV-FC4-01 through CRV-FC4-08) ────────
 
-  it("CRV-FC4-01 [MEDIUM, POC-FC4-01]: baseJournal dirty-delta fallback preserves sibling-tab updates & dismissals, clears tombstoned optional fields on re-track, and trims on removal", () => {
-    const store = new Map<string, string>();
-    let failWrites = false;
-    const mockStorage = {
-      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
-      setItem: (k: string, v: string) => {
-        if (failWrites) throw new Error("QuotaExceededError");
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-      clear: () => store.clear(),
-      key: (i: number) => [...store.keys()][i] ?? null,
-      get length() {
-        return store.size;
-      },
-    };
-    vi.stubGlobal("window", {localStorage: mockStorage});
-    vi.stubGlobal("localStorage", mockStorage);
-
-    const owner = getAddress("0x1010101010101010101010101010101010101010");
-    const key = baseBuyStorageKey(owner);
-    const tx1 = (`0x${"11".repeat(32)}`) as Hex;
-    const tx2 = (`0x${"22".repeat(32)}`) as Hex;
-    const tx3 = (`0x${"33".repeat(32)}`) as Hex;
-    const tx4 = (`0x${"44".repeat(32)}`) as Hex;
-    const pendingHash = (`0x${"aa".repeat(32)}`) as Hex;
-
-    const r1Base: BaseBuyJournalRecord = {
-      txHash: tx1,
-      account: owner,
-      route: "stake",
-      composer: BASE_MAINNET_PIN.buyComposer,
-      amountUsdc: "10000000",
-      expectedBaseShares18: "9500000000000000000",
-      returnNativeFeeWei: "1000000000000000",
-      deadline: "1790000000",
-      finality: "standard",
-      createdAt: 1_700_000_000_000,
-    };
-    saveBaseBuyRecord(r1Base);
-
-    // Tab A hits QuotaExceededError saving R2 -> ONLY R2 is dirty (R1 is NOT copied into fallback!)
-    failWrites = true;
-    const r2: BaseBuyJournalRecord = {...r1Base, txHash: tx2, createdAt: 1_700_000_010_000};
-    saveBaseBuyRecord(r2);
-
-    // Tab B updates R1 in shared localStorage
-    failWrites = false;
-    const r1UpdatedByTabB: BaseBuyJournalRecord = {
-      ...r1Base,
-      route: "mint",
-      amountUsdc: "50000000",
-      deadline: "1795000000",
-      pendingEthTxHash: pendingHash,
-      pendingEthAction: "refundToBase",
-    };
-    mockStorage.setItem(key, JSON.stringify([r1UpdatedByTabB]));
-
-    // Inverted POC-FC4-01: Tab A storage event MUST preserve Tab B's pendingEthTxHash/terms!
-    const afterStorageEvent = loadBaseBuyRecords(owner, {fromStorageEvent: true});
-    const rec1AfterEvent = afterStorageEvent.find((r) => r.txHash === tx1)!;
-    expect(rec1AfterEvent.pendingEthTxHash).toBe(pendingHash);
-    expect(rec1AfterEvent.pendingEthAction).toBe("refundToBase");
-    expect(rec1AfterEvent.route).toBe("mint");
-    expect(rec1AfterEvent.amountUsdc).toBe("50000000");
-    expect(afterStorageEvent.some((r) => r.txHash === tx2)).toBe(true);
-
-    // Next write from Tab A persists Tab B's fresher R1 cleanly into localStorage!
-    saveBaseBuyRecord({...r2, txHash: tx3, createdAt: 1_700_000_020_000});
-    const persisted = JSON.parse(mockStorage.getItem(key)!) as BaseBuyJournalRecord[];
-    const persistedR1 = persisted.find((r) => r.txHash === tx1)!;
-    expect(persistedR1.pendingEthTxHash).toBe(pendingHash);
-    expect(persistedR1.route).toBe("mint");
-
-    // Variant 2: sibling-tab dismissal MUST NOT be resurrected by Tab A's dirty fallback!
-    failWrites = true;
-    saveBaseBuyRecord({...r2, txHash: tx4, createdAt: 1_700_000_030_000});
-    failWrites = false;
-    mockStorage.setItem(key, JSON.stringify([]));
-    const afterDismiss = loadBaseBuyRecords(owner, {fromStorageEvent: true});
-    expect(afterDismiss.some((r) => r.txHash === tx1)).toBe(false);
-    expect(afterDismiss.some((r) => r.txHash === tx4)).toBe(true);
-
-    // Variant 3: re-tracking a tombstoned key MUST NOT resurrect cleared optional fields
-    mockStorage.setItem(key, JSON.stringify([r1UpdatedByTabB]));
-    failWrites = true;
-    removeBaseBuyRecord(owner, tx1);
-    const reTracked = saveBaseBuyRecord({
-      txHash: tx1,
-      account: owner,
-      route: "stake",
-      amountUsdc: "12000000",
-      expectedBaseShares18: "11000000000000000000",
-      returnNativeFeeWei: "1000000000000000",
-      deadline: "1791000000",
-      finality: "standard",
-      createdAt: 1_700_000_040_000,
-    });
-    const freshR1 = reTracked.find((r) => r.txHash === tx1)!;
-    expect(freshR1.pendingEthTxHash).toBeUndefined();
-    expect(freshR1.composer).toBeUndefined();
-    expect(freshR1.amountUsdc).toBe("12000000");
-
-    // Variant 4: removeBaseBuyRecord applies trimRecords (never exceeds MAX_RECORDS = 20)
-    const many = Array.from({length: 20}, (_, idx) => ({
-      ...r1Base,
-      txHash: (`0x${(idx + 0x50).toString(16).padStart(64, "0")}`) as Hex,
-      executedEthTxHash: (`0x${"ef".repeat(32)}`) as Hex,
-      createdAt: 1_700_000_000_000 + idx,
-    }));
-    failWrites = false;
-    mockStorage.setItem(key, JSON.stringify(many));
-    failWrites = true;
-    const afterRem = removeBaseBuyRecord(owner, tx4);
-    expect(afterRem.length).toBeLessThanOrEqual(20);
-  });
+  // CRV-FC4-01: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
 
   it("CRV-FC4-02 [MEDIUM, POC-FC4-02]: validateBscBuySmartQuotes fails CLOSED on 0n-truncated & out-of-corridor Stargate quotes and cross-checks BOTH stake and direct against Curve", () => {
     const curveQuote = {oracleRate18: 1_050_000_000_000_000_000n};
@@ -4346,20 +4174,20 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
     const baseRedeemPanelSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseRedeemPanel.tsx"), "utf8");
     expect(baseRedeemPanelSrc).toContain("sharePricesConsistent(curve.oracleRate18, redeemImpliedPrice18, 2_500n)");
     const baseBuyPanelSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseBuyPanel.tsx"), "utf8");
-    expect(baseBuyPanelSrc).toContain("const venueScope = `${mode}:${curveEnabled}:${primaryMintEnabled}`");
+    expect(baseBuyPanelSrc).toContain("const venueScope = `${mode}:${Boolean(bindings)}:${curveEnabled}:${primaryMintEnabled}`");
     expect(baseBuyPanelSrc).toContain("...(curveEnabled");
     expect(baseBuyPanelSrc).toContain("...(mode === \"mint\" && primaryMintEnabled ? {mint: cctpFact(mint)} : {})");
   });
 
   it("CRV-FC4-04 [MEDIUM, POC-FC4-04]: simulateBscCall rejects null/undefined/odd-length hex and waitBscReceipt normalizes blockHash casing", async () => {
     const call = {to: MAINNET_BSC_REDEEM_COMPOSER, data: "0x095ea7b3" as Hex, value: 0n};
-    for (const bad of [{data: null}, {data: undefined}, {data: "0x123"}, {data: "not-hex"}]) {
-      await expect(simulateBscCall({call: vi.fn().mockResolvedValue(bad)} as never, USER_EOA, call)).rejects.toThrow(
+    for (const bad of [null, undefined, "0x123", "not-hex"]) {
+      await expect(simulateBscCall({request: vi.fn().mockResolvedValue(bad)} as never, USER_EOA, call)).rejects.toThrow(
         /malformed response/i,
       );
     }
-    expect(await simulateBscCall({call: vi.fn().mockResolvedValue({data: "0x"})} as never, USER_EOA, call)).toBe("0x");
-    expect(await simulateBscCall({call: vi.fn().mockResolvedValue({data: "0x01"})} as never, USER_EOA, call)).toBe("0x01");
+    expect(await simulateBscCall({request: vi.fn().mockResolvedValue("0x")} as never, USER_EOA, call)).toBe("0x");
+    expect(await simulateBscCall({request: vi.fn().mockResolvedValue("0x01")} as never, USER_EOA, call)).toBe("0x01");
 
     const tx = (`0x${"55".repeat(32)}`) as Hex;
     const upperBlockHash = (`0x${"AB".repeat(32)}`) as Hex;
@@ -4374,7 +4202,7 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
           status: "success",
         }),
         getBlockNumber: async () => 105n,
-        getBlock: async () => ({hash: upperBlockHash}),
+        getBlock: async () => ({number: 100n, hash: upperBlockHash}),
       } as never,
       tx,
       {pollMs: 0, sleep: async () => {}},
@@ -4383,7 +4211,7 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
   });
 
   it("CRV-FC4-06 [MEDIUM, POC-FC4-06]: encodeSolana* evmRecovery blocks all 4 pinned composers and /api/solana/redeem/status never emits expired when pendingUnindexed/truncated or missing context.slot", async () => {
-    const solUser = "4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6";
+    const solUser = Keypair.generate().publicKey.toBase58();
     for (const pinnedAddr of [
       SOLANA_MAINNET_PIN.ethereumBuyComposer,
       SOLANA_MAINNET_PIN.ethereumDepositComposer,
@@ -4487,7 +4315,7 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
     // Also verify route checks context.slot unconditionally (not gated on `minSlot !== undefined`)
     const routeSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/app/api/solana/redeem/status/route.ts"), "utf8");
     expect(routeSrc).toContain('typeof ctxSlot !== "number" ||');
-    expect(routeSrc).toContain("ctxSlot < 0 ||");
+    expect(routeSrc).toContain("ctxSlot <= 0 ||");
   });
 
   it("CRV-FC4-07 [MEDIUM, POC-FC4-07]: live /api/rpc blocks 134x Multicall3 ABI offset-aliasing zip-bomb, blocks Multicall3 on eth_estimateGas, and blocks Morpho/V4 write selectors at depth=1", () => {
@@ -4717,4 +4545,2337 @@ describe("Corrovera Fix-Check #4 Remediation (CRV-FC3-01..09, all 10 Round-4 PoC
     expect(bscRedeemSrc).toContain("MAINNET_BSC_REDEEM_COMPOSER");
     expect(bscRedeemSrc).toContain("MAINNET_SHARE_BRIDGE.oft");
   });
+});
+
+describe("Corrovera Fix-Check #5 Remediation (CRV-FC5-01..11, all 11 Round-6 PoCs inverted)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetRpcProxyStateForTests();
+  });
+
+  it("CRV-FC5-01 [HIGH, POC-FC5-01] & CRV-FC5-11b: simulateBscCall accepts canonical '0x' void returns on real viem createPublicClient and waitBscReceipt enforces 32-byte blockHash & block.number match", async () => {
+    const realViemRead = createPublicClient({
+      transport: custom({
+        async request({method}) {
+          if (method === "eth_call") return "0x";
+          throw new Error(`unexpected method ${method}`);
+        },
+      }),
+    });
+    // Inverted POC-FC5-01: Morpho.supplyCollateral / withdrawCollateral / void approve() returning "0x" MUST succeed!
+    const res = await simulateBscCall(realViemRead, USER_EOA, {
+      to: MAINNET_BSC_REDEEM_COMPOSER,
+      data: "0x238d6579",
+      value: 0n,
+    });
+    expect(res).toBe("0x");
+
+    // Non-hex / odd-length / null / undefined raw eth_call outputs still fail closed on real viem transport
+    for (const bad of [null, undefined, "0x123", "not-hex"]) {
+      const badClient = createPublicClient({
+        transport: custom({
+          async request() {
+            return bad as never;
+          },
+        }),
+      });
+      await expect(
+        simulateBscCall(badClient, USER_EOA, {to: MAINNET_BSC_REDEEM_COMPOSER, data: "0x238d6579", value: 0n}),
+      ).rejects.toThrow(/malformed response/i);
+    }
+
+    // CRV-FC5-11b: waitBscReceipt rejects mismatched block.number and non-32-byte blockHash
+    const tx = HASH_A;
+    await expect(
+      waitBscReceipt(
+        {
+          getChainId: async () => 56,
+          getTransactionReceipt: async () => ({
+            transactionHash: tx,
+            blockNumber: 100n,
+            blockHash: HASH_B,
+            status: "success",
+          }),
+          getBlockNumber: async () => 105n,
+          getBlock: async () => ({number: 99n, hash: HASH_B}),
+        } as never,
+        tx,
+        {pollMs: 0, sleep: async () => {}},
+      ),
+    ).rejects.toThrow(/block number does not match/i);
+
+    await expect(
+      waitBscReceipt(
+        {
+          getChainId: async () => 56,
+          getTransactionReceipt: async () => ({
+            transactionHash: tx,
+            blockNumber: 100n,
+            blockHash: "0x1234" as Hex,
+            status: "success",
+          }),
+          getBlockNumber: async () => 105n,
+          getBlock: async () => ({number: 100n, hash: "0x1234" as Hex}),
+        } as never,
+        tx,
+        {pollMs: 0, timeoutMs: 15, sleep: async () => {}},
+      ),
+    ).rejects.toThrow(/not available yet/i);
+  });
+
+  it("CRV-FC5-02 [HIGH, POC-FC5-02]: live /api/rpc rejects >8 MB aggregate3 and >33 MB (~1,015x) self-overlapping V4 multicall zip-bombs in O(N) BEFORE invoking viem decodeFunctionData", () => {
+    const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as Address;
+    const V4_PM = "0xbD216513d74C8cf14cf4747E6AaA6420FF64ee9e" as Address;
+    const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as Address;
+    const u256 = (n: number | bigint) => BigInt(n).toString(16).padStart(64, "0");
+    const addrWord = (a: string) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+    // 1. 512-call aliased Multicall3.aggregate3 (>8 MB if decoded by viem)
+    const nTuples = 512;
+    const tupleOff = nTuples * 32;
+    const dataLen = Math.floor((32_700 - 68 - tupleOff - 128) / 32) * 32;
+    const mcZip = ("0x82ad56cb" +
+      u256(0x20) +
+      u256(nTuples) +
+      u256(tupleOff).repeat(nTuples) +
+      addrWord(USDC) +
+      u256(1) +
+      u256(0x60) +
+      u256(dataLen) +
+      "ab".repeat(dataLen)) as Hex;
+    expect((mcZip.length - 2) / 2).toBeLessThanOrEqual(32_768);
+
+    // 2. 1,018-item self-overlapping V4_POSITION_MANAGER.multicall (>33 MB / ~1,015x if decoded by viem)
+    const nItems = 1018;
+    const L = (nItems - 2) * 32;
+    const v4Zip = ("0xac9650d8" +
+      u256(0x20) +
+      u256(nItems) +
+      [u256(0x20), u256(L), ...Array.from({length: nItems - 2}, () => u256(0x20))].join("") +
+      u256(0) +
+      u256(0)) as Hex;
+    expect((v4Zip.length - 2) / 2).toBeLessThanOrEqual(32_768);
+
+    const t0 = Date.now();
+    expect(
+      rpcProxyEntryRefusal({method: "eth_call", params: [{to: MULTICALL3, data: mcZip}, "latest"]}, {chainId: 1}),
+    ).not.toBeNull();
+    expect(
+      rpcProxyEntryRefusal({method: "eth_call", params: [{to: V4_PM, data: v4Zip}, "latest"]}, {chainId: 1}),
+    ).not.toBeNull();
+    const elapsedMs = Date.now() - t0;
+    // O(N) raw-hex pre-validation rejects both zip-bombs in milliseconds without stalling the event loop (>1,000ms before fix)
+    expect(elapsedMs).toBeLessThan(100);
+  });
+
+  it("CRV-FC5-03 [HIGH, POC-FC5-03]: parseBuyQuote and validateBscBuySmartQuotes reject lockstep quotedUsdc/expectedBscShares spoofing (upward 10,000x & downward <1% minShares) across stake and direct routes", () => {
+    const h = HASH_A;
+    const bindings: BridgeBindings = {
+      adapter: MAINNET_SHARE_BRIDGE.adapter,
+      oft: MAINNET_SHARE_BRIDGE.oft,
+      buyComposer: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7",
+      depositComposer: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1",
+      directRoute: "0x3333333333333333333333333333333333333333",
+      stakeRoute: "0x4444444444444444444444444444444444444444",
+      usdtSwapper: "0x5555555555555555555555555555555555555555",
+      v3Quoter: "0x6666666666666666666666666666666666666666",
+      directRouteId: "1",
+      stakeRouteId: "2",
+      ethereumStartBlock: "26000000",
+      bscStartBlock: "130000000",
+      codeHashes: {
+        adapter: h,
+        oft: h,
+        buyComposer: h,
+        depositComposer: h,
+        directRoute: h,
+        stakeRoute: h,
+        usdtSwapper: h,
+        v3Quoter: h,
+      },
+    };
+    const nowMs = Date.now();
+    const nowSec = BigInt(Math.floor(nowMs / 1000));
+    const bid = bindingId(bindings);
+    const makeWire = (
+      route: "stake" | "direct",
+      amountIn18: bigint,
+      arriving6: bigint,
+      quotedUsdc6: bigint,
+      expectedShares24: bigint,
+    ) => {
+      const routeId = route === "direct" ? 1n : 2n;
+      const minSh24 = bscMinimumShares(expectedShares24, 50n);
+      const composeValueWei = 1_000_000_000_000_000n;
+      const send = {
+        ...plainSend(BRIDGE.ethereumEid, bindings.buyComposer, amountIn18, arriving6 * 10n ** 12n),
+        composeMsg: buyPayload(routeId, USER_EOA, minSh24),
+        extraOptions: executorOptions(composeValueWei),
+      };
+      return {
+        version: 1,
+        binding: bid,
+        account: USER_EOA,
+        asset: "USDC",
+        route,
+        routeId: routeId.toString(),
+        amountRequested: amountIn18.toString(),
+        amountIn: amountIn18.toString(),
+        sourceDustRemainder: "0",
+        sourceMinimum: (arriving6 * 10n ** 12n).toString(),
+        amountArrivingEthereum: arriving6.toString(),
+        quotedUsdc: quotedUsdc6.toString(),
+        expectedShares: expectedShares24.toString(),
+        minimumShares: minSh24.toString(),
+        expectedBscShares: bscShares(expectedShares24).toString(),
+        minimumBscShares: bscShares(minSh24).toString(),
+        estimatedRefundBscAmount: amountIn18.toString(),
+        composeValueWei: composeValueWei.toString(),
+        nativeFee: "2000000000000000",
+        ethereumBlock: {number: "26500000", timestamp: nowSec.toString(), hash: HASH_B},
+        bscBlock: {number: "137000000", timestamp: nowSec.toString(), hash: HASH_C},
+        createdAt: nowMs,
+        expiresAt: nowMs + BRIDGE.quoteLifetimeMs,
+        send: {
+          ...send,
+          amountLD: send.amountLD.toString(),
+          minAmountLD: send.minAmountLD.toString(),
+        },
+      };
+    };
+
+    for (const route of ["stake", "direct"] as const) {
+      // Attack 1 (Upward 10,000x): $100 spend with spoofed $1,000,000 quotedUsdc & 952,380 sUSDfr MUST throw
+      const upWire = makeWire(route, 100n * 10n ** 18n, 100_000_000n, 1_000_000_000_000n, 952_380n * 10n ** 24n);
+      expect(() =>
+        parseBuyQuote(upWire, bindings, {account: USER_EOA, asset: "USDC", route, amount: 100n * 10n ** 18n, slippageBps: 50n}, null),
+      ).toThrow(/Invalid bridge amount quote/i);
+
+      // Attack 2 (Downward): $10,000 spend with spoofed $100 quotedUsdc MUST throw
+      const downWire = makeWire(route, 10_000n * 10n ** 18n, 10_000_000_000n, 100_000_000n, 95_238_000_000_000_000_000_000_000n);
+      expect(() =>
+        parseBuyQuote(downWire, bindings, {account: USER_EOA, asset: "USDC", route, amount: 10_000n * 10n ** 18n, slippageBps: 50n}, null),
+      ).toThrow(/Invalid bridge amount quote/i);
+
+      // Attack 3 (Haircut sourceMinimum): arriving $1 on $100 spend (<97% bridge floor) MUST throw
+      const lowMinWire = makeWire(route, 100n * 10n ** 18n, 1_000_000n, 1_000_000n, 952_380_000_000_000_000_000_000n);
+      expect(() =>
+        parseBuyQuote(lowMinWire, bindings, {account: USER_EOA, asset: "USDC", route, amount: 100n * 10n ** 18n, slippageBps: 50n}, null),
+      ).toThrow(/Invalid bridge amount quote/i);
+    }
+
+    // Even calling validateBscBuySmartQuotes directly with a lockstep-spoofed quote carrying amountIn MUST discard it
+    const directRes = validateBscBuySmartQuotes({
+      curve: {oracleRate18: 1_050_000_000_000_000_000n},
+      stake: {
+        amountIn: 100n * 10n ** 18n,
+        quotedUsdc: 1_000_000_000_000n,
+        expectedBscShares: 952_380n * 10n ** 18n,
+      },
+      direct: null,
+    });
+    expect(directRes.stake).toBeNull();
+  });
+
+  it("CRV-FC5-04 [MEDIUM, POC-FC5-04]: padded 160x aliased Multicall3 & depth-1 PointsModule.reconcile / V4_QUOTER / bridge write selectors are all refused", async () => {
+    const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as Address;
+    const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as Address;
+    const V4_QUOTER = "0x52F0E24D1c21C8A0cB1e5a5dD6198556BD9E1203" as Address;
+    const u256 = (n: number | bigint) => BigInt(n).toString(16).padStart(64, "0");
+    const addrWord = (a: string) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+    // 1. 160x aliased 36-byte USDC.balanceOf + 380 trailing zero bytes MUST be refused (0 upstream calls)
+    const balCd = ("0x70a08231" + addrWord(USDC)) as Hex;
+    const tupleOff = 160 * 32;
+    const paddedAliased = ("0x82ad56cb" +
+      u256(0x20) +
+      u256(160) +
+      u256(tupleOff).repeat(160) +
+      addrWord(USDC) +
+      u256(1) +
+      u256(0x60) +
+      u256(36) +
+      balCd.slice(2).padEnd(128, "0") +
+      "00".repeat(380)) as Hex;
+    expect(
+      rpcProxyEntryRefusal({method: "eth_call", params: [{to: MULTICALL3, data: paddedAliased}, "latest"]}, {chainId: 1}),
+    ).not.toBeNull();
+
+    // 2. Depth-1 PointsModule.reconcile, V4_QUOTER.quoteExactInputSingle, USDC.approve, and bridge quoteParOnBsc MUST be refused
+    const reconcileCd = encodeFunctionData({
+      abi: parseAbi(["function reconcile(address account)"]),
+      functionName: "reconcile",
+      args: [USER_EOA],
+    });
+    const quoterCd = encodeFunctionData({
+      abi: parseAbi([
+        "struct PoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }",
+        "struct QuoteExactSingleParams { PoolKey poolKey; bool zeroForOne; uint128 exactAmount; bytes hookData; }",
+        "function quoteExactInputSingle(QuoteExactSingleParams params) returns (uint256 amountOut, uint256 gasEstimate)",
+      ]),
+      functionName: "quoteExactInputSingle",
+      args: [
+        {
+          poolKey: {
+            currency0: USDC,
+            currency1: "0xAF559d1D59B33ca4b950AB2091372Af8a773E234",
+            fee: 500,
+            tickSpacing: 10,
+            hooks: zeroAddress,
+          },
+          zeroForOne: true,
+          exactAmount: 1_000_000n,
+          hookData: "0x",
+        },
+      ],
+    });
+    const approveCd = encodeFunctionData({
+      abi: parseAbi(["function approve(address spender, uint256 amount) returns (bool)"]),
+      functionName: "approve",
+      args: [USER_EOA, 1n],
+    });
+    const quoteParCd = encodeFunctionData({
+      abi: parseAbi(["function quoteParOnBsc(bytes32 guid)"]),
+      functionName: "quoteParOnBsc",
+      args: [HASH_A],
+    });
+    for (const [target, callData] of [
+      [CONTRACTS.PointsModule!, reconcileCd],
+      [V4_QUOTER, quoterCd],
+      [USDC, approveCd],
+      [MAINNET_BSC_REDEEM_COMPOSER, quoteParCd],
+    ] as const) {
+      const wrapped = encodeFunctionData({
+        abi: multicall3Abi,
+        functionName: "aggregate3",
+        args: [[{target, allowFailure: true, callData}]],
+      });
+      expect(
+        rpcProxyEntryRefusal({method: "eth_call", params: [{to: MULTICALL3, data: wrapped}, "latest"]}, {chainId: 1}),
+      ).not.toBeNull();
+    }
+
+    // Legitimate top-level V4_QUOTER.quoteExactInputSingle and canonical Multicall3 read-only batch still PASS
+    expect(
+      rpcProxyEntryRefusal({method: "eth_call", params: [{to: V4_QUOTER, data: quoterCd}, "latest"]}, {chainId: 1}),
+    ).toBeNull();
+    const validMc = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [
+        [
+          {target: USDC, allowFailure: true, callData: balCd},
+          {target: MULTICALL3, allowFailure: true, callData: "0x0f28c97d"},
+        ],
+      ],
+    });
+    expect(
+      rpcProxyEntryRefusal({method: "eth_call", params: [{to: MULTICALL3, data: validMc}, "latest"]}, {chainId: 1}),
+    ).toBeNull();
+  });
+
+  // CRV-FC5-05: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC5-06 [MEDIUM, POC-FC5-06]: assertRedeemQuote enforces lower bounds on parReceipt/parUsdt & nativeFee cap; validateBscBuySmartQuotes enforces pairwise cross-check; panels clear & gate disabled venues", () => {
+    const nowMs = Date.now();
+    const nowSec = BigInt(Math.floor(nowMs / 1000));
+    const amountIn = 1_000n * 10n ** 18n;
+    const input: RedeemInput = {account: USER_EOA, amount: amountIn, swapBps: 50n, bridgeBps: 50n, floor: REDEEM.maxFloor};
+    const rAmt = redeemableShares(amountIn);
+    const claim18 = 1_050n * 10n ** 18n;
+    const minReceipt = floorUsdt(claim18, input.floor);
+    const enforcedOptions = encodePacked(
+      ["uint16", "uint8", "uint16", "uint8", "uint128", "uint8", "uint16", "uint8", "uint16", "uint128", "uint128"],
+      [3, 1, 17, 1, REDEEM.receiveGas, 1, 35, 3, 0, REDEEM.composeGas, REDEEM.minReturnCreditLowerBound],
+    );
+    const options = {mode: "enforced" as const, composeValueWei: REDEEM.minReturnCreditLowerBound};
+    const send = redeemSendParam(MAINNET_BSC_REDEEM_COMPOSER, amountIn, input, options);
+    const baseValid: RedeemQuote = {
+      version: 3,
+      createdAt: nowMs - 1_000,
+      expiresAt: nowMs - 1_000 + REDEEM.quoteLifetimeMs,
+      validUntil: nowMs - 1_000 + REDEEM.quoteLifetimeMs,
+      ethereumBlock: {number: 26_400_000n, hash: HASH_A, timestamp: nowSec - 10n},
+      bscBlock: {number: 133_000_000n, hash: HASH_B, timestamp: nowSec - 10n},
+      account: USER_EOA,
+      composer: MAINNET_BSC_REDEEM_COMPOSER,
+      amountRequested: amountIn,
+      amount: rAmt,
+      dustRemainder: amountIn - rAmt,
+      ethereumShares: ethereumShares(rAmt),
+      swapBps: input.swapBps,
+      bridgeBps: input.bridgeBps,
+      floor: input.floor,
+      enforcedOptions,
+      returnFee: 10_000_000_000_000_000n,
+      nativeFee: 3_000_000_000_000_000n,
+      optionsMode: "enforced",
+      composeValueWei: REDEEM.minReturnCreditLowerBound,
+      estimatedClaim: claim18,
+      queueMinimum: 100n * 10n ** 18n,
+      parUsdc: 1_050_000_000n,
+      parUsdt: 1_050_000_000n,
+      parReceipt: 1_047_900_000n,
+      returnCredit: 10n ** 15n,
+      minReturnCredit: REDEEM.minReturnCreditLowerBound,
+      minimumReceipt: minReceipt,
+      parPrice: pricePerUsdfr(1_047_900_000n, claim18)!,
+      parMeetsFloor: true,
+      settlement: {state: "open", reserveLossLocked: false, pastDueWei: 0n},
+      send,
+    };
+    expect(() => assertRedeemQuote(baseValid, MAINNET_BSC_REDEEM_COMPOSER, input, {requestedAt: nowMs - 2_000, now: nowMs})).not.toThrow();
+
+    // 1. parReceipt=0n, parUsdt=0n, parReceipt>parUsdt, and nativeFee=100 BNB MUST all throw
+    expect(() =>
+      assertRedeemQuote({...baseValid, parReceipt: 0n, parPrice: 0n, parMeetsFloor: false}, MAINNET_BSC_REDEEM_COMPOSER, input, {requestedAt: nowMs - 2_000, now: nowMs}),
+    ).toThrow(/NAV bounds/i);
+    expect(() =>
+      assertRedeemQuote({...baseValid, parUsdt: 0n, parReceipt: 0n, parPrice: 0n, parMeetsFloor: false}, MAINNET_BSC_REDEEM_COMPOSER, input, {requestedAt: nowMs - 2_000, now: nowMs}),
+    ).toThrow(/NAV bounds/i);
+    expect(() =>
+      assertRedeemQuote({...baseValid, nativeFee: 100n * 10n ** 18n}, MAINNET_BSC_REDEEM_COMPOSER, input, {requestedAt: nowMs - 2_000, now: nowMs}),
+    ).toThrow(/does not match/i);
+
+    // 2. Pairwise stake-vs-direct 4,375 bps spread MUST throw even when curve is present!
+    expect(() =>
+      validateBscBuySmartQuotes({
+        curve: {oracleRate18: 1_200_000_000_000_000_000n},
+        stake: {quotedUsdc: 900_000_000n, expectedBscShares: 1_000n * 10n ** 18n},
+        direct: {quotedUsdc: 1_600_000_000n, expectedBscShares: 1_000n * 10n ** 18n},
+      }),
+    ).toThrow(/disagreed/i);
+
+    // 3. BaseBuyPanel bumps submitGenRef on venueScope change; BaseRedeemPanel tracks venueScope & omits disabled curve key
+    const baseBuySrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseBuyPanel.tsx"), "utf8");
+    const baseRedeemSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseRedeemPanel.tsx"), "utf8");
+    expect(baseBuySrc).toContain("const refSharePrice18 = curve?.oracleRate18");
+    expect(baseRedeemSrc).toContain("const venueScope = `${Boolean(ready)}:${curveEnabled}`");
+    expect(baseRedeemSrc).toContain("...(curveEnabled");
+  });
+
+  it("CRV-FC5-09 [MEDIUM, POC-FC5-07]: solanaBridge blocks all Base/BSC composers, ReserveManager, 0xdead, precompiles, SOLANA_MAINNET_PIN PDAs, & SlotHashes; redeem status rejects ctxSlot===0 & prioritizes parsed pending over expired", async () => {
+    const validSolWallet = Keypair.generate().publicKey.toBase58();
+    const forbiddenEvms: Address[] = [
+      MAINNET_BSC_REDEEM_COMPOSER,
+      BASE_MAINNET_PIN.redeemComposer,
+      BASE_MAINNET_PIN.buyComposer,
+      BASE_MAINNET_PIN.depositComposer,
+      getAddress("0x8317736611b542ddb4a820fe344b621a904bdd48"), // ReserveManager
+      "0x000000000000000000000000000000000000dEaD",
+      "0x0000000000000000000000000000000000000001",
+    ];
+    for (const addr of forbiddenEvms) {
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: validSolWallet,
+          refundWalletOwner: validSolWallet,
+          policyHash: HASH_A,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 10n ** 18n,
+          deadline: 1_800_000_000n,
+          evmRecovery: addr,
+        }),
+      ).toThrow(/canonical protocol contract/i);
+      expect(() =>
+        encodeSolanaRedeemComposePayload({
+          recipientWalletOwner: validSolWallet,
+          maxCctpFeeBps: 0n,
+          minFinalityThreshold: 2000,
+          minUsdcPerUsdfr18: 990_000_000_000_000_000n,
+          evmRecovery: addr,
+        }),
+      ).toThrow(/canonical protocol contract/i);
+      expect(() => assertSafePlainOftRecipient(addr, SOLANA_MAINNET_PIN)).toThrow(/protocol composer/i);
+    }
+    for (const badSol of [
+      SOLANA_MAINNET_PIN.oftStorePda,
+      SOLANA_MAINNET_PIN.oftProgram,
+      SOLANA_MAINNET_PIN.susdfrMint,
+      "SysvarS1otHashes111111111111111111111111111",
+    ]) {
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: badSol,
+          refundWalletOwner: validSolWallet,
+          policyHash: HASH_A,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 10n ** 18n,
+          deadline: 1_800_000_000n,
+          evmRecovery: USER_EOA,
+        }),
+      ).toThrow(/program, sysvar, or canonical mint/i);
+    }
+
+    // /api/solana/redeem/status rejects ctxSlot === 0 AND returns overall === "pending" when verified contains expired + parsed pending row
+    const prevChain = process.env.NEXT_PUBLIC_CHAIN_ID;
+    const prevSolRedeem = process.env.NEXT_PUBLIC_SOLANA_REDEEM;
+    const prevBindings = process.env.SOLANA_BRIDGE_BINDINGS_JSON;
+    const prevSolRpc = process.env.SOLANA_RPC_URL;
+    try {
+      process.env.NEXT_PUBLIC_CHAIN_ID = "1";
+      process.env.NEXT_PUBLIC_SOLANA_REDEEM = "true";
+      process.env.SOLANA_BRIDGE_BINDINGS_JSON = JSON.stringify(SOLANA_MAINNET_PIN);
+      process.env.SOLANA_RPC_URL = "https://solana-rpc.example.com";
+      const makeBurnMsg = (nonceHex: Hex, finality: number) => {
+        const buf = new Uint8Array(376);
+        const dv = new DataView(buf.buffer);
+        dv.setUint32(0, 1, false);
+        dv.setUint32(4, 0, false);
+        dv.setUint32(8, 5, false);
+        const nBytes = Buffer.from(nonceHex.slice(2), "hex");
+        buf.set(nBytes, 12);
+        const sender = Buffer.from(SOLANA_MAINNET_PIN.ethereumRedeemComposer.slice(2).padStart(64, "0"), "hex");
+        buf.set(sender, 44);
+        dv.setUint32(140, finality, false);
+        dv.setUint32(144, finality, false);
+        dv.setUint32(148, 1, false);
+        const amount = Buffer.from((100_000_000n).toString(16).padStart(64, "0"), "hex");
+        buf.set(amount, 216);
+        buf.set(sender, 248);
+        return `0x${Buffer.from(buf).toString("hex")}`;
+      };
+      const expiredFastMsg = makeBurnMsg(HASH_B, 1000);
+      const pendingZeroNonceMsg = makeBurnMsg(`0x${"00".repeat(32)}` as Hex, 2000);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes("iris-api.circle.com")) {
+            return new Response(
+              JSON.stringify({
+                messages: [
+                  {
+                    status: "complete",
+                    message: expiredFastMsg,
+                    attestation: `0x${"11".repeat(65)}`,
+                    eventNonce: HASH_B,
+                    expirationBlock: "100",
+                    finalityThresholdExecuted: 1000,
+                  },
+                  {
+                    status: "pending_confirmations",
+                    message: pendingZeroNonceMsg,
+                    attestation: "PENDING",
+                    eventNonce: `0x${"00".repeat(32)}`,
+                    finalityThresholdExecuted: 2000,
+                  },
+                ],
+              }),
+              {status: 200, headers: {"content-type": "application/json"}},
+            );
+          }
+          const rpcBody = JSON.parse(String(init?.body ?? "{}")) as {method?: string};
+          if (rpcBody.method === "getSlot") {
+            return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: 500_000}), {
+              status: 200,
+              headers: {"content-type": "application/json"},
+            });
+          }
+          // Return context.slot = 0 -> MUST be rejected (rpcVerified: false)!
+          return new Response(
+            JSON.stringify({jsonrpc: "2.0", id: 1, result: {context: {slot: 0}, value: [null]}}),
+            {status: 200, headers: {"content-type": "application/json"}},
+          );
+        }),
+      );
+      const req = new Request(`https://forestroadvault.com/api/solana/redeem/status?txHash=${HASH_A}`, {
+        headers: {origin: "https://forestroadvault.com"},
+      });
+      const res = await getSolanaRedeemStatus(req);
+      const body = (await res.json()) as {ok: boolean; status: string; rpcVerified: boolean};
+      expect(res.status).toBe(200);
+      expect(body.ok).toBe(true);
+      expect(body.rpcVerified).toBe(false);
+      expect(body.status).toBe("pending");
+    } finally {
+      if (prevChain === undefined) delete process.env.NEXT_PUBLIC_CHAIN_ID;
+      else process.env.NEXT_PUBLIC_CHAIN_ID = prevChain;
+      if (prevSolRedeem === undefined) delete process.env.NEXT_PUBLIC_SOLANA_REDEEM;
+      else process.env.NEXT_PUBLIC_SOLANA_REDEEM = prevSolRedeem;
+      if (prevBindings === undefined) delete process.env.SOLANA_BRIDGE_BINDINGS_JSON;
+      else process.env.SOLANA_BRIDGE_BINDINGS_JSON = prevBindings;
+      if (prevSolRpc === undefined) delete process.env.SOLANA_RPC_URL;
+      else process.env.SOLANA_RPC_URL = prevSolRpc;
+    }
+  });
+
+  it("CRV-FC5-10 [MEDIUM, POC-FC5-10]: check-bundle-rpc-secrets catches escaped UTF-8 (\\u00e9, \\xe9, &#233;), ES6 \\u{2f}, HTML5 &period;, and CSS hex escapes", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "frv-fc6-scanner-"));
+    try {
+      const staticDir = path.join(tmpDir, "static", "chunks");
+      const serverDir = path.join(tmpDir, "server", "app");
+      fs.mkdirSync(staticDir, {recursive: true});
+      fs.mkdirSync(serverDir, {recursive: true});
+
+      const dummyHost = ["eth-mainnet", "g", "alchemy"].join(".");
+      const dummyPath = ["v2", "ABCDEFGH" + "IJKLMNOP1234"].join("/");
+      const cases: Array<{name: string; file: string; content: string}> = [
+        {name: "js-unicode-escape", file: path.join(staticDir, "a.js"), content: 'const p="/api/rpc"; const s="tok_fc5_utf8_\\u00e9\\u00e9_secret";'},
+        {name: "js-hex-escape", file: path.join(staticDir, "a.js"), content: 'const p="/api/rpc"; const s="tok_fc5_utf8_\\xe9\\xe9_secret";'},
+        {name: "es6-braced-url", file: path.join(staticDir, "a.js"), content: `const p="/api/rpc"; const s="https://${dummyHost}.com\\u{2f}v2\\u{2f}${"ABCDEFGH" + "IJKLMNOP1234"}";`},
+        {name: "html5-period-url", file: path.join(serverDir, "p.html"), content: `<a href="https://${dummyHost}&period;com/${dummyPath}">x</a>`},
+        {name: "html-unicode-entity", file: path.join(serverDir, "p.html"), content: '<span>tok_fc5_utf8_&#233;&#233;_secret</span>'},
+        {name: "css-hex-escape", file: path.join(staticDir, "a.css"), content: `.x { background: url("https://${dummyHost}\\2e com/${dummyPath}"); }`},
+      ];
+      for (const tc of cases) {
+        fs.rmSync(staticDir, {recursive: true, force: true});
+        fs.rmSync(serverDir, {recursive: true, force: true});
+        fs.mkdirSync(staticDir, {recursive: true});
+        fs.mkdirSync(serverDir, {recursive: true});
+        fs.writeFileSync(tc.file, tc.content, "utf8");
+        const run = spawnSync(process.execPath, [path.join(FRONTEND_DIR, "scripts/check-bundle-rpc-secrets.mjs")], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            CHECK_BUNDLE_NEXT_DIR: tmpDir,
+            NEXT_PUBLIC_CHAIN_ID: "11155111",
+            NEXT_PUBLIC_RPC_URL: "",
+            RPC_PROXY_UPSTREAM_URL: "https://rpc.example/tok_fc5_utf8_éé_secret",
+          },
+        });
+        expect(run.status, tc.name).not.toBe(0);
+      }
+    } finally {
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+
+  it("CRV-FC5-07 & CRV-FC5-11 [MEDIUM/LOW]: useWriteFlow unknown-status guard, rpcProxy accessList refusal, prepareBscBuy mainnet vault hash, and bscRedeemStatus OFTReceived/safeEthHead/stale-BSC checks", async () => {
+    // 1. CRV-FC5-07 / CRV-FC6-01 / CRV-FC7-04 / CRV-FC7-08: useWriteFlow treats ONLY explicit receipt.status === "reverted" as reverted and validates canonical replacement reason + hash
+    const useWriteFlowSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/useWriteFlow.ts"), "utf8");
+    expect(useWriteFlowSrc).toContain('if (receipt.status === "reverted")');
+    expect(useWriteFlowSrc).toContain("attemptReason !== undefined && attemptHash !== undefined");
+    expect(useWriteFlowSrc).toContain("knownReplacement");
+    expect(useWriteFlowSrc).toContain('setCurrentStatus({phase: "unknown", hash:');
+
+    // 2. CRV-FC5-11c: BaseCctpTrackers uses clearBaseBuyPendingEthTx & retries initial "not-found" when !ethConsumed
+    const trackerSrc = fs.readFileSync(path.join(FRONTEND_DIR, "src/components/app/BaseCctpTrackers.tsx"), "utf8");
+    expect(trackerSrc).toContain("clearBaseBuyPendingEthTx");
+    expect(trackerSrc).toContain('receiptStatus === "not-found" && !ethConsumed');
+
+    // 3. CRV-FC5-11e: rpcProxy refuses accessList on eth_call
+    const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as Address;
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: USDC, data: "0x18160ddd", accessList: [{address: USDC, storageKeys: []}]}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+
+    // 4. CRV-FC5-11d: prepareBscBuy enforces MAINNET_VAULT_PROXY_CODE_HASH on mainnet
+    const h = keccak256("0x6001");
+    const bindings: BridgeBindings = {
+      adapter: MAINNET_SHARE_BRIDGE.adapter,
+      oft: MAINNET_SHARE_BRIDGE.oft,
+      buyComposer: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7",
+      depositComposer: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1",
+      directRoute: "0x3333333333333333333333333333333333333333",
+      stakeRoute: "0x4444444444444444444444444444444444444444",
+      usdtSwapper: "0x5555555555555555555555555555555555555555",
+      v3Quoter: "0x6666666666666666666666666666666666666666",
+      directRouteId: "1",
+      stakeRouteId: "2",
+      ethereumStartBlock: "26000000",
+      bscStartBlock: "130000000",
+      codeHashes: {adapter: h, oft: h, buyComposer: h, depositComposer: h, directRoute: h, stakeRoute: h, usdtSwapper: h, v3Quoter: h},
+    };
+    const nowMs = Date.now();
+    const nowSec = BigInt(Math.floor(nowMs / 1000) - 5);
+    await expect(
+      prepareBscBuy(
+        bindings,
+        {account: USER_EOA, asset: "USDC", route: "stake", amount: 100n * 10n ** 18n, slippageBps: 50n},
+        {
+          chainId: 1,
+          block: async () => ({number: 26_600_000n, hash: HASH_A, timestamp: nowSec}),
+          code: async (addr) => (addr.toLowerCase() === BRIDGE.vault.toLowerCase() ? ("0x60dead" as Hex) : ("0x6001" as Hex)),
+          read: async () => 0n as never,
+        },
+        {
+          chainId: 56,
+          block: async () => ({number: 137_000_000n, hash: HASH_B, timestamp: nowSec}),
+          code: async () => "0x6001" as Hex,
+          read: async () => 0n as never,
+        },
+        () => nowMs,
+      ),
+    ).rejects.toThrow(/Runtime identity changed: vault/i);
+
+    // 5. CRV-FC5-11a: bscRedeemStatus ignores wrong-owner / wrong-srcEid / malformed OFTReceived logs & clamps client completionBlock > safeEthHead
+    vi.spyOn(Date, "now").mockReturnValue(BSC_REDEEM_NOW);
+    const c = healthyChains();
+    const returnGuid = HASH_E;
+    c.eth.set(BSC_COMPOSER, "requests", [BSC_OWNER, 3, 50, 50, true, 10n ** 25n, 7n, 6n * 10n ** 14n, returnGuid, 10_407_280n, 10_386_465n]);
+    c.eth.set(BSC_COMPOSER, "minUsdtPerUsdfr", REDEEM.maxFloor).set(BSC_COMPOSER, "soldAtMarket", false).set(BSC_COMPOSER, "settledSeenAt", 0n);
+    const validTopics = encodeEventTopics({
+      abi: STARGATE_ABI,
+      eventName: "OFTReceived",
+      args: {guid: returnGuid, toAddress: USER_EOA}, // WRONG owner (not BSC_OWNER)!
+    }) as Hex[];
+    const badOwnerLog = {
+      address: BSC_USDT_POOL,
+      topics: validTopics,
+      data: encodeAbiParameters([{type: "uint32"}, {type: "uint256"}], [30101, 10_386_465n]),
+      transactionHash: HASH_D,
+      blockNumber: BSC_HEAD - 50n,
+    };
+    const malformedLog = {
+      address: BSC_USDT_POOL,
+      topics: [validTopics[0]!, returnGuid] as Hex[],
+      data: "0x1234" as Hex,
+      transactionHash: HASH_C,
+      blockNumber: BSC_HEAD - 50n,
+    };
+    const resFiltered = await readRedeemStatus(
+      c.config,
+      {account: BSC_OWNER, guid: BSC_GUID, cursor: {ethFrom: ETH_HEAD - 10n, completionBlock: ETH_HEAD - 10n, bscFrom: BSC_HEAD - 60n}},
+      {
+        eth: c.eth,
+        bsc: c.bsc,
+        bscReceipt: async () => null,
+        logs: async (chain) => (chain === "bsc" ? [malformedLog, badOwnerLog] : []),
+      },
+    );
+    expect(resFiltered.delivery).toBeNull();
+    // Unfinalized client-supplied completionBlock === ETH_HEAD (> safeEthHead) MUST be cleared/re-scanned
+    const resUnfinalizedClient = await readRedeemStatus(
+      c.config,
+      {account: BSC_OWNER, guid: BSC_GUID, cursor: {ethFrom: ETH_HEAD - 10n, completionBlock: ETH_HEAD}},
+      {eth: c.eth, bsc: c.bsc, bscReceipt: async () => null, logs: async () => []},
+    );
+    expect(resUnfinalizedClient.cursor.completionBlock).toBeUndefined();
+  });
+});
+
+describe("Corrovera Fix-Check #6 Remediation (CRV-FC6-01..10 + Stage 2 ConservativeExitImpairmentSource)", () => {
+  const makeMockStorage = () => {
+    const store = new Map<string, string>();
+    const state = {failWrites: false};
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (state.failWrites) throw new DOMException("Quota exceeded", "QuotaExceededError");
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    return {store, state, storage};
+  };
+
+  const mkBuy = (
+    account: Address,
+    txHash: Hex,
+    createdAt: number,
+    extra: Partial<BaseBuyJournalRecord> = {},
+  ): BaseBuyJournalRecord => ({
+    txHash,
+    account,
+    route: "stake",
+    composer: BASE_MAINNET_PIN.buyComposer,
+    amountUsdc: "100000000",
+    expectedBaseShares18: "95000000000000000000",
+    returnNativeFeeWei: "100000000000000",
+    deadline: "1800003600",
+    finality: "fast",
+    createdAt,
+    ...extra,
+  });
+
+  const mkRedeem = (
+    account: Address,
+    txHash: Hex,
+    createdAt: number,
+    extra: Partial<BaseRedeemJournalRecord> = {},
+  ): BaseRedeemJournalRecord => ({
+    txHash,
+    account,
+    amount: "100000000000000000000",
+    floor: "990000000000000000",
+    cctpMode: "fast",
+    composer: BASE_MAINNET_PIN.redeemComposer,
+    createdAt,
+    ...extra,
+  });
+
+  it("CRV-FC6-02 [MEDIUM, inverted POC-FC6-01]: stale fingerprinted tombstones in saveBaseBuyRecord & saveBaseRedeemRecord NEVER clobber sibling-tab finalized or pending metadata", () => {
+    const {store, state, storage} = makeMockStorage();
+    vi.stubGlobal("window", {localStorage: storage});
+    const buyAcct = getAddress("0x000000000000000000000000000000000000fc71");
+    const buyPendAcct = getAddress("0x000000000000000000000000000000000000fc72");
+    const redAcct = getAddress("0x000000000000000000000000000000000000fc73");
+    const hashA = `0x${"a1".repeat(32)}` as Hex;
+    const hashExec = `0x${"e1".repeat(32)}` as Hex;
+    const hashPend = `0x${"b1".repeat(32)}` as Hex;
+
+    // 1. Buy finalized sibling-tab record survives delayed re-save after stale tombstone
+    const r1 = mkBuy(buyAcct, hashA, 1_000);
+    store.set(baseBuyStorageKey(buyAcct), JSON.stringify([r1]));
+    state.failWrites = true;
+    removeBaseBuyRecord(buyAcct, hashA);
+    state.failWrites = false;
+    const r2 = mkBuy(buyAcct, hashA, 1_000, {executedEthTxHash: hashExec});
+    store.set(baseBuyStorageKey(buyAcct), JSON.stringify([r2]));
+    expect(loadBaseBuyRecords(buyAcct)[0]?.executedEthTxHash).toBe(hashExec);
+    const afterSave = saveBaseBuyRecord(r1);
+    expect(afterSave.find((x) => x.txHash === hashA)?.executedEthTxHash).toBe(hashExec);
+    const persisted = JSON.parse(store.get(baseBuyStorageKey(buyAcct))!) as BaseBuyJournalRecord[];
+    expect(persisted[0]?.executedEthTxHash).toBe(hashExec);
+
+    // 2. Buy pending sibling-tab record survives delayed re-save after stale tombstone
+    const p1 = mkBuy(buyPendAcct, hashA, 1_500);
+    store.set(baseBuyStorageKey(buyPendAcct), JSON.stringify([p1]));
+    state.failWrites = true;
+    removeBaseBuyRecord(buyPendAcct, hashA);
+    state.failWrites = false;
+    const p2 = mkBuy(buyPendAcct, hashA, 1_500, {pendingEthTxHash: hashPend, pendingEthAction: "execute"});
+    store.set(baseBuyStorageKey(buyPendAcct), JSON.stringify([p2]));
+    const afterPendSave = saveBaseBuyRecord(p1);
+    expect(afterPendSave[0]?.pendingEthTxHash).toBe(hashPend);
+    expect(afterPendSave[0]?.pendingEthAction).toBe("execute");
+
+    // 3. Mirror on saveBaseRedeemRecord
+    const rr1 = mkRedeem(redAcct, hashA, 2_000);
+    store.set(baseRedeemStorageKey(redAcct), JSON.stringify([rr1]));
+    state.failWrites = true;
+    removeBaseRedeemRecord(redAcct, hashA);
+    state.failWrites = false;
+    const rr2 = mkRedeem(redAcct, hashA, 2_000, {ethSettleTxHash: hashExec, baseClaimTxHash: hashPend});
+    store.set(baseRedeemStorageKey(redAcct), JSON.stringify([rr2]));
+    const redeemAfter = saveBaseRedeemRecord(rr1);
+    expect(redeemAfter[0]?.ethSettleTxHash).toBe(hashExec);
+    expect(redeemAfter[0]?.baseClaimTxHash).toBe(hashPend);
+  });
+
+  // CRV-FC6-03: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC6-04 [MEDIUM, inverted POC-FC6-03]: BSC Buy and BSC Redeem accept bounded Stargate V2 positive rebalance rewards (<= +2%) while still rejecting > +2% inflation", async () => {
+    // 1. BSC Buy +5 bps positive rebalance reward MUST succeed; +250 bps (> +2%) MUST fail
+    const b = fixtureBindings();
+    const eth = new BscFixtureReader(1, b);
+    const bsc = new BscFixtureReader(56, b);
+    const amountIn = 100n * 10n ** 18n;
+    const reward5Bps = 100_050_000n * 10n ** 12n;
+    bsc.set(BSC_ASSETS.USDC.pool, "quoteOFT", [
+      {minAmountLD: 0n, maxAmountLD: 1_000_000n * 10n ** 18n},
+      [],
+      {amountSentLD: amountIn, amountReceivedLD: reward5Bps},
+    ]);
+    const buyInput: BuyInput = {account: BSC_ALICE, asset: "USDC", route: "direct", amount: amountIn, slippageBps: 5n};
+    const buyQ = await prepareBscBuy(b, buyInput, eth, bsc, () => BSC_BUY_NOW);
+    expect(buyQ.sourceMinimum).toBe(reward5Bps);
+    expect(() => assertCurrentQuote(buyQ, b, buyInput)).not.toThrow();
+
+    const reward250Bps = 102_500_000n * 10n ** 12n;
+    bsc.set(BSC_ASSETS.USDC.pool, "quoteOFT", [
+      {minAmountLD: 0n, maxAmountLD: 1_000_000n * 10n ** 18n},
+      [],
+      {amountSentLD: amountIn, amountReceivedLD: reward250Bps},
+    ]);
+    await expect(prepareBscBuy(b, buyInput, eth, bsc, () => BSC_BUY_NOW)).rejects.toThrow("Invalid bridge amount quote.");
+
+    // 2. BSC Redeem +5 bps positive rebalance reward MUST succeed; +250 bps (> +2%) MUST fail
+    const c = healthyChains();
+    c.eth.set(REDEEM_COMPOSER_BINDINGS.usdtPool, "quoteOFT", (a: readonly unknown[]) => {
+      const p = a[0] as {amountLD: bigint};
+      return [{minAmountLD: 0n, maxAmountLD: 10n ** 15n}, [], {amountSentLD: p.amountLD, amountReceivedLD: (p.amountLD * 10_005n) / 10_000n}];
+    });
+    const redeemInput: RedeemInput = {
+      account: BSC_OWNER,
+      amount: 10n * 10n ** 18n,
+      floor: 990_000_000_000_000_000n,
+      swapBps: 50n,
+      bridgeBps: 50n,
+    };
+    const redeemQ = await prepareRedeemQuote(c.config, redeemInput, c.eth, c.bsc, () => BSC_REDEEM_NOW);
+    expect(redeemQ.parReceipt).toBeGreaterThan(redeemQ.parUsdt);
+    expect(() => assertRedeemQuote(redeemQ, c.config.redeem.composer, redeemInput)).not.toThrow();
+
+    const cBad = healthyChains();
+    cBad.eth.set(REDEEM_COMPOSER_BINDINGS.usdtPool, "quoteOFT", (a: readonly unknown[]) => {
+      const p = a[0] as {amountLD: bigint};
+      return [{minAmountLD: 0n, maxAmountLD: 10n ** 15n}, [], {amountSentLD: p.amountLD, amountReceivedLD: (p.amountLD * 10_250n) / 10_000n}];
+    });
+    await expect(prepareRedeemQuote(cBad.config, redeemInput, cBad.eth, cBad.bsc, () => BSC_REDEEM_NOW)).rejects.toThrow(
+      /NAV bounds/i,
+    );
+  });
+
+  it("CRV-FC6-07 [MEDIUM, inverted POC-FC6-04]: SOLANA_NON_RECIPIENT_PROGRAMS entries are 100% valid canonical PublicKeys and reject Sysvar1nstructions, SysvarRewards, and all 6 native programs", () => {
+    // 1. Guard against any future Base58 typos: EVERY entry in SOLANA_NON_RECIPIENT_PROGRAMS must decode to its canonical Base58 PublicKey.
+    expect(SOLANA_NON_RECIPIENT_PROGRAMS.size).toBeGreaterThanOrEqual(40);
+    for (const addr of SOLANA_NON_RECIPIENT_PROGRAMS) {
+      expect(new PublicKey(addr).toBase58(), `invalid Base58 entry: ${addr}`).toBe(addr);
+    }
+
+    // 2. Real Sysvar1nstructions, SysvarRewards, and all 6 added native programs MUST be rejected by BOTH deriveSolanaUsdcAta and encodeSolanaDepositHookData.
+    const validUser = Keypair.generate().publicKey.toBase58();
+    const forbiddenList = [
+      SYSVAR_INSTRUCTIONS_PUBKEY.toBase58(),
+      SYSVAR_REWARDS_PUBKEY.toBase58(),
+      "AddressLookupTab1e1111111111111111111111111",
+      "Config1111111111111111111111111111111111111",
+      "NativeLoader1111111111111111111111111111111",
+      "BPFLoader1111111111111111111111111111111111",
+      "BPFLoader2111111111111111111111111111111111",
+      "Secp256r1SigVerify1111111111111111111111111",
+    ];
+    for (const forbidden of forbiddenList) {
+      expect(() => deriveSolanaUsdcAta(forbidden)).toThrow(/program, sysvar, or canonical mint/i);
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: forbidden,
+          refundWalletOwner: validUser,
+          policyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 1n * 10n ** 24n,
+          deadline: 1_800_003_600n,
+        }),
+      ).toThrow(/program, sysvar, or canonical mint/i);
+    }
+  });
+
+  it("CRV-FC6-08 [MEDIUM, inverted POC-FC6-05]: check-bundle-rpc-secrets catches all 4 CSS/HTML escape vectors (CRLF hex, CSS identity escape, CSS \\x61 literal, inline <style> & style= in SSR HTML/RSC) plus mixed invalid/valid UTF-8 %XX", () => {
+    const scriptPath = path.join(FRONTEND_DIR, "scripts/check-bundle-rpc-secrets.mjs");
+    const runScan = (files: Record<string, string>, extraEnv: Record<string, string> = {}) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "frv-fc7-secrets-"));
+      try {
+        const nextDir = path.join(tmp, ".next");
+        fs.mkdirSync(path.join(nextDir, "static", "chunks"), {recursive: true});
+        fs.writeFileSync(
+          path.join(nextDir, "static", "chunks", "app.js"),
+          'const a="/api/rpc";const b="/api/rpc";console.log(a,b);',
+        );
+        for (const [rel, content] of Object.entries(files)) {
+          const full = path.join(nextDir, rel);
+          fs.mkdirSync(path.dirname(full), {recursive: true});
+          fs.writeFileSync(full, content);
+        }
+        return spawnSync(process.execPath, [scriptPath, "--expect-proxy"], {
+          env: {
+            ...process.env,
+            NEXT_PUBLIC_CHAIN_ID: "1",
+            NEXT_PUBLIC_RPC_URL: "",
+            CHECK_BUNDLE_NEXT_DIR: nextDir,
+            ...extraEnv,
+          },
+          encoding: "utf8",
+        });
+      } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+      }
+    };
+
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const dummyKey = "abcdefgh" + "ijklmnop";
+
+    // Vector 1: CSS hex escape with CRLF (\r\n) whitespace terminator
+    const r1 = runScan({
+      "static/css/crlf.css": `.a{background:url("https://${alcHost}.com\\2f\r\nv2\\2f\r\n${dummyKey}")}`,
+    });
+    expect(r1.status).not.toBe(0);
+
+    // Vector 2: CSS non-hex backslash identity escape (\.)
+    const r2 = runScan({
+      "static/css/ident.css": `.a{background:url("https://${alcHost}\\.com/v2/${dummyKey}")}`,
+    });
+    expect(r2.status).not.toBe(0);
+
+    // Vector 3: CSS \x61 evaluates literally to "x61" (must NOT be mangled to "a" by JS decoder!)
+    const r3 = runScan(
+      {"static/css/mangle.css": '.a{background:url("https://sentinel-rpc.invalid/MYSECRETKEY\\x6101234567")}'},
+      {RPC_PROXY_UPSTREAM_URL: "https://sentinel-rpc.invalid/MYSECRETKEYx6101234567"},
+    );
+    expect(r3.status).not.toBe(0);
+
+    // Vector 4a: Inline <style> tag in SSR HTML using CSS hex escapes
+    const r4a = runScan({
+      "server/app/index.html": `<html><head><style>.a{background:url("https://${alcHost}.com\\2f v2\\2f ${dummyKey}")}</style></head></html>`,
+    });
+    expect(r4a.status).not.toBe(0);
+
+    // Vector 4b: Inline style="..." attribute in SSR HTML using CSS identity + hex escapes
+    const r4b = runScan({
+      "server/app/attr.html": `<div style="background:url('https://${alcHost}\\.com\\2f v2\\2f ${dummyKey}')"></div>`,
+    });
+    expect(r4b.status).not.toBe(0);
+
+    // Bonus UTF-8 fallback: malformed %ff adjacent to valid UTF-8 %c3%a9
+    const r5 = runScan(
+      {"static/chunks/mixed.js": 'const u="%ff%c3%a9tok_fc7_utf8_secret";'},
+      {RPC_PROXY_UPSTREAM_URL: "https://sentinel-rpc.invalid/étok_fc7_utf8_secret"},
+    );
+    expect(r5.status).not.toBe(0);
+  });
+
+  it("CRV-FC6-09 [LOW, inverted POC-FC6-06(b,c)]: assertCurrentQuote enforces isValidSharePriceUsd18 NAV bound and validateBscBuySmartQuotes normalizes 6-dec BSC testnet amountIn", async () => {
+    const b = fixtureBindings();
+    const eth = new BscFixtureReader(1, b);
+    const bsc = new BscFixtureReader(56, b);
+    const input: BuyInput = {account: BSC_ALICE, asset: "USDC", route: "direct", amount: 100n * 10n ** 18n, slippageBps: 5n};
+    const leg = await prepareBscBuy(b, input, eth, bsc, () => BSC_BUY_NOW);
+
+    // 1. Library parseBuyQuote & assertCurrentQuote MUST reject spoofed $100,000/share expectedShares
+    const absurdExpected = 10n ** 21n;
+    const absurdMin = bscMinimumShares(absurdExpected, 5n);
+    const rawAbsurd = JSON.parse(
+      bridgeJson({
+        ...leg,
+        expectedShares: absurdExpected,
+        minimumShares: absurdMin,
+        expectedBscShares: absurdExpected / 10n ** 6n,
+        minimumBscShares: absurdMin / 10n ** 6n,
+        send: {...leg.send, composeMsg: buyPayload(leg.routeId, BSC_ALICE, absurdMin)},
+      }),
+    );
+    expect(() => parseBuyQuote(rawAbsurd, b, input, BSC_BUY_NOW, BSC_BUY_NOW)).toThrow(/NAV bounds/i);
+
+    // 2. validateBscBuySmartQuotes accepts valid 6-dec BSC testnet quote (via testnet profile OR explicit sourceDecimals)
+    const testnetQuote = {
+      ...leg,
+      asset: "USDT" as const,
+      amountIn: 100_000_000n,
+      expectedBscShares: 95n * 10n ** 18n,
+      quotedUsdc: 100_000_000n,
+    };
+    const withExplicitDecimals = validateBscBuySmartQuotes(
+      {curve: null, direct: testnetQuote, stake: null},
+      {sourceDecimals: 6},
+    );
+    expect(withExplicitDecimals.direct).toBe(testnetQuote);
+
+    const prevProfile = process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE;
+    try {
+      process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE = "sepolia-bsc-testnet";
+      const onTestnetProfile = validateBscBuySmartQuotes({curve: null, direct: testnetQuote, stake: null});
+      expect(onTestnetProfile.direct).toBe(testnetQuote);
+    } finally {
+      if (prevProfile === undefined) delete process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE;
+      else process.env.NEXT_PUBLIC_BSC_BRIDGE_PROFILE = prevProfile;
+    }
+
+    // 3. On mainnet (18-dec), a 6-dec-sized amountIn still fails closed when sourceDecimals is 18
+    const onMainnet = validateBscBuySmartQuotes({curve: null, direct: testnetQuote, stake: null});
+    expect(onMainnet.direct).toBeNull();
+  });
+
+  it("CRV-FC6-10 & Stage 2 ConservativeExitImpairmentSource [LOW + Cutover]: mergeBuyRecords isolates pendingEthAction per txHash, Permit2 batch enforces strict JSON-RPC 2.0 envelope, and /api/rpc allowlists Stage 2 ConservativeExitImpairmentSource", async () => {
+    // 1. mergeBuyRecords must NOT inherit prev.pendingEthAction onto a DIFFERENT incoming.pendingEthTxHash
+    const {storage} = makeMockStorage();
+    vi.stubGlobal("window", {localStorage: storage});
+    const acct = getAddress("0x000000000000000000000000000000000000fc79");
+    const burnHash = `0x${"91".repeat(32)}` as Hex;
+    saveBaseBuyRecord(mkBuy(acct, burnHash, 1_000, {pendingEthTxHash: `0x${"11".repeat(32)}` as Hex, pendingEthAction: "refundToBase"}));
+    // Same hash with omitted action STILL preserves action
+    const sameHashMerged = saveBaseBuyRecord(mkBuy(acct, burnHash, 1_000, {pendingEthTxHash: `0x${"11".repeat(32)}` as Hex}));
+    expect(sameHashMerged[0]?.pendingEthAction).toBe("refundToBase");
+    // Different hash with omitted action MUST NOT inherit stale "refundToBase"
+    const diffHashMerged = saveBaseBuyRecord(mkBuy(acct, burnHash, 1_000, {pendingEthTxHash: `0x${"22".repeat(32)}` as Hex}));
+    expect(diffHashMerged[0]?.pendingEthTxHash).toBe(`0x${"22".repeat(32)}`);
+    expect(diffHashMerged[0]?.pendingEthAction).toBeUndefined();
+
+    // 2. CRV-FC6-10 / CRV-FC7-11 (POC-FC7-05): Real EIP-712-signed UniversalRouter.execute("0x8a10")
+    // Permit2 batch exercises `permit2Checks` end-to-end: positive EOA batch succeeds (`fetchMock`
+    // invoked for eth_chainId + batched eth_getCode + forwarded eth_call), while malformed JSON-RPC
+    // 2.0 eth_getCode batch replies (duplicate IDs, non-"2.0", both error & result, truncated) fail closed.
+    const UNIVERSAL_ROUTER = getAddress("0x66a9893cc07d91d95644aedd05d03f95e1dba8af");
+    const PERMIT2 = getAddress("0x000000000022d473030f116ddee9f6b43ac78ba3");
+    const USDFR_ETH = getAddress("0xCC07E7C4E5E35afFD47B351e420a22C667D7f83D");
+    const urAbi = parseAbi(["function execute(bytes commands, bytes[] inputs, uint256 deadline) payable"]);
+    const permitSingleStruct = {
+      details: {
+        token: BASE_BRIDGE.ethereumUsdc,
+        amount: 1_000_000n,
+        expiration: 1_900_000_000,
+        nonce: 0,
+      },
+      spender: UNIVERSAL_ROUTER,
+      sigDeadline: 1_900_000_000n,
+    };
+    const swapParam = encodeAbiParameters(
+      [
+        {
+          type: "tuple",
+          components: [
+            {
+              name: "poolKey",
+              type: "tuple",
+              components: [
+                {name: "currency0", type: "address"},
+                {name: "currency1", type: "address"},
+                {name: "fee", type: "uint24"},
+                {name: "tickSpacing", type: "int24"},
+                {name: "hooks", type: "address"},
+              ],
+            },
+            {name: "zeroForOne", type: "bool"},
+            {name: "amountIn", type: "uint128"},
+            {name: "amountOutMinimum", type: "uint128"},
+            {name: "hookData", type: "bytes"},
+          ],
+        },
+      ],
+      [
+        {
+          poolKey: {
+            currency0: BASE_BRIDGE.ethereumUsdc,
+            currency1: USDFR_ETH,
+            fee: 100,
+            tickSpacing: 1,
+            hooks: zeroAddress,
+          },
+          zeroForOne: true,
+          amountIn: 1_000_000n,
+          amountOutMinimum: 900_000n,
+          hookData: "0x",
+        },
+      ],
+    );
+    const swapInput = encodeAbiParameters(parseAbiParameters("bytes, bytes[]"), ["0x060c0f", [swapParam, "0x", "0x"]]);
+    const encodeUr = (sig: Hex) => {
+      const permitInput = encodeAbiParameters(
+        [
+          {
+            type: "tuple",
+            components: [
+              {
+                name: "details",
+                type: "tuple",
+                components: [
+                  {name: "token", type: "address"},
+                  {name: "amount", type: "uint160"},
+                  {name: "expiration", type: "uint48"},
+                  {name: "nonce", type: "uint48"},
+                ],
+              },
+              {name: "spender", type: "address"},
+              {name: "sigDeadline", type: "uint256"},
+            ],
+          },
+          {type: "bytes"},
+        ],
+        [permitSingleStruct, sig],
+      );
+      return encodeFunctionData({
+        abi: urAbi,
+        functionName: "execute",
+        args: ["0x8a10", [permitInput, swapInput], 1_900_000_000n],
+      });
+    };
+    const eoa1 = privateKeyToAccount(`0x${"31".repeat(32)}`);
+    const eoa2 = privateKeyToAccount(`0x${"32".repeat(32)}`);
+    const permitDomain = {name: "Permit2", chainId: 1, verifyingContract: PERMIT2} as const;
+    const permitTypes = {
+      PermitDetails: [
+        {name: "token", type: "address"},
+        {name: "amount", type: "uint160"},
+        {name: "expiration", type: "uint48"},
+        {name: "nonce", type: "uint48"},
+      ],
+      PermitSingle: [
+        {name: "details", type: "PermitDetails"},
+        {name: "spender", type: "address"},
+        {name: "sigDeadline", type: "uint256"},
+      ],
+    } as const;
+    const sig1 = await eoa1.signTypedData({
+      domain: permitDomain,
+      types: permitTypes,
+      primaryType: "PermitSingle",
+      message: permitSingleStruct,
+    });
+    const sig2 = await eoa2.signTypedData({
+      domain: permitDomain,
+      types: permitTypes,
+      primaryType: "PermitSingle",
+      message: permitSingleStruct,
+    });
+    const urCd1 = encodeUr(sig1);
+    const urCd2 = encodeUr(sig2);
+    const batchReq = () =>
+      new Request("https://forestroadvault.com/api/rpc", {
+        method: "POST",
+        headers: {"content-type": "application/json", origin: "https://forestroadvault.com"},
+        body: JSON.stringify([
+          {jsonrpc: "2.0", id: 10, method: "eth_call", params: [{from: eoa1.address, to: UNIVERSAL_ROUTER, data: urCd1}, "latest"]},
+          {jsonrpc: "2.0", id: 11, method: "eth_call", params: [{from: eoa2.address, to: UNIVERSAL_ROUTER, data: urCd2}, "latest"]},
+        ]),
+      });
+
+    // Positive control: valid 2-element EOA eth_getCode batch succeeds and forwards both eth_calls.
+    resetRpcProxyStateForTests();
+    let sawGetCodeBatch = false;
+    let sawForwardedCallBatch = false;
+    const okFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {id?: number; method?: string} | Array<{id?: number; method?: string}>;
+      if (!Array.isArray(payload) && payload.method === "eth_chainId") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: payload.id ?? 1, result: "0x1"}), {status: 200});
+      }
+      if (Array.isArray(payload) && payload.every((p) => p.method === "eth_getCode")) {
+        sawGetCodeBatch = true;
+        return new Response(
+          JSON.stringify(payload.map((p) => ({jsonrpc: "2.0", id: p.id, result: "0x"}))),
+          {status: 200},
+        );
+      }
+      if (Array.isArray(payload) && payload.every((p) => p.method === "eth_call")) {
+        sawForwardedCallBatch = true;
+        return new Response(
+          JSON.stringify(payload.map((p) => ({jsonrpc: "2.0", id: p.id, result: "0x"}))),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: 1, result: "0x"}), {status: 200});
+    });
+    vi.stubGlobal("fetch", okFetch);
+    const okRes = await handleRpcProxyRequest(batchReq(), {
+      chainId: 1,
+      upstreamUrl: "https://rpc.example/secret-fc6-10",
+    });
+    expect(okRes.status).toBe(200);
+    expect(sawGetCodeBatch).toBe(true);
+    expect(sawForwardedCallBatch).toBe(true);
+    const okJson = (await okRes.json()) as Array<{id: number; result?: string; error?: {code: number}}>;
+    expect(okJson).toHaveLength(2);
+    expect(okJson.every((entry) => entry.error === undefined && entry.result === "0x")).toBe(true);
+
+    // Negative controls: malformed eth_getCode batch replies MUST reach eth_getCode fetch and fail closed (-32602).
+    const malformedReplies: unknown[] = [
+      // Duplicate id=1 + missing id=2
+      [{jsonrpc: "2.0", id: 1, result: "0x"}, {jsonrpc: "2.0", id: 1, result: "0x"}],
+      // Non-"2.0" jsonrpc
+      [{jsonrpc: "1.0", id: 1, result: "0x"}, {jsonrpc: "2.0", id: 2, result: "0x"}],
+      // Malformed object with BOTH error and result:"0x"
+      [{jsonrpc: "2.0", id: 1, error: {code: -32000, message: "boom"}, result: "0x"}, {jsonrpc: "2.0", id: 2, result: "0x"}],
+      // Truncated 1-element batch
+      [{jsonrpc: "2.0", id: 1, result: "0x"}],
+    ];
+    for (const badReply of malformedReplies) {
+      resetRpcProxyStateForTests();
+      let getCodeCalls = 0;
+      let ethCallCalls = 0;
+      const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as {id?: number; method?: string} | Array<{id?: number; method?: string}>;
+        if (!Array.isArray(payload) && payload.method === "eth_chainId") {
+          return new Response(JSON.stringify({jsonrpc: "2.0", id: payload.id ?? 1, result: "0x1"}), {status: 200});
+        }
+        if (Array.isArray(payload) && payload.every((p) => p.method === "eth_getCode")) {
+          getCodeCalls += 1;
+          return new Response(JSON.stringify(badReply), {status: 200});
+        }
+        ethCallCalls += 1;
+        return new Response(JSON.stringify(badReply), {status: 200});
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const res = await handleRpcProxyRequest(batchReq(), {
+        chainId: 1,
+        upstreamUrl: "https://rpc.example/secret-fc6-10",
+      });
+      expect(getCodeCalls).toBe(1);
+      expect(ethCallCalls).toBe(0);
+      const json = (await res.json()) as Array<{id: number; error?: {code: number}}>;
+      expect(json).toHaveLength(2);
+      expect(json.every((entry) => entry.error?.code === -32602)).toBe(true);
+    }
+
+    // 3. Stage 2 ConservativeExitImpairmentSource (0x43854EE26D293D9f5E4B01045ED4C2013964e8CC) allowlist
+    const STAGE2_IMPAIRMENT = "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC" as Address;
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: STAGE2_IMPAIRMENT, data: toFunctionSelector("pendingSeniorImpairment()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: STAGE2_IMPAIRMENT, data: toFunctionSelector("performanceFeeImpairment()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: STAGE2_IMPAIRMENT, data: toFunctionSelector("owner()")}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+  });
+});
+
+describe("Corrovera Fix-Check #7 Remediation (CRV-FC7-01..11, all 12 Round-8 PoCs inverted)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetRpcProxyStateForTests();
+  });
+
+  const makeScannerRunner = () => {
+    const scriptPath = path.join(FRONTEND_DIR, "scripts/check-bundle-rpc-secrets.mjs");
+    return (files: Record<string, string>, extraEnv: Record<string, string> = {}) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "frv-fc8-secrets-"));
+      try {
+        const nextDir = path.join(tmp, ".next");
+        fs.mkdirSync(path.join(nextDir, "static", "chunks"), {recursive: true});
+        fs.writeFileSync(
+          path.join(nextDir, "static", "chunks", "app.js"),
+          'const a="/api/rpc";const b="/api/rpc";console.log(a,b);',
+        );
+        for (const [rel, content] of Object.entries(files)) {
+          const full = path.join(nextDir, rel);
+          fs.mkdirSync(path.dirname(full), {recursive: true});
+          fs.writeFileSync(full, content);
+        }
+        return spawnSync(process.execPath, [scriptPath, "--expect-proxy"], {
+          env: {
+            ...process.env,
+            NEXT_PUBLIC_CHAIN_ID: "1",
+            NEXT_PUBLIC_RPC_URL: "",
+            CHECK_BUNDLE_NEXT_DIR: nextDir,
+            ...extraEnv,
+          },
+          encoding: "utf8",
+        });
+      } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+      }
+    };
+  };
+
+  it("CRV-FC7-01 [MEDIUM, inverted POC-FC7-01 & CRV-FC8-11b]: check-bundle-rpc-secrets decodes uppercase &#X...; HTML hex numeric entities (non-vacuous with negative controls)", () => {
+    const runScan = makeScannerRunner();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const token = "SYNTHETIC_FC7_" + "TOKEN_987654321";
+    const upstreamEnv = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${token}`};
+
+    // Uppercase &#X2f; and &#X4b; on both keyed URL and configured literal secret (no raw alchemy.com/v2/ or token)
+    const r1 = runScan(
+      {
+        "server/app/upper-hex.html": `<a href="https://${alcHost}.com&#X2f;v2&#X2f;SYNTHETIC_FC7_TO&#X4b;EN_987654321">x</a>`,
+      },
+      upstreamEnv,
+    );
+    expect(r1.status).not.toBe(0);
+    expect(r1.stderr).toContain("upper-hex.html");
+
+    // Uppercase &#X2F without semicolon (no raw token or alchemy.com/v2/ literal)
+    const r2 = runScan({
+      "server/app/upper-hex-nosemi.html": `<a href="https://${alcHost}.com&#X2Fv2&#X2F${token}">x</a>`,
+    });
+    expect(r2.status).not.toBe(0);
+    expect(r2.stderr).toContain("upper-hex-nosemi.html");
+
+    // Non-vacuous negative control: changing &#X2F to &#X2D ('-') MUST exit 0
+    const r2Neg = runScan({
+      "server/app/upper-hex-neg.html": `<a href="https://${alcHost}.com&#X2Dv2&#X2D${token}">x</a>`,
+    });
+    expect(r2Neg.status).toBe(0);
+  });
+
+  it("CRV-FC7-02 [MEDIUM, inverted POC-FC7-02, POC-FC7-03 & CRV-FC8-11b]: check-bundle-rpc-secrets decodes CSS hex+line-continuation in one left-to-right pass and scans unquoted style=, </style >, Flight JSON style objects, .CSS, and .svg (non-vacuous)", () => {
+    const runScan = makeScannerRunner();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const customUpstream = "https://custom-fc7-rpc.invalid/SYNTHETIC_FC7_TOKEN_987654321";
+    const upstreamEnv = {RPC_PROXY_UPSTREAM_URL: customUpstream};
+
+    // POC-FC7-02 s1: \2f\\\nabcdef... in .css (must NOT merge into invalid \2fabcd)
+    const s1 = runScan({
+      "static/css/s1.css": `.a{background:url("https://${alcHost}.com\\2f\\\nv2\\2f\\\nabcdefghijklmnopqrstuvwx")}`,
+    });
+    expect(s1.status).not.toBe(0);
+    expect(s1.stderr).toContain("static/css/s1.css");
+
+    // POC-FC7-02 s2: \4f\\\r\nKEN... in .css (NO raw alchemy.com/v2/ literal; must NOT merge into U+04FE)
+    const s2 = runScan(
+      {"static/css/s2.css": `.a{background:url("https://custom-fc7-rpc.invalid/SYNTHETIC_FC7_T\\4f\\\r\nKEN_987654321")`},
+      upstreamEnv,
+    );
+    expect(s2.status).not.toBe(0);
+    expect(s2.stderr).toContain("static/css/s2.css");
+
+    // Non-vacuous negative control for s2: \41 ('A') instead of \4f ('O') MUST exit 0
+    const s2Neg = runScan(
+      {"static/css/s2-neg.css": `.a{background:url("https://custom-fc7-rpc.invalid/SYNTHETIC_FC7_T\\41\\\r\nKEN_987654321")`},
+      upstreamEnv,
+    );
+    expect(s2Neg.status).toBe(0);
+
+    // POC-FC7-02 s3: \00004f\\\nKEN... in uppercase .CSS (NO raw alchemy.com/v2/ literal)
+    const s3 = runScan(
+      {"static/css/S3.CSS": `.a{background:url("https://custom-fc7-rpc.invalid/SYNTHETIC_FC7_T\\00004f\\\nKEN_987654321")`},
+      upstreamEnv,
+    );
+    expect(s3.status).not.toBe(0);
+    expect(s3.stderr).toContain("static/css/S3.CSS");
+
+    // POC-FC7-03 r1: HTML5 unquoted style=background:url(...)
+    const r1 = runScan(
+      {
+        "server/app/r1.html": `<div style=background:url(https://custom-fc7-rpc\\.invalid\\00002fSYNTHETIC_FC7_T\\00004fKEN_987654321)></div>`,
+      },
+      upstreamEnv,
+    );
+    expect(r1.status).not.toBe(0);
+    expect(r1.stderr).toContain("server/app/r1.html");
+
+    // POC-FC7-03 r2: <style>...</style > with trailing whitespace before `>`
+    const r2 = runScan(
+      {
+        "server/app/r2.html": `<style>body{background:url(https://custom-fc7-rpc\\.invalid\\00002fSYNTHETIC_FC7_T\\00004fKEN_987654321)}</style >`,
+      },
+      upstreamEnv,
+    );
+    expect(r2.status).not.toBe(0);
+    expect(r2.stderr).toContain("server/app/r2.html");
+
+    // POC-FC7-03 r3a: Next.js Flight JSON `"style":{"backgroundImage":"url('...\\.invalid\\2f ...')"}` in .rsc
+    const r3a = runScan(
+      {
+        "server/app/r3a.rsc": `1:["$","div",null,{"style":{"backgroundImage":"url('https://custom-fc7-rpc\\\\.invalid\\\\2f SYNTHETIC_FC7_T\\\\4f KEN_987654321')"}}]`,
+      },
+      upstreamEnv,
+    );
+    expect(r3a.status).not.toBe(0);
+    expect(r3a.stderr).toContain("server/app/r3a.rsc");
+
+    // POC-FC7-03 r3b: JSON-escaped `style=\"...\"` in .rsc
+    const r3b = runScan(
+      {
+        "server/app/r3b.rsc": `2:{"__html":"<div style=\\"background:url('https://custom-fc7-rpc\\\\.invalid\\\\2f SYNTHETIC_FC7_T\\\\4f KEN_987654321')\\">"}`,
+      },
+      upstreamEnv,
+    );
+    expect(r3b.status).not.toBe(0);
+    expect(r3b.stderr).toContain("server/app/r3b.rsc");
+
+    // POC-FC7-03 r4: Inline <style> inside .svg
+    const r4 = runScan(
+      {
+        "static/media/icon.svg": `<svg xmlns="http://www.w3.org/2000/svg"><style>.a{background:url(https://custom-fc7-rpc\\.invalid\\00002fSYNTHETIC_FC7_T\\00004fKEN_987654321)}</style></svg>`,
+      },
+      upstreamEnv,
+    );
+    expect(r4.status).not.toBe(0);
+    expect(r4.stderr).toContain("static/media/icon.svg");
+  });
+
+  it("CRV-FC7-03 [MEDIUM, inverted POC-FC7-04]: SOLANA_NON_RECIPIENT_PROGRAMS blocks all 13 newly added canonical Solana IDs and every entry round-trips via PublicKey", () => {
+    const validUser = Keypair.generate().publicKey.toBase58();
+    const newlyAddedIds = [
+      "LoaderV411111111111111111111111111111111111",
+      "ZkTokenProof1111111111111111111111111111111",
+      "ZkE1Gama1Proof11111111111111111111111111111",
+      "Feature111111111111111111111111111111111111",
+      "Sysvar1111111111111111111111111111111111111",
+      "StakeConfig11111111111111111111111111111111",
+      "1nc1nerator11111111111111111111111111111111",
+      "Va1idator1nfo111111111111111111111111111111",
+      "So11111111111111111111111111111111111111112",
+      "9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP",
+      "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
+      SOLANA_BRIDGE.solanaOpsSafeMultisig,
+    ];
+    for (const addr of newlyAddedIds) {
+      expect(new PublicKey(addr).toBase58()).toBe(addr);
+      expect(SOLANA_NON_RECIPIENT_PROGRAMS.has(addr)).toBe(true);
+      expect(() => deriveSolanaUsdcAta(addr)).toThrow(/program, sysvar, or canonical mint/i);
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: addr,
+          refundWalletOwner: validUser,
+          policyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 1n * 10n ** 24n,
+          deadline: 1_800_003_600n,
+        }),
+      ).toThrow(/program, sysvar, or canonical mint/i);
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: validUser,
+          refundWalletOwner: addr,
+          policyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 1n * 10n ** 24n,
+          deadline: 1_800_003_600n,
+        }),
+      ).toThrow(/program, sysvar, or canonical mint/i);
+    }
+    // Every single entry in SOLANA_NON_RECIPIENT_PROGRAMS MUST be a canonical 32-byte PublicKey.
+    expect(SOLANA_NON_RECIPIENT_PROGRAMS.size).toBeGreaterThanOrEqual(55);
+    for (const addr of SOLANA_NON_RECIPIENT_PROGRAMS) {
+      expect(new PublicKey(addr).toBase58()).toBe(addr);
+    }
+  });
+
+  // CRV-FC7-07: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC7-10 [LOW, inverted POC-FC7-11]: validateBscBuySmartQuotes never lets untrusted q.sourceDecimals override caller options.sourceDecimals or canonical sourceAsset decimals", () => {
+    const poisonedQuote = {
+      asset: "USDT" as const,
+      amountIn: 100_000_000n, // 1e8 (only $100 if 6-dec, $0.0000000001 if 18-dec!)
+      quotedUsdc: 100_000_000n,
+      expectedBscShares: 95n * 10n ** 18n,
+      sourceDecimals: 6, // Untrusted quote attempts to override caller's 18-dec expectation
+    };
+    const resExplicit = validateBscBuySmartQuotes(
+      {curve: null, direct: null, stake: poisonedQuote},
+      {sourceDecimals: 18},
+    );
+    expect(resExplicit.stake).toBeNull();
+
+    // Also rejected when caller omits options on mainnet (canonical USDT decimals = 18 != 6)
+    const resCanonical = validateBscBuySmartQuotes({curve: null, direct: null, stake: poisonedQuote});
+    expect(resCanonical.stake).toBeNull();
+
+    // Valid matching sourceDecimals still passes cleanly!
+    const validQuote = {
+      asset: "USDT" as const,
+      amountIn: 100n * 10n ** 18n,
+      quotedUsdc: 100_000_000n,
+      expectedBscShares: 95n * 10n ** 18n,
+      sourceDecimals: 18,
+    };
+    const resValid = validateBscBuySmartQuotes(
+      {curve: null, direct: null, stake: validQuote},
+      {sourceDecimals: 18},
+    );
+    expect(resValid.stake).toBe(validQuote);
+  });
+});
+
+describe("Corrovera Fix-Check #8 Remediation (CRV-FC8-01..11, all 12 Round-9 PoCs inverted)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetRpcProxyStateForTests();
+  });
+
+  const ACCT = getAddress("0x000000000000000000000000000000000000fc81");
+  const COMPOSER = BASE_MAINNET_PIN.buyComposer;
+  const hex32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
+
+  const mkBuy8 = (idx: number, overrides: Partial<BaseBuyJournalRecord> = {}): BaseBuyJournalRecord => ({
+    txHash: hex32(idx),
+    account: ACCT,
+    route: "stake",
+    composer: COMPOSER,
+    amountUsdc: "1000000000",
+    expectedBaseShares18: "990000000000000000000",
+    returnNativeFeeWei: "1000000000000000",
+    deadline: "2000000000",
+    finality: "standard",
+    createdAt: 1_700_000_000_000 + idx,
+    ...overrides,
+  });
+
+  const mkRedeem8 = (idx: number, overrides: Partial<BaseRedeemJournalRecord> = {}): BaseRedeemJournalRecord => ({
+    txHash: hex32(1000 + idx),
+    account: ACCT,
+    amount: "100000000000000000000",
+    floor: "99000000",
+    cctpMode: "standard",
+    composer: BASE_MAINNET_PIN.redeemComposer,
+    createdAt: 1_700_000_100_000 + idx,
+    ...overrides,
+  });
+
+  const installFakeStorage8 = (opts: {failSet?: boolean; failGet?: boolean} = {}) => {
+    const backing = new Map<string, string>();
+    const state = {failSet: Boolean(opts.failSet), failGet: Boolean(opts.failGet), setCalls: 0};
+    const storage: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      key: (idx: number) => [...backing.keys()][idx] ?? null,
+      getItem: (k: string) => {
+        if (state.failGet) throw new Error("transient getItem error");
+        return backing.get(k) ?? null;
+      },
+      setItem: (k: string, v: string) => {
+        state.setCalls += 1;
+        if (state.failSet) throw new Error("QuotaExceededError");
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    vi.stubGlobal("window", {localStorage: storage});
+    return {backing, state, storage};
+  };
+
+  const makeScannerRunner8 = () => {
+    const scriptPath = path.join(FRONTEND_DIR, "scripts/check-bundle-rpc-secrets.mjs");
+    return (files: Record<string, string>, extraEnv: Record<string, string> = {}) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "frv-fc9-secrets-"));
+      try {
+        const nextDir = path.join(tmp, ".next");
+        fs.mkdirSync(path.join(nextDir, "static", "chunks"), {recursive: true});
+        fs.writeFileSync(
+          path.join(nextDir, "static", "chunks", "app.js"),
+          'const a="/api/rpc";const b="/api/rpc";console.log(a,b);',
+        );
+        for (const [rel, content] of Object.entries(files)) {
+          const full = path.join(nextDir, rel);
+          fs.mkdirSync(path.dirname(full), {recursive: true});
+          fs.writeFileSync(full, content);
+        }
+        return spawnSync(process.execPath, [scriptPath, "--expect-proxy"], {
+          env: {
+            ...process.env,
+            NEXT_PUBLIC_CHAIN_ID: "1",
+            NEXT_PUBLIC_RPC_URL: "",
+            CHECK_BUNDLE_NEXT_DIR: nextDir,
+            ...extraEnv,
+          },
+          encoding: "utf8",
+        });
+      } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+      }
+    };
+  };
+
+  it("CRV-FC8-01 [MEDIUM, inverted POC-FC8-01]: corrupted localStorage JSON self-heals on next Buy/Redeem save and persists across reload", () => {
+    const {backing, state} = installFakeStorage8();
+    const buyKey = baseBuyStorageKey(ACCT);
+    const redeemKey = baseRedeemStorageKey(ACCT);
+    backing.set(buyKey, "{corrupted-json");
+    backing.set(redeemKey, "[truncated");
+
+    const buy1 = mkBuy8(1);
+    const redeem1 = mkRedeem8(1);
+    saveBaseBuyRecord(buy1);
+    saveBaseRedeemRecord(redeem1);
+
+    expect(state.setCalls).toBe(2);
+    // Simulate reload with fresh Storage reference carrying persisted backing
+    const {backing: reloadedBacking} = installFakeStorage8();
+    reloadedBacking.set(buyKey, backing.get(buyKey)!);
+    reloadedBacking.set(redeemKey, backing.get(redeemKey)!);
+    expect(loadBaseBuyRecords(ACCT).map((r) => r.txHash)).toEqual([buy1.txHash]);
+    expect(loadBaseRedeemRecords(ACCT).map((r) => r.txHash)).toEqual([redeem1.txHash]);
+  });
+
+  // CRV-FC8-03: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  // CRV-FC8-04: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC8-05 [MEDIUM, inverted POC-FC8-05]: check-bundle-rpc-secrets catches all 8 inline-CSS, Flight, JS, and SVG/XHTML bypasses", () => {
+    const runScan = makeScannerRunner8();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const secret = "SYNTHETIC" + "FC8KEY0123456789";
+    const cssEscSecret = "SYNTHETIC\\46 C8KEY0123456789";
+    const jsonCssEscSecret = "SYNTHETIC\\\\46 C8KEY0123456789";
+    const upstreamEnv = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${secret}`};
+
+    // 1. Unquoted HTML5 style= (zero whitespace, 6-digit CSS hex escapes, containing `'`)
+    const b1 = runScan(
+      {
+        "server/app/b1.html": `<div style=background:url('https://${alcHost}\\.com\\00002fv2\\00002fSYNTHETIC\\000046C8KEY0123456789')></div>`,
+      },
+      upstreamEnv,
+    );
+    expect(b1.status).not.toBe(0);
+    expect(b1.stderr).toContain("server/app/b1.html");
+
+    // 2. </style-fake> inside CSS comment
+    const b2 = runScan(
+      {"server/app/b2.html": `<style>/*</style-fake>*/body{background:url(https://${alcHost}\\.com\\2f v2\\2f ${cssEscSecret})}</style>`},
+      upstreamEnv,
+    );
+    expect(b2.status).not.toBe(0);
+    expect(b2.stderr).toContain("server/app/b2.html");
+
+    // 3. True double-JSON-escaped Flight payload (JSON.stringify x2, verified inner JSON.parse!) with `}` in earlier property
+    const b3CssValue = `url(https://${alcHost}\\.com\\2f v2\\2f ${cssEscSecret})`;
+    const b3InnerJson = JSON.stringify({style: {"--a": "{x}", backgroundImage: b3CssValue}});
+    const b3FlightArg = JSON.stringify(b3InnerJson);
+    expect(JSON.parse(JSON.parse(b3FlightArg) as string).style.backgroundImage).toBe(b3CssValue);
+    const b3 = runScan(
+      {
+        "server/app/b3.html": `<script>self.__next_f.push([1,${b3FlightArg}])</script>`,
+      },
+      upstreamEnv,
+    );
+    expect(b3.status).not.toBe(0);
+    expect(b3.stderr).toContain("server/app/b3.html");
+
+    // 4. React Flight `["$","style",null,{"children":"..."}]`
+    const b4 = runScan(
+      {"server/app/b4.rsc": `1:["$","style",null,{"children":"body{background:url(https://${alcHost}\\\\.com\\\\2f v2\\\\2f ${jsonCssEscSecret})}"}]`},
+      upstreamEnv,
+    );
+    expect(b4.status).not.toBe(0);
+    expect(b4.stderr).toContain("server/app/b4.rsc");
+
+    // 5. Combined JSON `\\n` (CSS identity `\n` -> 'n') + `\\\n` (CSS line continuation inside quoted url('...')) with valid 32-hex Infura key
+    const infHost = ["mainnet", "infura", "io"].join(".");
+    const b5CssValue =
+      "url('https://mainnet.i\\nfura\\.io\\2f v3\\2f deadbeef0123\\\n456789abcdef012345\\46 6')";
+    const b5 = runScan(
+      {
+        "server/app/b5.rsc": `1:["$","div",null,${JSON.stringify({style: {backgroundImage: b5CssValue}})}]`,
+      },
+      {RPC_PROXY_UPSTREAM_URL: `https://${infHost}/v3/deadbeef0123456789abcdef012345F6`},
+    );
+    expect(b5.status).not.toBe(0);
+    expect(b5.stderr).toContain("server/app/b5.rsc");
+
+    // 6. Client JS bundle JSX `style:{backgroundImage:"url(...)"}`
+    const b6 = runScan(
+      {"static/chunks/b6.js": `export const x={style:{backgroundImage:"url(https://${alcHost}\\\\.com\\\\2f v2\\\\2f ${jsonCssEscSecret})"}};`},
+      upstreamEnv,
+    );
+    expect(b6.status).not.toBe(0);
+    expect(b6.stderr).toContain("static/chunks/b6.js");
+
+    // 7. Unclosed `<style>` at EOF
+    const b7 = runScan(
+      {"server/app/b7.html": `<style>body{background:url(https://${alcHost}\\.com\\2f v2\\2f ${cssEscSecret})}`},
+      upstreamEnv,
+    );
+    expect(b7.status).not.toBe(0);
+    expect(b7.stderr).toContain("server/app/b7.html");
+
+    // 8. `.svg` and `.xhtml` under `.next/server/app` scanned with keyedUrls:true
+    const heliusHost = ["mainnet", "helius-rpc", "com"].join(".");
+    const heliusQuery = ["api", "key"].join("-") + "=" + "SYNTHETIC" + "HELIUSKEY012345";
+    const b8Svg = runScan({
+      "server/app/b8.svg": `<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[rect{fill:url(https://${heliusHost}/?${heliusQuery})}]]></style></svg>`,
+    });
+    expect(b8Svg.status).not.toBe(0);
+    expect(b8Svg.stderr).toContain("server/app/b8.svg");
+
+    const b8Xhtml = runScan({
+      "server/app/b8.xhtml": `<html xmlns="http://www.w3.org/1999/xhtml"><a href="https://${heliusHost}/?${heliusQuery}">x</a></html>`,
+    });
+    expect(b8Xhtml.status).not.toBe(0);
+    expect(b8Xhtml.stderr).toContain("server/app/b8.xhtml");
+
+    // Clean negative control MUST pass (exit 0)
+    const bClean = runScan({"server/app/clean.html": `<style>body{background:url(https://example.com/public.png)}</style>`}, upstreamEnv);
+    expect(bClean.status).toBe(0);
+  });
+
+  it("CRV-FC8-06 [MEDIUM, inverted POC-FC8-06]: check-bundle-rpc-secrets catches control-char entities (&#9;/&#10;/&Tab;/&NewLine;/\\9 ), &UnderBar;, semicolon-free &amp, and JS \\<LF> continuations", () => {
+    const runScan = makeScannerRunner8();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const secret = "SYNTHETIC_FC8_" + "KEY_0123456";
+    const upstreamEnv = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${secret}`};
+
+    // 1. WHATWG tab/LF control-char entities (&#9;, &#10;, &Tab;, &NewLine;)
+    const c1 = runScan(
+      {"server/app/c1.html": `<a href="https://${alcHost}.com/v&#9;2/SYNTHETIC_FC8&#10;_KEY_0123456">x</a>`},
+      upstreamEnv,
+    );
+    expect(c1.status).not.toBe(0);
+    expect(c1.stderr).toContain("server/app/c1.html");
+
+    const c1Named = runScan(
+      {"server/app/c1n.html": `<a href="https://${alcHost}.com/v&Tab;2/SYNTHETIC_FC8&NewLine;_KEY_0123456">y</a>`},
+      upstreamEnv,
+    );
+    expect(c1Named.status).not.toBe(0);
+    expect(c1Named.stderr).toContain("server/app/c1n.html");
+
+    // 2. HTML-decoded LF inside CSS `style=` (`\&#10;` -> CSS string line continuation)
+    const c2 = runScan(
+      {"server/app/c2.html": `<div style="background:url('https://${alcHost}.com/v\\&#10;2/SYNTHETIC_FC8\\&#10;_KEY_0123456')"></div>`},
+      upstreamEnv,
+    );
+    expect(c2.status).not.toBe(0);
+    expect(c2.stderr).toContain("server/app/c2.html");
+
+    // 3. CSS hex tab `\9 ` in .css
+    const c3 = runScan(
+      {"static/css/c3.css": `.a{background:url("https://${alcHost}.com/v\\9 2/SYNTHETIC_FC8\\9 _KEY_0123456")}`},
+      upstreamEnv,
+    );
+    expect(c3.status).not.toBe(0);
+    expect(c3.stderr).toContain("static/css/c3.css");
+
+    // 4. HTML5 `&UnderBar;` named entity
+    const heliusHost = ["mainnet", "helius-rpc", "com"].join(".");
+    const c4a = runScan({
+      "server/app/c4a.html": `<a href="https://${heliusHost}/?api&UnderBar;key=SYNTHETICHELIUSKEY012345">x</a>`,
+    });
+    expect(c4a.status).not.toBe(0);
+    expect(c4a.stderr).toContain("server/app/c4a.html");
+
+    const c4b = runScan(
+      {"server/app/c4b.html": `<a href="https://custom-rpc.example/SYNTHETIC&UnderBar;FC8&UnderBar;KEY&UnderBar;0123456">x</a>`},
+      {RPC_PROXY_UPSTREAM_URL: "https://custom-rpc.example/SYNTHETIC_FC8_KEY_0123456"},
+    );
+    expect(c4b.status).not.toBe(0);
+    expect(c4b.stderr).toContain("server/app/c4b.html");
+
+    // 5. Legacy HTML5 semicolon-free `&amp` before non-alphanumeric (`-`)
+    const c5 = runScan(
+      {"server/app/c5.html": `<a data-t="SYNTHETIC_TOK&amp-0123456789">x</a>`},
+      {BLOB_READ_WRITE_TOKEN: "SYNTHETIC_TOK&-0123456789"},
+    );
+    expect(c5.status).not.toBe(0);
+    expect(c5.stderr).toContain("server/app/c5.html");
+
+    // 6. JS string literal `\<LF>` line continuation
+    const c6 = runScan(
+      {"static/chunks/c6.js": `const u = "https://${alcHost}.com/v\\\n2/SYNTHETIC_FC8\\\n_KEY_0123456";`},
+      upstreamEnv,
+    );
+    expect(c6.status).not.toBe(0);
+    expect(c6.stderr).toContain("static/chunks/c6.js");
+
+    // Clean negative control MUST pass (exit 0) (CRV-FC9-09)
+    const cClean = runScan(
+      {"server/app/clean-fc8-06.html": `<a href="https://example.com/public?a=1&amp;b=2">ok</a>`},
+      upstreamEnv,
+    );
+    expect(cClean.status).toBe(0);
+  });
+
+  it("CRV-FC8-08 [LOW, inverted POC-FC8-08]: solanaBridge blocks all 4 deployed non-signing protocol PDAs from solana-mainnet.json and adjacent canonical Mainnet-Beta program/mint IDs", () => {
+    const repoRoot = path.resolve(FRONTEND_DIR, "..");
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "contracts/deployments/solana-mainnet.json"), "utf8"),
+    ) as {
+      governance: {squads5dMultisig: string};
+      solana: {oftProgramData: string; rateReceiverProgramData: string; ethPeerConfigPda: string};
+    };
+    const userWallet = Keypair.generate().publicKey.toBase58();
+    const blockedIds = [
+      manifest.governance.squads5dMultisig,
+      manifest.solana.oftProgramData,
+      manifest.solana.rateReceiverProgramData,
+      manifest.solana.ethPeerConfigPda,
+      "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+      "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "CCTPmbSD7gX1bxKPAmg77w8oFzNFpaQiQUWD43TKaecd",
+      "CCTPiPYPc6AsJuwueEnWgSgucamXDZwBd53dQ11YiKX3",
+    ];
+    for (const addr of blockedIds) {
+      expect(new PublicKey(addr).toBase58()).toBe(addr);
+      expect(() => deriveSolanaUsdcAta(addr)).toThrow(/program, sysvar, or canonical mint/i);
+      expect(() =>
+        encodeSolanaDepositHookData({
+          solanaRecipient: addr,
+          refundWalletOwner: userWallet,
+          policyHash: SOLANA_MAINNET_PIN.primaryPolicyHash,
+          maxRelayerFeeUsdc: 1_000_000n,
+          minShares24: 1_000_000_000_000_000_000n,
+          deadline: 2_000_000_000n,
+        }),
+      ).toThrow(/program, sysvar, or canonical mint/i);
+    }
+    for (const addr of SOLANA_NON_RECIPIENT_PROGRAMS) {
+      expect(new PublicKey(addr).toBase58()).toBe(addr);
+    }
+  });
+
+  // CRV-FC8-09: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC8-11 [LOW, inverted POC-FC8-11]: validateBscBuySmartQuotes never trusts untrusted q.sourceDecimals when options & q.asset are omitted and rejects decimal mismatches even when amountIn is undefined", () => {
+    // Part A: Tampered q.sourceDecimals: 6 on 18-dec BSC Mainnet rejected even when options & q.asset omitted
+    const forgedQuote = {
+      quotedUsdc: 100_000_000n,
+      expectedBscShares: 100n * 10n ** 18n,
+      amountIn: 100_000_000n,
+      sourceDecimals: 6,
+    };
+    const resA = validateBscBuySmartQuotes({curve: null, direct: forgedQuote, stake: null});
+    expect(resA.direct).toBeNull();
+
+    // Part B: Forged q.sourceDecimals: 99 rejected even when q.amountIn is omitted
+    const forgedNoAmountIn = {
+      quotedUsdc: 100_000_000n,
+      expectedBscShares: 100n * 10n ** 18n,
+      sourceDecimals: 99,
+    };
+    const resB = validateBscBuySmartQuotes(
+      {curve: null, direct: forgedNoAmountIn, stake: null},
+      {sourceDecimals: 18},
+    );
+    expect(resB.direct).toBeNull();
+  });
+});
+
+describe("Corrovera Round-10 Fix-Check #9 Remediation (CRV-FC9-03 / CRV-FC9-04 / CRV-FC9-05 / CRV-FC9-06 / CRV-FC9-08 / CRV-FC9-09)", () => {
+  const ACCT = "0x1111111111111111111111111111111111111111" as Address;
+  const COMPOSER = "0x2222222222222222222222222222222222222222" as Address;
+  const hex32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
+
+  const mkBuy9 = (idx: number, overrides: Partial<BaseBuyJournalRecord> = {}): BaseBuyJournalRecord => ({
+    txHash: hex32(900 + idx),
+    account: ACCT,
+    route: "stake",
+    composer: COMPOSER,
+    amountUsdc: "1000000000",
+    expectedBaseShares18: "990000000000000000000",
+    returnNativeFeeWei: "1000000000000000",
+    deadline: "2000000000",
+    finality: "standard",
+    createdAt: 1_700_000_000_000 + idx,
+    ...overrides,
+  });
+
+  const installFakeStorage9 = (opts: {failSet?: boolean; failGet?: boolean; failAccess?: boolean} = {}) => {
+    const backing = new Map<string, string>();
+    const state = {
+      failSet: Boolean(opts.failSet),
+      failGet: Boolean(opts.failGet),
+      failAccess: Boolean(opts.failAccess),
+    };
+    const storage: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear() {
+        backing.clear();
+      },
+      key(index: number) {
+        return [...backing.keys()][index] ?? null;
+      },
+      getItem(key: string) {
+        if (state.failGet) throw new Error("transient getItem error");
+        return backing.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        if (state.failSet) throw new Error("QuotaExceededError");
+        backing.set(key, value);
+      },
+      removeItem(key: string) {
+        backing.delete(key);
+      },
+    };
+    const fakeWin: Record<string, unknown> = {};
+    Object.defineProperty(fakeWin, "localStorage", {
+      configurable: true,
+      get() {
+        if (state.failAccess) throw new Error("SecurityError: localStorage unavailable");
+        return storage;
+      },
+    });
+    vi.stubGlobal("window", fakeWin);
+    return {backing, state, storage};
+  };
+
+  const makeScannerRunner9 = () => {
+    const scriptPath = path.join(FRONTEND_DIR, "scripts/check-bundle-rpc-secrets.mjs");
+    return (files: Record<string, string | Buffer>, extraEnv: Record<string, string> = {}) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "frv-fc10-secrets-"));
+      try {
+        const nextDir = path.join(tmp, ".next");
+        fs.mkdirSync(path.join(nextDir, "static", "chunks"), {recursive: true});
+        fs.writeFileSync(
+          path.join(nextDir, "static", "chunks", "app.js"),
+          'const a="/api/rpc";const b="/api/rpc";console.log(a,b);',
+        );
+        for (const [rel, content] of Object.entries(files)) {
+          const full = path.join(nextDir, rel);
+          fs.mkdirSync(path.dirname(full), {recursive: true});
+          fs.writeFileSync(full, content);
+        }
+        return spawnSync(process.execPath, [scriptPath, "--expect-proxy"], {
+          env: {
+            ...process.env,
+            NEXT_PUBLIC_CHAIN_ID: "1",
+            NEXT_PUBLIC_RPC_URL: "",
+            CHECK_BUNDLE_NEXT_DIR: nextDir,
+            ...extraEnv,
+          },
+          encoding: "utf8",
+        });
+      } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+      }
+    };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // CRV-FC9-03: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC9-04 [MEDIUM, inverted POC-FC9-04]: check-bundle-rpc-secrets catches JS-escaped (\\x5c / \\u{5c} / \\<U+2028>) CSS URLs, XML CDATA/comments in .svg/.xhtml, and .next/server/app/*.meta headers", () => {
+    const runScan = makeScannerRunner9();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const secret = "SYNTHETIC_FC9_" + "KEY0123456";
+    const env = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${secret}`};
+
+    const a1 = runScan(
+      {
+        "static/chunks/a1.js": `export const x={style:{backgroundImage:"url(https://${alcHost}\\x5c.com\\x5c2f v2\\x5c2f SYNTHETIC_\\x5c46 C9_KEY0123456)"}};`,
+      },
+      env,
+    );
+    expect(a1.status).not.toBe(0);
+    expect(a1.stderr).toContain("static/chunks/a1.js");
+
+    const a2 = runScan(
+      {
+        "static/chunks/a2.js": `export const x={style:{backgroundImage:"url(https://${alcHost}\\u{5c}.com\\u{5c}2f v2\\u{5c}2f SYNTHETIC_\\u{5c}46 C9_KEY0123456)"}};`,
+      },
+      env,
+    );
+    expect(a2.status).not.toBe(0);
+    expect(a2.stderr).toContain("static/chunks/a2.js");
+
+    const a3 = runScan(
+      {
+        "static/chunks/a3.js": `export const x={style:{backgroundImage:"url(https://${alcHost}\\\u2028.com/v\\\u20282/SYNTHETIC_\\\u2028\\\\46 C9_KEY0123456)"}};`,
+      },
+      env,
+    );
+    expect(a3.status).not.toBe(0);
+    expect(a3.stderr).toContain("static/chunks/a3.js");
+
+    const b1 = runScan(
+      {
+        "server/app/b1.svg": `<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[rect{fill:url(https://${alcHost}.com/v]]><![CDATA[2/SYNTHETIC_]]><![CDATA[FC9_KEY0123456)}]]></style></svg>`,
+      },
+      env,
+    );
+    expect(b1.status).not.toBe(0);
+    expect(b1.stderr).toContain("server/app/b1.svg");
+
+    const b2 = runScan(
+      {
+        "server/app/b2.svg": `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(https://${alcHost}.com/v<!--x-->2/SYNTHETIC_<!--y-->FC9_KEY0123456)}</style></svg>`,
+      },
+      env,
+    );
+    expect(b2.status).not.toBe(0);
+    expect(b2.stderr).toContain("server/app/b2.svg");
+
+    // Vector (c): .next/server/app/*.meta HTTP response header manifest MUST be scanned with keyedUrls:true
+    const heliusHost = ["mainnet", "helius-rpc", "com"].join(".");
+    const heliusKey = ["api", "key"].join("-") + "=abcdefghijklmnop1234";
+    const metaLeak = runScan({
+      "server/app/redirect.meta": JSON.stringify({
+        status: 307,
+        headers: {location: `https://${heliusHost}/?${heliusKey}`},
+      }),
+    });
+    expect(metaLeak.status).not.toBe(0);
+    expect(metaLeak.stderr).toContain("server/app/redirect.meta");
+
+    // Clean negative control (.meta + .svg + .js with public URLs MUST pass with exit 0)
+    const clean = runScan(
+      {
+        "server/app/clean.meta": JSON.stringify({status: 200, headers: {"x-nextjs-cache": "HIT"}}),
+        "server/app/clean.svg": `<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[rect{fill:#fff}]]></style><!-- ok --></svg>`,
+      },
+      env,
+    );
+    expect(clean.status).toBe(0);
+  }, 30_000);
+
+  it("CRV-FC9-05 [MEDIUM, inverted POC-FC9-05]: check-bundle-rpc-secrets catches U+000C Form Feed, strict JS NonEscapeCharacter & <script> octal escapes, tab-split %XX, WHATWG \\-as-/, and HTML text-node &amp=", () => {
+    const runScan = makeScannerRunner9();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const heliusHost = ["mainnet", "helius-rpc", "com"].join(".");
+    const secret = "SYNTHETIC_FC9_" + "KEY0123456";
+    const alcEnv = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${secret}`};
+
+    // (a) U+000C Form Feed (&#12; and \u000c) CSS line continuations
+    const ffHtml = runScan(
+      {
+        "server/app/ff.html": `<div style="background:url('https://${alcHost}.com/v\\&#12;2/SYNTHETIC_\\&#12;FC9_KEY0123456')"></div>`,
+      },
+      alcEnv,
+    );
+    expect(ffHtml.status).not.toBe(0);
+    expect(ffHtml.stderr).toContain("server/app/ff.html");
+
+    const ffRsc = runScan(
+      {
+        "server/app/ff.rsc": `1:["$","div",null,{"style":{"backgroundImage":"url('https://${alcHost}.com/v\\\\\\u000c2/SYNTHETIC_\\\\\\u000cFC9_KEY0123456')"}}]`,
+      },
+      alcEnv,
+    );
+    expect(ffRsc.status).not.toBe(0);
+    expect(ffRsc.stderr).toContain("server/app/ff.rsc");
+
+    // (b) Strict JS NonEscapeCharacter (\c, \F, \e) + non-strict <script> octal (\57)
+    const nonEscJs = runScan(
+      {"static/chunks/nonesc.js": `export const u="https://eth-mainnet.g.al\\chemy.com/v2/SYNTHETIC_\\FC9_KEY0123456";`},
+      alcEnv,
+    );
+    expect(nonEscJs.status).not.toBe(0);
+    expect(nonEscJs.stderr).toContain("static/chunks/nonesc.js");
+
+    const nonEscKeyed = runScan({
+      "static/chunks/nonesc-keyed.js": `export const h="https://${heliusHost}/?api-k\\ey=abcdefghijklmnop1234";`,
+    });
+    expect(nonEscKeyed.status).not.toBe(0);
+    expect(nonEscKeyed.stderr).toContain("static/chunks/nonesc-keyed.js");
+
+    const octalHtml = runScan({
+      "server/app/octal.html": `<script>fetch("https://${alcHost}.com\\57v2\\57abcdefghijklmnop1234")</script>`,
+    });
+    expect(octalHtml.status).not.toBe(0);
+    expect(octalHtml.stderr).toContain("server/app/octal.html");
+
+    // (c) Tab-split percent escapes (%6&#9;d in HTML, %5\t4 in JS)
+    const pctTabHtml = runScan({
+      "server/app/pct-tab.html": `<a href="https://eth-mainnet.g.alche%6&#9;dy.com/v2/abcdefghijklmnop1234">x</a>`,
+    });
+    expect(pctTabHtml.status).not.toBe(0);
+    expect(pctTabHtml.stderr).toContain("server/app/pct-tab.html");
+
+    const apiKeyParam = ["api", "key"].join("-");
+    const pctTabJs = runScan(
+      {"static/chunks/pct-tab.js": `fetch("https://${heliusHost}/?${apiKeyParam}=SYN%5\\t4HETIC_FC9_KEY0123456")`},
+      {RPC_PROXY_UPSTREAM_URL: `https://${heliusHost}/?${apiKeyParam}=${secret}`},
+    );
+    expect(pctTabJs.status).not.toBe(0);
+    expect(pctTabJs.stderr).toContain("static/chunks/pct-tab.js");
+
+    // (d) WHATWG \-as-/ URL normalization + HTML text-node legacy &amp=
+    const bsUrl = runScan({
+      "server/app/bs-url.html": `<a href="https://${alcHost}.com\\v2\\abcdefghijklmnop1234">x</a>`,
+    });
+    expect(bsUrl.status).not.toBe(0);
+    expect(bsUrl.stderr).toContain("server/app/bs-url.html");
+
+    const textAmp = runScan(
+      {"server/app/text-amp.html": "<p>TOKEN&amp=FC9SECRET0123456789</p>"},
+      {CRON_SECRET: "TOKEN&=FC9SECRET0123456789"},
+    );
+    expect(textAmp.status).not.toBe(0);
+    expect(textAmp.stderr).toContain("server/app/text-amp.html");
+
+    // Clean negative control MUST pass (exit 0)
+    const clean = runScan(
+      {
+        "static/chunks/clean.js": 'const s="hello\\cworld\\57test";',
+        "server/app/clean.html": '<p>a&amp=b</p><a href="https://example.com\\public">ok</a>',
+      },
+      {...alcEnv, CRON_SECRET: "TOKEN&=FC9SECRET0123456789"},
+    );
+    expect(clean.status).toBe(0);
+  }, 30_000);
+
+  // CRV-FC9-06: the test of the journal's in-memory overlay under failing storage was retired with the
+  // overlay on 6 December 2026. The journal now keeps no record in memory; see baseJournal.test.ts.
+
+  it("CRV-FC9-08 [LOW, inverted POC-FC9-08]: canonical recordFingerprint handles differing key order (trailing composer) and clearBaseBuyPendingEthTx omits ghost dirty when cleared equals stored", () => {
+    const H1 = hex32(0xd1);
+    const H2 = hex32(0xd2);
+
+    // Vector (a): Trailing composer key order MUST match canonical storage record without retaining phantom dirty
+    {
+      const {backing, state} = installFakeStorage9({failSet: true});
+      const canonical = mkBuy9(20, {pendingEthTxHash: H2});
+      backing.set(baseBuyStorageKey(ACCT), JSON.stringify([canonical]));
+      const spreadOrder: BaseBuyJournalRecord = {
+        txHash: canonical.txHash,
+        account: canonical.account,
+        route: canonical.route,
+        amountUsdc: canonical.amountUsdc,
+        expectedBaseShares18: canonical.expectedBaseShares18,
+        returnNativeFeeWei: canonical.returnNativeFeeWei,
+        deadline: canonical.deadline,
+        finality: canonical.finality,
+        createdAt: canonical.createdAt,
+        composer: canonical.composer,
+        pendingEthTxHash: H1,
+      };
+      saveBaseBuyRecord(spreadOrder);
+      clearBaseBuyPendingEthTx(ACCT, canonical.txHash, H1);
+      backing.set(baseBuyStorageKey(ACCT), JSON.stringify([]));
+      state.failSet = false;
+      expect(loadBaseBuyRecords(ACCT)).toEqual([]);
+    }
+
+    // Vector (b): Quota-failed clear producing cleared === stored MUST NOT write ghost dirty
+    {
+      const {backing, state} = installFakeStorage9({failSet: true});
+      const base = mkBuy9(21);
+      backing.set(baseBuyStorageKey(ACCT), JSON.stringify([base]));
+      saveBaseBuyRecord(mkBuy9(21, {pendingEthTxHash: H1}));
+      clearBaseBuyPendingEthTx(ACCT, base.txHash, H1);
+      backing.set(baseBuyStorageKey(ACCT), JSON.stringify([]));
+      state.failSet = false;
+      expect(loadBaseBuyRecords(ACCT)).toEqual([]);
+    }
+  });
+
+  it("CRV-FC9-09 [LOW, inverted POC-FC9-09]: check-bundle-rpc-secrets decodes BOM-marked UTF-16LE and UTF-16BE SVG/XHTML payloads cleanly", () => {
+    const runScan = makeScannerRunner9();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const secret = "SYNTHETIC_FC9_" + "UTF16KEY0123";
+    const secretUrl = `https://${alcHost}.com/v2/${secret}`;
+    const env = {RPC_PROXY_UPSTREAM_URL: secretUrl};
+    const svgText = `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(${secretUrl})}</style></svg>`;
+
+    const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svgText, "utf16le")]);
+    const resLe = runScan({"server/app/utf16le.svg": utf16le}, env);
+    expect(resLe.status).not.toBe(0);
+    expect(resLe.stderr).toContain("server/app/utf16le.svg");
+
+    const xhtmlText = `<html xmlns="http://www.w3.org/1999/xhtml"><style>body{background:url(${secretUrl})}</style></html>`;
+    const leBody = Buffer.from(xhtmlText, "utf16le");
+    const beBody = Buffer.allocUnsafe(leBody.length);
+    for (let i = 0; i < leBody.length; i += 2) {
+      beBody[i] = leBody[i + 1]!;
+      beBody[i + 1] = leBody[i]!;
+    }
+    const utf16be = Buffer.concat([Buffer.from([0xfe, 0xff]), beBody]);
+    const resBe = runScan({"server/app/utf16be.xhtml": utf16be}, env);
+    expect(resBe.status).not.toBe(0);
+    expect(resBe.stderr).toContain("server/app/utf16be.xhtml");
+
+    // Clean UTF-16LE SVG negative control MUST pass (exit 0)
+    const cleanSvg = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`;
+    const cleanLe = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(cleanSvg, "utf16le")]);
+    expect(runScan({"server/app/clean-utf16.svg": cleanLe}, env).status).toBe(0);
+  }, 30_000);
+
+  it("CRV-FC9-ADV [internal adversarial catches, scanner 1-8]: XML single-pass CDATA/comments/PI, Pass-1 WHATWG \\-as-/, NonEscape+CSS, \\8/\\9, entity->JS->CSS, WHATWG URL :443/dot/IDNA, and linear <style> ReDoS immunity", () => {
+    // The journal cases F5-F9 of this test exercised the in-memory overlay and were retired with it
+    // on 6 December 2026; see baseJournal.test.ts.
+    // Scanner Adversarial 1-8 (single-pass XML CDATA/comments/PI, Pass-1 WHATWG \-as-/, NonEscape+CSS, \8/\9, entity->JS->CSS, :443/dot/IDNA, <style> ReDoS)
+    const runScan = makeScannerRunner9();
+    const alcHost = ["eth-mainnet", "g", "alchemy"].join(".");
+    const heliusHost = ["mainnet", "helius-rpc", "com"].join(".");
+    const infHost = ["mainnet", "infura", "io"].join(".");
+    const apiKeyParam = ["api", "key"].join("-");
+    const secret = "SYNTHETIC_FC9_" + "KEY0123456";
+    const alcEnv = {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/${secret}`};
+
+    // 1A + 1B + 2: Desynced XML CDATA/comments and XML Processing Instructions <?p?>
+    for (const [rel, body, env] of [
+      [
+        "server/app/p1a.svg",
+        `<svg xmlns="http://www.w3.org/2000/svg"><style><!-- <![CDATA[ -->rect{fill:url(https://${alcHost}.com/v<![CDATA[2/SYNTHETIC_]]><!-- <![CDATA[ --><![CDATA[FC9_KEY0123456]]>)}</style></svg>`,
+        alcEnv,
+      ],
+      [
+        "server/app/p1b.svg",
+        `<svg xmlns="http://www.w3.org/2000/svg"><script><![CDATA[const a="<!--";]]>fetch("https://${heliusHost}/?${apiKeyParam}=SYNTHETIC_<!--x-->FC9_KEY0123456")</script></svg>`,
+        {RPC_PROXY_UPSTREAM_URL: `https://${heliusHost}/?${apiKeyParam}=${secret}`},
+      ],
+      [
+        "server/app/p2.svg",
+        `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(https://${alcHost}.com/v<?p?>2/SYNTHETIC_<?p?>FC9_KEY0123456)}</style></svg>`,
+        alcEnv,
+      ],
+      // 3A + 3B + 3D: Pass-1 WHATWG \-as-/ in JS, .meta, and .css before Pass-2 \v / hex over-decode
+      [
+        "static/chunks/p3a-bs.js",
+        `fetch("https://${alcHost}.com\\\\v2\\\\SYNTHETIC_FC9_KEY0123456");`,
+        {},
+      ],
+      [
+        "server/app/p3b.meta",
+        JSON.stringify({status: 307, headers: {location: `https://${alcHost}.com\\v2\\b0123456789abcdef`}}),
+        {},
+      ],
+      [
+        "static/css/p3d.css",
+        `.a{background:url("https://${infHost}\\5c v3\\5c 01234567\\38 9abcdef0123456789abcdef")}`,
+        {RPC_PROXY_UPSTREAM_URL: `https://${infHost}/v3/0123456789abcdef0123456789abcdef`},
+      ],
+      // 4A + 4B + 4C: JS NonEscapeCharacter + octal -> CSS escapes
+      [
+        "static/chunks/p4a.js",
+        `export const x={style:{backgroundImage:"url(https://eth-mainnet.g.al\\chemy.com\\\\2f v2\\\\2f SYNTHETI\\C_\\\\46 C9_KEY0123456)"}};`,
+        alcEnv,
+      ],
+      [
+        "server/app/p4b.html",
+        `<script>document.body.style.backgroundImage="url(https://${alcHost}.com\\1342f v2\\1342f SYNTHETIC_\\13446 C9_KEY0123456)"</script>`,
+        alcEnv,
+      ],
+      [
+        "server/app/p4c.html",
+        `<script>document.body.style.backgroundImage="url('https://${alcHost}.com/v\\\\\\0142/SYNTHETIC_\\\\\\014FC9_KEY0123456')"</script>`,
+        alcEnv,
+      ],
+      // 5: Non-strict NonOctalDecimalEscapeSequence (\8, \9)
+      [
+        "server/app/p5.html",
+        `<script>fetch("https://${heliusHost}/?${apiKeyParam}=abcdefgh\\8ijklmnop")</script>`,
+        {RPC_PROXY_UPSTREAM_URL: `https://${heliusHost}/?${apiKeyParam}=abcdefgh8ijklmnop`},
+      ],
+      // 6: Entity-decoded JS -> CSS chain (&#92;x5cv)
+      [
+        "server/app/p6.svg",
+        `<svg xmlns="http://www.w3.org/2000/svg"><script>document.body.style.backgroundImage="url('https://${alcHost}.com/&#92;x5cv2/abcdefgh&#92;x5cvijklmnop')"</script></svg>`,
+        {RPC_PROXY_UPSTREAM_URL: `https://${alcHost}.com/v2/abcdefghvijklmnop`},
+      ],
+      // 7: WHATWG URL normalizations (:443, empty :, /./, IDNA \u3002 & fullwidth \uff41)
+      [
+        "static/chunks/p7-port.js",
+        `fetch("https://${alcHost}.com:443/v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+      [
+        "static/chunks/p7-dot.js",
+        `fetch("https://${alcHost}.com/./v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+      [
+        "static/chunks/p7-idna.js",
+        `fetch("https://${["eth-mainnet", "g"].join(".")}.\\uff41lchemy\\u3002com/v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+      // Round-2 NEW-1 & NEW-2: unclosed <? / <!-- attribute before <svg><style><![CDATA[...]]> + protocol-relative URLs
+      [
+        "server/app/n1a.html",
+        `<div data-x="<?"></div><svg><style><![CDATA[rect{fill:url(https://${alcHost}.com/v]]><![CDATA[2/SYNTHETIC_]]><![CDATA[FC9_KEY0123456)}]]></style></svg>`,
+        alcEnv,
+      ],
+      [
+        "server/app/n1b.html",
+        `<div data-x="<!--"></div><svg><style><![CDATA[rect{fill:url(https://${alcHost}.com/v]]><![CDATA[2/SYNTHETIC_]]><![CDATA[FC9_KEY0123456)}]]></style></svg>`,
+        alcEnv,
+      ],
+      [
+        "static/chunks/n2-proto-port.js",
+        `fetch("//${alcHost}.com:443/v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+      [
+        "static/chunks/n2-proto-dot.js",
+        `fetch("//${alcHost}.com/./v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+      [
+        "static/chunks/n2-proto-idna.js",
+        `fetch("//${alcHost}\\u3002com/v2/abcdefghijklmnop1234");`,
+        {},
+      ],
+    ] as const) {
+      const res = runScan({[rel]: body}, env);
+      expect(res.status, `expected ${rel} to fail scan`).not.toBe(0);
+      expect(res.stderr).toContain(rel);
+    }
+
+    // 8 + NEW-1 perf: Linear O(N) <style and <!--x--> ReDoS immunity (20,000 tokens MUST complete fast & exit 0!)
+    const t0 = Date.now();
+    const redosRes = runScan({
+      "server/app/redos.html": "<style ".repeat(20_000),
+      "server/app/redos-comments.html": "<!--x-->".repeat(20_000),
+    });
+    expect(redosRes.status).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  }, 60_000);
 });

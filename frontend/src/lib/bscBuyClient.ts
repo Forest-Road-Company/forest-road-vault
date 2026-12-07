@@ -113,7 +113,13 @@ export function bscWalletPort(provider:BscProvider,account:Address,asset:keyof t
           const [head,block]=await Promise.all([source.getBlockNumber({cacheTime:0}),source.getBlock({blockNumber:receipt.blockNumber})]);
           if(block.number!==receipt.blockNumber)throw new ApprovalIntegrityError("The approval block number does not match its receipt.");
           consecutiveErrors=0;
-          if(block.hash===receipt.blockHash && head>=receipt.blockNumber+19n)return receipt.status==="success";
+          const sameBlockHash =
+            typeof block.hash === "string" &&
+            /^0x[0-9a-fA-F]{64}$/.test(block.hash) &&
+            typeof receipt.blockHash === "string" &&
+            /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
+            block.hash.toLowerCase() === receipt.blockHash.toLowerCase();
+          if(sameBlockHash && head>=receipt.blockNumber+19n && (receipt.status==="success" || receipt.status==="reverted"))return receipt.status==="success";
         }catch(error){
           if(error instanceof ApprovalIntegrityError)throw error;
           if(error instanceof TransactionReceiptNotFoundError){

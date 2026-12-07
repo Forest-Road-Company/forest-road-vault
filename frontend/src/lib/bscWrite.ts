@@ -46,14 +46,18 @@ export async function assertBscAligned(provider: BscProvider, read: Pick<PublicC
 }
 
 /** eth_call from the account; a revert throws with its data intact so callers can decode it. */
-export async function simulateBscCall(read: Pick<PublicClient, "call">, account: Address, call: BscCall): Promise<Hex> {
-  const result = await read.call({account, to: call.to, data: call.data, value: call.value});
-  // CRV-FC4-04: Match baseWallet.ts strict-hex validation; never coerce null/undefined to "0x" or return odd-length hex.
-  const data = result?.data;
-  if (typeof data !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(data)) {
+export async function simulateBscCall(read: Pick<PublicClient, "request">, account: Address, call: BscCall): Promise<Hex> {
+  // CRV-FC5-01: Call raw `eth_call` via `read.request` (matching `baseWallet.ts:simulateBaseCall`) instead of
+  // high-level `read.call()`, because viem's `PublicClient.call()` maps canonical void return `"0x"` to
+  // `{ data: undefined }`, which would break void-returning BNB Chain writes (`supplyCollateral`, `withdrawCollateral`, `approve`).
+  const raw = await read.request({
+    method: "eth_call",
+    params: [{from: account, to: call.to, data: call.data, value: toHex(call.value)}, "latest"],
+  } as never);
+  if (typeof raw !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(raw)) {
     throw new Error("BNB Chain simulation returned a malformed response. No wallet request was opened.");
   }
-  return data as Hex;
+  return raw as Hex;
 }
 
 /** Exactly one wallet method; an ambiguous broadcast stays unknown rather than being retried. */
@@ -88,10 +92,13 @@ export async function waitBscReceipt(read: Pick<PublicClient, "getChainId" | "ge
       if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new ReceiptIntegrityError("The receipt does not match the requested transaction.");
       const [head, block] = await Promise.all([read.getBlockNumber({cacheTime: 0}), read.getBlock({blockNumber: receipt.blockNumber})]);
       if (signal?.aborted) throw new Error("Receipt polling aborted.");
+      if (block.number !== receipt.blockNumber) throw new ReceiptIntegrityError("The receipt block number does not match its block.");
       consecutiveErrors = 0;
       const sameBlockHash =
         typeof block.hash === "string" &&
+        /^0x[0-9a-fA-F]{64}$/.test(block.hash) &&
         typeof receipt.blockHash === "string" &&
+        /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
         block.hash.toLowerCase() === receipt.blockHash.toLowerCase();
       if (sameBlockHash && head + 1n >= receipt.blockNumber + confirmations && (receipt.status === "success" || receipt.status === "reverted")) return receipt.status;
     } catch (error) {

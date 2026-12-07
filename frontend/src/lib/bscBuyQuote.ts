@@ -1,7 +1,8 @@
 /** Two-chain read-only quote preparation. All amounts are integers in explicitly named units. */
 import {keccak256, parseAbi, zeroAddress, type Abi, type Address, type Hex} from "viem";
 import {configuredPrimaryPolicyHash,primaryUsdcMinimum} from "./bscPrimaryPolicy";
-import {BRIDGE_VIEW_ABI, bridgeContext, sourceAsset, sourceAmountStep, TESTNET_PROTOCOL_ROLES, STARGATE_ABI, address, bindingId, bscShares, buyPayload, depositPayload, executorOptions, minimumShares, plainSend, recipientWord, roundedShares, uint, type BscAsset, type BridgeBindings, type BuyRoute, type SendParam} from "./bscBridge";
+import {BRIDGE_VIEW_ABI, MAINNET_VAULT_PROXY_CODE_HASH, bridgeContext, sourceAsset, sourceAmountStep, TESTNET_PROTOCOL_ROLES, STARGATE_ABI, address, bindingId, bscShares, buyPayload, depositPayload, executorOptions, minimumShares, plainSend, recipientWord, roundedShares, uint, type BscAsset, type BridgeBindings, type BuyRoute, type SendParam} from "./bscBridge";
+import {isValidSharePriceUsd18, normalizeTo18} from "./chainSmartRouter";
 
 export type BridgeHead = {number: bigint; hash: Hex; timestamp: bigint};
 export interface BridgeReader {
@@ -95,11 +96,48 @@ export function assertCurrentQuote(q: BscBuyQuote, b: BridgeBindings, input: Buy
   const primary=input.route==="mint";
   if(primary)requireThat(q.primaryPolicyHash===configuredPrimaryPolicyHash(),"The primary mint deployment changed.");
   const p = {...plainSend(bridge.ethereumEid,primary?b.depositComposer:b.buyComposer,q.amountIn,q.sourceMinimum),composeMsg:primary?depositPayload(input.account,q.minimumShares,primaryUsdcMinimum(q.quotedUsdc,input.slippageBps)):buyPayload(q.routeId,input.account,q.minimumShares),extraOptions:executorOptions(q.composeValueWei)};
+  const MAX_BSC_BUY_NATIVE_FEE_WEI = 500_000_000_000_000_000n;
+  // CRV-FC6-04: Permit bounded Stargate V2 positive rebalance rewards (<= +2%) while keeping
+  // the strict >= 97% source delivery floor and exact shared-decimal rounding invariant.
+  requireThat(
+    q.sourceMinimum > 0n &&
+      q.sourceMinimum <= (q.amountIn * 10_200n) / 10_000n &&
+      q.sourceMinimum >= (q.amountIn * 9_700n) / 10_000n &&
+      q.amountArrivingEthereum * sourceAmountStep(input.asset) === q.sourceMinimum,
+    "Invalid bridge amount quote.",
+  );
+  // CRV-FC5-03: Anchor `quotedUsdc` to `amountArrivingEthereum` across ALL routes (`direct`, `stake`, `mint`)
+  // so lockstep spoofing of `quotedUsdc` and `expectedBscShares` cannot bypass smart-router or slippage checks.
+  if (input.asset === "USDC") {
+    requireThat(q.quotedUsdc === q.amountArrivingEthereum, "Invalid bridge amount quote.");
+  } else {
+    requireThat(
+      q.quotedUsdc >= (q.amountArrivingEthereum * 9_950n) / 10_000n &&
+        q.quotedUsdc <= (q.amountArrivingEthereum * 10_200n) / 10_000n,
+      "The USDT conversion is outside its approved bounds.",
+    );
+  }
   requireThat(q.routeId === (primary?0n:uint(input.route === "direct" ? b.directRouteId : b.stakeRouteId,"route")) &&
-    q.amountIn === input.amount / bridge.sourceDust * bridge.sourceDust && q.nativeFee > 0n &&
+    q.amountIn === input.amount / bridge.sourceDust * bridge.sourceDust &&
+    q.nativeFee > 0n && q.nativeFee <= MAX_BSC_BUY_NATIVE_FEE_WEI &&
     q.minimumBscShares === bscShares(q.minimumShares) && q.expectedBscShares === bscShares(q.expectedShares) &&
     (["dstEid","to","amountLD","minAmountLD","extraOptions","composeMsg","oftCmd"] as const).every(k=>q.send[k]===p[k]),
   "The prepared bridge transaction does not match the reviewed quote.");
+  // CRV-FC6-09: Enforce the sUSDfr NAV corridor directly in library `assertCurrentQuote` so direct
+  // callers (e.g., `bscBuyWallet.ts`) also reject extreme spoofed `expectedShares`.
+  const inputDecimals = sourceAsset(input.asset).decimals;
+  const inputUsd18 = normalizeTo18(q.amountIn, inputDecimals);
+  const impliedFromQuotedUsdc =
+    q.expectedBscShares > 0n ? (q.quotedUsdc * 10n ** 30n) / q.expectedBscShares : 0n;
+  const impliedFromAmountIn =
+    q.expectedBscShares > 0n ? (inputUsd18 * 10n ** 18n) / q.expectedBscShares : 0n;
+  requireThat(
+    q.expectedShares > 0n &&
+      q.expectedBscShares > 0n &&
+      isValidSharePriceUsd18(impliedFromQuotedUsdc) &&
+      isValidSharePriceUsd18(impliedFromAmountIn),
+    "The bridge quote share price is outside acceptable NAV bounds.",
+  );
 }
 
 export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: BridgeReader, bsc: BridgeReader, clock = Date.now): Promise<BscBuyQuote> {
@@ -124,6 +162,14 @@ export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: Bri
     const code = await eth.code(bridge[name], e.number);
     requireThat(code && code !== '0x' && same(keccak256(code), b.protocolCodeHashes![name]), `Runtime identity changed: ${name}.`);
   }));
+  else {
+    // CRV-FC5-11: Verify Ethereum mainnet sUSDfr Vault proxy runtime codehash (parity with prepareBaseCctpBuyQuote & prepareRedeemQuote).
+    const vaultCode = await eth.code(bridge.vault, e.number);
+    requireThat(
+      vaultCode && vaultCode !== "0x" && same(keccak256(vaultCode), MAINNET_VAULT_PROXY_CODE_HASH),
+      "Runtime identity changed: vault.",
+    );
+  }
   const asset = sourceAsset(input.asset);
   const target = input.route === "direct" ? b.directRoute : b.stakeRoute;
   const routeId = BigInt(input.route === "direct" ? b.directRouteId : b.stakeRouteId);
@@ -231,10 +277,6 @@ export function parseBuyQuote(value: unknown, bindings: BridgeBindings, input: B
   const q:BscBuyQuote={...amounts,...(input.route==="mint"?{primaryPolicyHash:configuredPrimaryPolicyHash()}:{}),version:1,binding:v.binding as Hex,account:address(v.account),asset:input.asset,route:input.route,createdAt:v.createdAt as number,expiresAt:v.expiresAt as number,ethereumBlock:parseHead(v.ethereumBlock),bscBlock:parseHead(v.bscBlock),send};
   if(input.route==="mint")requireThat(v.primaryPolicyHash===q.primaryPolicyHash,"Invalid primary policy identity.");
   requireThat(q.amountIn>0n && q.sourceMinimum>0n && q.quotedUsdc>0n && q.sourceDustRemainder===input.amount-q.amountIn && q.amountArrivingEthereum*sourceAmountStep(input.asset)===q.sourceMinimum,"Invalid bridge amount quote.");
-  // Corrovera BP-W1-02: a USDC mint converts nothing, so its quoted USDC is exactly what arrives; the mint's USDC minimum
-  // follows from it. For a USDT mint, enforce the 99.50% USDT->USDC conversion floor (CRV-WEB-23).
-  if(input.route==="mint" && input.asset==="USDC")requireThat(q.quotedUsdc===q.amountArrivingEthereum,"Invalid bridge amount quote.");
-  if(input.route==="mint" && input.asset==="USDT")requireThat(q.quotedUsdc>=q.amountArrivingEthereum*9950n/10_000n,"The USDT conversion is below its approved floor.");
   assertCurrentQuote(q,bindings,input,requestedAt!==null?{requestedAt,now}:undefined);
   if(requestedAt!==null){
     requireThat(Number.isSafeInteger(requestedAt) && v.validUntil===undefined,"Invalid quote times or deployment.");

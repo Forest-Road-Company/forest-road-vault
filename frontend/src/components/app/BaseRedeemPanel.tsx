@@ -15,6 +15,7 @@ import {
 } from "@/lib/baseBridge";
 import {baseRedeemBuildEnabled} from "@/lib/multichainFlags";
 import {
+  assertBaseJournalWritable,
   baseRedeemStorageKey,
   loadBaseRedeemRecords,
   removeBaseRedeemRecord,
@@ -67,6 +68,7 @@ import {
   type CurveSwapQuote,
 } from "@/lib/curvePoolQuote";
 import {BaseRedeemTracker} from "./BaseCctpTrackers";
+import {BaseJournalUnsavedNotice} from "./BaseJournalUnsavedNotice";
 import {SmartRouteComparison} from "./SmartRouteComparison";
 import {BaseStatusLine, useBaseWriteFlow} from "./useBaseWriteFlow";
 import {useReportBusy} from "./useReportBusy";
@@ -174,7 +176,6 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const requestKey = allowed && active ? "redeem:active" : null;
   const id = useId();
   const {address: owner, chainId, connector} = useAccount();
-  const flow = useBaseWriteFlow(owner, chainId);
   const [trackerBusy, setTrackerBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RedeemApiResult | null>(null);
@@ -197,13 +198,22 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const submittingRef = useRef(false);
   const submitGenRef = useRef(0);
   const ownerRef = useRef(owner);
+  const activeRef = useRef(active);
+  const readyRef = useRef(false);
+
+  const current = requestKey !== null && result?.key === requestKey ? result : null;
+  const ready = current?.status === "ready" ? current : null;
+  const curveEnabled = Boolean(ready?.curve);
+  const venueScope = `${Boolean(ready)}:${curveEnabled}`;
+  const flow = useBaseWriteFlow(owner, chainId, venueScope);
 
   const busy = flow.busy || submitting || trackerBusy;
   useReportBusy(busy, onBusyChange);
 
-  // Clear stale quotes, in-flight quote spinner, acknowledgements, and errors whenever connected wallet, chain, or active tab changes.
+  // Clear stale quotes, in-flight quote spinner, acknowledgements, and errors whenever connected wallet, chain, venue flags, or active tab changes.
   const walletScope = `${owner?.toLowerCase() ?? ""}:${chainId ?? ""}`;
   const [prevWalletScope, setPrevWalletScope] = useState(walletScope);
+  const [prevVenueScope, setPrevVenueScope] = useState(venueScope);
   const [prevOwner, setPrevOwner] = useState(owner?.toLowerCase() ?? "");
   const [prevActive, setPrevActive] = useState(active);
   if (prevWalletScope !== walletScope) {
@@ -216,19 +226,43 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
     setTermsAccepted(false);
     setFreezeAccepted(false);
   }
+  if (prevVenueScope !== venueScope) {
+    setPrevVenueScope(venueScope);
+    setSubmitting(false);
+    setQuoting(false);
+    setSmart(null);
+    setSelectedVenue(null);
+    setTermsAccepted(false);
+    setFreezeAccepted(false);
+  }
   if (prevOwner !== (owner?.toLowerCase() ?? "")) {
     setPrevOwner(owner?.toLowerCase() ?? "");
   }
   if (prevActive !== active) {
     setPrevActive(active);
-    if (!active) setQuoting(false);
+    if (!active) {
+      setSubmitting(false);
+      setQuoting(false);
+    }
   }
   useEffect(() => {
+    activeRef.current = active;
     if (!active) {
       generation.current++;
+      submitGenRef.current++;
+      submittingRef.current = false;
       quoteAbortRef.current?.abort();
     }
   }, [active]);
+  useEffect(() => {
+    readyRef.current = Boolean(ready);
+  }, [ready]);
+  useEffect(() => {
+    generation.current++;
+    submitGenRef.current++;
+    submittingRef.current = false;
+    quoteAbortRef.current?.abort();
+  }, [venueScope]);
   useEffect(() => {
     generation.current++;
     submitGenRef.current++;
@@ -246,7 +280,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
     const loadFromStorageEvent = (event: StorageEvent) => {
       if (!owner || !expectedStorageKey) return;
       if (event.key !== null && event.key !== expectedStorageKey) return;
-      setRecords(loadBaseRedeemRecords(owner, {fromStorageEvent: true}));
+      setRecords(loadBaseRedeemRecords(owner));
     };
     const onLocalChange = (event: Event) => {
       if (!owner) return;
@@ -311,9 +345,6 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
     };
   }, [active, smart]);
-
-  const current = requestKey !== null && result?.key === requestKey ? result : null;
-  const ready = current?.status === "ready" ? current : null;
 
   // Read Base sUSDfr balance via `/api/base/read` (works identically on WalletConnect & injected wallets).
   const balanceKey =
@@ -487,24 +518,29 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
       if (redeem && !redeem.parMeetsFloor) {
         redeemWarnings.push("Estimated 1:1 receipt after max CCTP fee is below your chosen minimum floor.");
       }
+      // CRV-FC5-06: omit disabled `curve` key from `verified` so disabled Curve routes cannot be injected or ranked.
       const ranking = reconcileSmartRouteRanking(
         wireRanking,
         {
-          curve: curve
+          ...(curveEnabled
             ? {
-                expectedOut: curve.expectedOut,
-                minOut: curve.minOut,
-                outputDecimals: curve.tokenOutDecimals,
-                outputSymbol: curve.tokenOutSymbol,
-                nativeFeeWei: 0n,
-                nativeSymbol: "ETH",
-                grossOutUsd18: normalizeTo18(curve.expectedOut, BASE_BRIDGE.usdcDecimals),
-                feeUsd18: 0n,
-                priceImpactBps: curve.priceImpactBps,
-                poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
-                depthUtilizationBps: curve.depthUtilizationBps,
+                curve: curve
+                  ? {
+                      expectedOut: curve.expectedOut,
+                      minOut: curve.minOut,
+                      outputDecimals: curve.tokenOutDecimals,
+                      outputSymbol: curve.tokenOutSymbol,
+                      nativeFeeWei: 0n,
+                      nativeSymbol: "ETH",
+                      grossOutUsd18: normalizeTo18(curve.expectedOut, BASE_BRIDGE.usdcDecimals),
+                      feeUsd18: 0n,
+                      priceImpactBps: curve.priceImpactBps,
+                      poolLiquidityUsd18: curve.poolOutLiquidityUsd18,
+                      depthUtilizationBps: curve.depthUtilizationBps,
+                    }
+                  : null,
               }
-            : null,
+            : {}),
           redeem: redeem
             ? {
                 expectedOut: redeem.parReceiptUsdc,
@@ -549,7 +585,13 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
   const matchesOwner = Boolean(owner && smart && smart.account === owner.toLowerCase());
   const clockMs = now ?? 0;
   const activeCurve =
-    matchesOwner && smart && selectedVenue === "curve" && smart.curve && smart.curve.validUntil !== undefined && clockMs < smart.curve.validUntil
+    curveEnabled &&
+    matchesOwner &&
+    smart &&
+    selectedVenue === "curve" &&
+    smart.curve &&
+    smart.curve.validUntil !== undefined &&
+    clockMs < smart.curve.validUntil
       ? smart.curve
       : null;
   const activeRedeem =
@@ -568,7 +610,15 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
     const account = owner;
     const submitGen = ++submitGenRef.current;
     const isCurrentOwner = () =>
-      ownerRef.current?.toLowerCase() === account.toLowerCase() && submitGenRef.current === submitGen;
+      activeRef.current &&
+      readyRef.current &&
+      ownerRef.current?.toLowerCase() === account.toLowerCase() &&
+      submitGenRef.current === submitGen;
+    const assertCurrentSubmission = () => {
+      if (!isCurrentOwner()) {
+        throw new Error("Selected venue or wallet configuration changed before signing.");
+      }
+    };
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -613,6 +663,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
               account,
               provider: p,
               checkResult: assertErc20ApproveResult,
+              assertBeforeWallet: assertCurrentSubmission,
             });
             if (!approveHash || !isCurrentOwner()) return;
           }
@@ -623,6 +674,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
             provider: p,
             checkResult: (simData) => assertCurveExchangeResult(simData, q.minOut),
             assertBeforeWallet: () => {
+              assertCurrentSubmission();
               assertCurveSwapQuote(q, expectedCurve, {
                 account,
                 direction: "sell",
@@ -644,6 +696,8 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
           const q = activeRedeem;
           assertBaseRedeemQuote(q, ready.composer, smart.input);
           assertBaseQuoteLive(q.validUntil, Date.now());
+          // A redemption this browser cannot record is not started (baseJournal storage rule).
+          assertBaseJournalWritable("redeem", account);
           const [shareBal, ethBal] = await Promise.all([
             readBaseTokenBalance(ready.bindings.oft, account),
             readBaseNativeBalance(account),
@@ -702,8 +756,10 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
               }
             },
             assertBeforeWallet: () => {
+              assertCurrentSubmission();
               assertBaseRedeemQuote(q, ready.composer, smart.input!);
               assertBaseQuoteLive(q.validUntil, Date.now());
+              assertBaseJournalWritable("redeem", account);
             },
             onSubmitted: persistRedeem,
             onReverted: (txHash) => {
@@ -967,6 +1023,7 @@ export function BaseRedeemPanel({active, onBusyChange}: {active: boolean; onBusy
         </>
       ) : null}
 
+      {owner ? <BaseJournalUnsavedNotice owner={owner} kind="redeem" /> : null}
       {owner ? (
         <BaseRedeemTracker
           owner={owner}

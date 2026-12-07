@@ -32,13 +32,14 @@ function harness(script: Script = {}) {
       if (method === "eth_chainId") return "0x38";
       if (method === "eth_blockNumber") return script.head ?? "0x64";
       if (method === "eth_getBlockByNumber") return {hash: HASH};
+      if (method === "eth_call") return (await read.call()).data;
       throw new Error(`unexpected read ${method}`);
     }),
-    call: vi.fn(async () => {log.push("read:eth_call"); return script.simulate ? script.simulate() : {data: "0x01" as Hex};}),
+    call: vi.fn(async () => (script.simulate ? script.simulate() : {data: "0x01" as Hex})),
     getChainId: vi.fn(async () => {log.push("read:receipt-chain"); return 56;}),
     getTransactionReceipt: vi.fn(async () => {log.push("read:receipt"); return script.receipt ? script.receipt() : {transactionHash: TX, blockNumber: 100n, blockHash: HASH, status: "success"};}),
     getBlockNumber: vi.fn(async () => 110n),
-    getBlock: vi.fn(async () => ({hash: HASH})),
+    getBlock: vi.fn(async () => ({number: 100n, hash: HASH})),
   };
   const params = (over: Partial<BscRunParams> = {}): BscRunParams => ({
     call: {to: TARGET, data: "0x1234", value: 255n}, account: ACCOUNT, provider, read: read as never,
