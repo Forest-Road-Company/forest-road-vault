@@ -1343,3 +1343,108 @@ describe("the response size budget (a Vercel Function body is capped at 4.5 MB)"
     ).not.toBeNull();
   });
 });
+
+describe("secondary RPC failover (RPC_PROXY_FALLBACK_URL)", () => {
+  const FALLBACK_KEY = "FALLBACKKEYzyxwvutsrqpon9876543210";
+  const FALLBACK_HOST = "fallback-rpc.test.invalid";
+  const FALLBACK = `https://${FALLBACK_HOST}/v3/${FALLBACK_KEY}`;
+
+  it("fails over to distinct-origin RPC_PROXY_FALLBACK_URL on primary 429/503 and enters primary cooldown", async () => {
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", FALLBACK);
+    const hits: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      hits.push(url);
+      const payload = JSON.parse(String(init?.body)) as {id: number; method: string};
+      if (url === UPSTREAM) {
+        if (payload.method === "eth_chainId") return jsonResponse({jsonrpc: "2.0", id: payload.id, result: SEPOLIA});
+        return jsonResponse({error: {code: 429, message: `limited ${KEY}`}}, 429);
+      }
+      if (url === FALLBACK) {
+        const result = payload.method === "eth_chainId" ? SEPOLIA : "0x1234";
+        return jsonResponse({jsonrpc: "2.0", id: payload.id, result});
+      }
+      throw new Error("unexpected_url");
+    });
+
+    const first = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x1234"});
+    expect(first.text).not.toContain(FALLBACK_KEY);
+    expect(first.text).not.toContain(KEY);
+    expect(errorLog).toHaveBeenCalledWith("rpc.proxy upstream_failover_to_fallback");
+
+    // Next request within cooldown routes directly to fallback without hitting primary again.
+    hits.length = 0;
+    const second = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x1234"});
+    expect(hits).toEqual([FALLBACK]);
+  });
+
+  it("fails closed on primary chain mismatch and does not mask it with fallback", async () => {
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", FALLBACK);
+    const hits: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      hits.push(url);
+      const payload = JSON.parse(String(init?.body)) as {id: number; method: string};
+      const chain = url === UPSTREAM ? "0x1" : SEPOLIA;
+      return jsonResponse({jsonrpc: "2.0", id: payload.id, result: chain});
+    });
+
+    const answer = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(answer.status).toBe(503);
+    expect(hits).toEqual([UPSTREAM]);
+  });
+
+  it("refuses a wrong-chain fallback cleanly and never leaks fallback secrets", async () => {
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", FALLBACK);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const payload = JSON.parse(String(init?.body)) as {id: number; method: string};
+      if (url === UPSTREAM) {
+        if (payload.method === "eth_chainId") return jsonResponse({jsonrpc: "2.0", id: payload.id, result: SEPOLIA});
+        return jsonResponse({error: {message: "down"}}, 503);
+      }
+      return jsonResponse({jsonrpc: "2.0", id: payload.id, result: "0x1"});
+    });
+
+    const answer = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(answer.status).toBe(503);
+    expect(answer.text).not.toContain(FALLBACK_KEY);
+    expect(everythingLogged()).not.toContain(FALLBACK_KEY);
+  });
+
+  it("ignores same-origin or non-HTTPS RPC_PROXY_FALLBACK_URL without breaking primary", async () => {
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", `https://${UPSTREAM_HOST}/v2/OTHERKEY0123456789`);
+    const answer = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(answer.status).toBe(200);
+    expect(errorLog).toHaveBeenCalledWith("rpc.proxy fallback_upstream_same_origin");
+
+    resetRpcProxyStateForTests();
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", "http://insecure-fallback.test.invalid/v3/KEY01234567890");
+    const second = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(second.status).toBe(200);
+    expect(errorLog).toHaveBeenCalledWith("rpc.proxy fallback_upstream_invalid");
+  });
+
+  it("redacts echoed fallback secrets with a fixed 502", async () => {
+    vi.stubEnv("RPC_PROXY_FALLBACK_URL", FALLBACK);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const payload = JSON.parse(String(init?.body)) as {id: number; method: string};
+      if (url === UPSTREAM) {
+        if (payload.method === "eth_chainId") return jsonResponse({jsonrpc: "2.0", id: payload.id, result: SEPOLIA});
+        return jsonResponse({error: {message: "down"}}, 503);
+      }
+      if (payload.method === "eth_chainId") return jsonResponse({jsonrpc: "2.0", id: payload.id, result: SEPOLIA});
+      return jsonResponse({jsonrpc: "2.0", id: payload.id, error: {code: -32000, message: `bad ${FALLBACK_KEY}`}});
+    });
+
+    const answer = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(answer.status).toBe(502);
+    expect(answer.text).not.toContain(FALLBACK_KEY);
+    expect(everythingLogged()).not.toContain(FALLBACK_KEY);
+  });
+});

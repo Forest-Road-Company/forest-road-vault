@@ -152,6 +152,7 @@ for (const chain of Object.values(viemChains)) {
 for (const envName of [
   "NEXT_PUBLIC_RPC_URL",
   "RPC_PROXY_UPSTREAM_URL",
+  "RPC_PROXY_FALLBACK_URL",
   "ETHEREUM_ARCHIVE_RPC_URL",
   "BASE_RPC_URL",
   "BASE_ETHEREUM_RPC_URL",

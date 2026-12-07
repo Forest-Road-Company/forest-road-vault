@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 7 December 2026 Website `/api/rpc` Secondary RPC Failover Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/src/lib/rpcProxy.server.ts`, `frontend/scripts/check-bundle-rpc-secrets.mjs`, `frontend/src/app/api/rpc/route.test.ts` | `dda0a7e41c4792f3d7e956e281e3d20c0c79130d` | Exact allowlisted sync (`0` transformations) publishing optional `RPC_PROXY_FALLBACK_URL` secondary RPC failover (distinct-origin + HTTPS/private-host validation, 30s transient cooldown, fail-closed chain checks, combined secret redaction, and bundle-scanner coverage). Verified (`tsc 0`, `eslint --max-warnings 0` `0`, Vitest `299/299` PASS, `0` leaks). |
+
 ## 7 December 2026 Stage 2 Contracts & Corrovera Fix-Check #11 Frontend Sync
 
 | Surface | Private Source Commit | Scope & Transformation |
