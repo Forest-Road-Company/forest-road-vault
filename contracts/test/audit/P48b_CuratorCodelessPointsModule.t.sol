@@ -13,30 +13,10 @@ contract NoopCuratorPoints is IPointsModule {
     function onCuratorLoss(uint256, uint256, uint256) external pure {}
 }
 
-/// @title P-48b — the THIRD unguarded `setPointsModule`, on the curator first-loss layer
-/// @notice `USDfr.setPointsModule` refuses a codeless module (C4-USDFR-01, a remediated HIGH).
-///         `SUSDfr.setPointsModule` did not (P-48). `CuratorModule.setPointsModule`
-///         (src/CuratorModule.sol:316) does not either, and its hooks have the same
-///         no-return-data shape that makes solc emit an `extcodesize` guard OUTSIDE the `try`:
-///
-///           - `_notifyPoints` :1464  `try pm.onCuratorStakeChange(...) {} catch {}`
-///           - `absorbLoss`    :609   `try pm.onCuratorLoss(...) {} catch {}`
-///           - `:663`                 `try pm.onCuratorLoss(...) {} catch {}`
-///
-///         WHY THIS ONE MATTERS MOST. The source declares the fail-open property as
-///         load-bearing, in terms, at both sites:
-///
-///           :605  "FAIL-OPEN — never block the never-pausable cascade."
-///           :1458 "FAIL-OPEN — a points failure must never block first-loss post/withdraw
-///                  (which are cascade-relevant capital movements)."
-///
-///         A codeless module would make the fail-open hook fail CLOSED and defeat exactly the
-///         property those comments promise — on the layer that absorbs losses FIRST in the
-///         CLAUDE.md §1.3 cascade.
-///
-///         MEASURED, NOT INFERRED. Every assertion below is mechanism-agnostic (low-level call,
-///         success/failure only). This file states what the tree does today; it presumes no
-///         remedy and asserts nothing about how a fix should be shaped.
+/// @title P-48b — refuse codeless installs and keep legacy observer failures non-financial.
+/// @notice The historical setter discriminator remains. Bounded low-level observer calls now
+///         also tolerate code disappearing from a previously configured legacy module. The old
+///         hazard pins are intentionally replaced by exact capital/accounting regressions.
 contract P48bCuratorCodelessPointsModuleTest is CreditLayerFixture {
     uint256 internal constant FILM = Config.CLASS_FILM_TAX_CREDITS;
 
@@ -83,47 +63,59 @@ contract P48bCuratorCodelessPointsModuleTest is CreditLayerFixture {
         assertEq(curator.pointsModule(), address(0), "clearing to zero must still be permitted");
     }
 
-    /// @notice Does it brick `postFirstLoss` — the capital movement the :1458 comment says a
-    ///         points failure must never block?
-    function test_P48b_hazardPin_bricksFirstLossPosting() public {
+    function test_P48b_legacyCodelessModuleCannotBlockFundedPosting() public {
         // Baseline: posting works before the module is installed.
         _postFirstLoss(anchorCurator, FILM, 100_000e18);
 
         _storeCuratorPoints(makeAddr("codeless-curator-points"));
 
+        // The historical boolean-only hazard pin had no new funds/allowance and could fail
+        // before reaching its observer. Establish both to test the actual notification path.
+        _mintUSDfrTo(anchorCurator, 1_000e18);
+        vm.prank(anchorCurator);
+        usdfr.approve(address(curator), 1_000e18);
+
         vm.prank(anchorCurator);
         (bool ok,) =
             address(curator).call(abi.encodeWithSignature("postFirstLoss(uint256,uint256)", FILM, uint256(1_000e18)));
 
-        assertFalse(ok, "MEASURED: a codeless points module blocks first-loss posting, defeating the stated fail-open");
+        assertTrue(ok);
+        assertEq(curator.postedOf(FILM, anchorCurator), 101_000e18);
+        assertEq(curator.poolBalance(FILM), 101_000e18);
+        assertEq(usdfr.balanceOf(address(curator)), 101_000e18);
     }
 
-    /// @notice Does it brick `withdrawFirstLoss` — curator capital exit?
-    function test_P48b_hazardPin_bricksFirstLossWithdrawal() public {
+    function test_P48b_legacyCodelessModuleCannotBlockWithdrawal() public {
         _postFirstLoss(anchorCurator, FILM, 100_000e18);
 
         _storeCuratorPoints(makeAddr("codeless-curator-points"));
+        uint256 before = usdfr.balanceOf(anchorCurator);
 
         vm.prank(anchorCurator);
         (bool ok,) = address(curator).call(
             abi.encodeWithSignature("withdrawFirstLoss(uint256,uint256)", FILM, uint256(1_000e18))
         );
 
-        assertFalse(ok, "MEASURED: a codeless points module blocks first-loss withdrawal");
+        assertTrue(ok);
+        assertEq(usdfr.balanceOf(anchorCurator) - before, 1_000e18);
+        assertEq(curator.postedOf(FILM, anchorCurator), 99_000e18);
+        assertEq(curator.poolBalance(FILM), 99_000e18);
     }
 
-    /// @notice THE ONE THAT MATTERS. Does it brick `absorbLoss` — layer 1 of the §1.3 cascade,
-    ///         which the :605 comment says must NEVER be blocked?
-    function test_P48b_hazardPin_bricksTheCascadeAbsorbLeg() public {
+    function test_P48b_legacyCodelessModuleCannotBlockCascadeAbsorption() public {
         _postFirstLoss(anchorCurator, FILM, 100_000e18);
 
         _storeCuratorPoints(makeAddr("codeless-curator-points"));
+        uint256 before = usdfr.balanceOf(address(defaultManager));
 
         vm.prank(address(defaultManager));
         (bool ok,) =
             address(curator).call(abi.encodeWithSignature("absorbLoss(uint256,uint256)", FILM, uint256(10_000e18)));
 
-        assertFalse(ok, "MEASURED: a codeless points module blocks the cascade's curator first-loss absorb leg");
+        assertTrue(ok);
+        assertEq(usdfr.balanceOf(address(defaultManager)) - before, 10_000e18);
+        assertEq(curator.poolBalance(FILM), 90_000e18);
+        assertEq(usdfr.balanceOf(address(curator)), 90_000e18);
     }
 
     /// @notice CONTROL — a REAL contract module leaves every path above working, so the failures

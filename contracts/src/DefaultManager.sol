@@ -5,6 +5,7 @@ import {IContinuousAccrual} from "./interfaces/IContinuousAccrual.sol";
 import {IAccrualRisk, IAccrualRoundingRisk} from "./interfaces/IAccrualLifecycle.sol";
 import {DefaultBackstopLib} from "./libraries/DefaultBackstopLib.sol";
 import {DefaultAccrualLib} from "./libraries/DefaultAccrualLib.sol";
+import {DefaultReliefLib} from "./libraries/DefaultReliefLib.sol";
 
 import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
@@ -31,6 +32,7 @@ import {IReserveManager} from "./interfaces/IReserveManager.sol";
 import {IsUSDfr} from "./interfaces/IsUSDfr.sol";
 import {Config} from "./libraries/Config.sol";
 import {DefaultInitLib} from "./libraries/DefaultInitLib.sol";
+import {LossProtectionLib} from "./libraries/LossProtectionLib.sol";
 import {DefaultLossLib} from "./libraries/DefaultLossLib.sol";
 import {LossEventIds} from "./libraries/LossEventIds.sol";
 import {Roles} from "./libraries/Roles.sol";
@@ -68,6 +70,7 @@ contract DefaultManager is
     IAccrualRisk,
     IAccrualRoundingRisk
 {
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
     // Native backstop capability probes live in DefaultBackstopLib.
 
     /// @custom:storage-location erc7201:forestroad.storage.DefaultManager
@@ -126,6 +129,7 @@ contract DefaultManager is
         // ADR-0035 removes the frozen per-event cap, so the conservative mark no longer gives this
         // cohort a distinct layer-2 formula; every live event reaches the same shared reserve.
         mapping(uint256 classId => uint256) drawnDefaultPrincipal;
+        // HISTORICAL STORAGE ONLY: pricing now uses each payment episode in DefaultReliefLib.
         // ── OWNER DECISION 2026-08-07 (G2W): the unattested-past-due RELIEF CLOCK ────────
         // (append-only TAIL; must stay last.) When the UNATTESTED past-due cohort last went
         // EMPTY -> non-empty. `ConservativeImpairmentMath` ramps the cohort's forward weight from
@@ -205,12 +209,6 @@ contract DefaultManager is
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.DefaultManager")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant DEFAULT_STORAGE_LOCATION =
         0x336a2060fa754acf2cdfdb8c351983bf3b455537ad219c0e1b705a95a2f8a200;
-
-    /// @dev ADR-0034 Y-bis standing key for senior-exit coverage observability. ADR-0035 removes
-    ///      all capacity semantics from the key: each exit draws from the same live reserve and a
-    ///      replenishment is immediately available. The fixed namespace remains so historical
-    ///      cumulative draws stay reconstructable and cannot collide with facility token ids.
-    uint256 private constant SENIOR_EXIT_EVENT_ID = LossEventIds.CUSTODY_EVENT_NAMESPACE_START;
 
     /// @notice The stateless ADR-0022 conservative-redemption NAV calculator this manager forwards
     ///         `pendingSeniorImpairment()` to.
@@ -315,6 +313,11 @@ contract DefaultManager is
     /// @notice The permanent continuous-interest source, or zero before activation binding.
     function accrualReserve() external view returns (address) {
         return address(_storage().accrualReserve);
+    }
+
+    /// @notice Exact compatibility identifier required by atomic mixed-interest activation.
+    function mixedInterestVersion() external pure returns (bytes32) {
+        return _MIXED_INTEREST_VERSION;
     }
 
     /// @inheritdoc IAccrualRisk
@@ -577,21 +580,10 @@ contract DefaultManager is
         // `CuratorModule.absorbGlobalLoss` already reverts `Curator_ZeroAmount` on a zero request,
         // so a local check could never be the one that fires.
 
-        // ── layer 1: curator first-loss, pro-rata over the standing pools ──
-        (uint256 absorbed, uint256 residual) = $.curator.absorbGlobalLoss(required);
-        // ── layer 2: the sGROVE backstop, and ONLY for what layer 1 declined ──
-        uint256 covered = DefaultLossLib.coverFromBackstop($, SENIOR_EXIT_EVENT_ID, residual);
-
-        drawn = absorbed + covered;
-        if (drawn != 0) {
-            // The ledger lives in `ReserveManager` — see its `exitPrepaidAbsorption` field NatSpec
-            // for why (the bound is the recognised mark, which is that contract's state).
-            $.reserves.recordExitPrepayment(drawn);
-            // ADR-0027: junior pool balances just moved, so any assessment taken against the old
-            // balances is stale. Same reason `realizeLoss` advances it.
-            DefaultLossLib.advanceImpairmentRevision($);
-        }
-        emit SeniorExitDrawn(required, absorbed, covered);
+        // The linked body checkpoints pre-loss fees before either junior layer changes NAV.
+        // This entry retains the controller identity and operation lock; the controller owns
+        // the eventual in-place burn and must never be called back through burnLoss here.
+        return DefaultLossLib.drawForSeniorExit($, required);
     }
 
     // ── Past-due accounting trigger (permissionless; NOT pausable) ───────
@@ -633,24 +625,9 @@ contract DefaultManager is
         }
         // Close the fee epoch before the new risk mark affects senior redemption value.
         IsUSDfr($.vault).accrueFees();
-        uint256 outstanding = $.reserves.deployedTo(tokenId);
-        // A new authenticated payment date opens an episode; clearing and remarking the
-        // same date preserves its original relief clock.
-        ReliefEpisode memory episode = $.reliefEpisode[tokenId];
-        if (f.nextPaymentDue > episode.due) {
-            episode = ReliefEpisode({due: f.nextPaymentDue, startedAt: uint64(block.timestamp)});
-            $.reliefEpisode[tokenId] = episode;
-        }
-        if ($.pastDueExposure == 0 || uint256(episode.startedAt) < $.pastDueReliefAnchor) {
-            $.pastDueReliefAnchor = episode.startedAt;
-        }
-        $.pastDueMarked[tokenId] = true;
-        $.pastDueContribution[tokenId] = outstanding;
-        $.pastDuePrincipal[f.classId] += outstanding;
-        $.pastDueExposure += outstanding;
+        DefaultReliefLib.mark($, tokenId, f.classId, f.nextPaymentDue, tracked);
         DefaultAccrualLib.setPastDue($, tokenId, true);
         DefaultLossLib.advanceImpairmentRevision($);
-        emit PastDueMarked(tokenId, f.classId, f.nextPaymentDue, outstanding);
     }
 
     /// @inheritdoc IDefaultManager
@@ -835,8 +812,18 @@ contract DefaultManager is
         $.pastDueContribution[tokenId] = stillAtRisk;
         $.pastDuePrincipal[classId] -= derecognized;
         $.pastDueExposure -= derecognized;
+        DefaultReliefLib.sync($, tokenId);
         DefaultLossLib.advanceImpairmentRevision($);
         emit PastDueReanchored(tokenId, classId, derecognized);
+    }
+
+    /// @inheritdoc IDefaultManager
+    /// @dev Called only after the Waterfall verifies a performing receipt, cash interest or principal
+    ///      only (HN-02). The attested date, not the amount, decides: it must advance beyond the marked
+    ///      episode (load-bearing for a terminal receipt after a grace raise, audit KI-02) and lie in the
+    ///      current grace window. A catch-up receipt that leaves the date past grace keeps the mark.
+    function onPerformingInterestPayment(uint256 tokenId) external onlyRole(Roles.CREDIT_ROLE) accrualIdle {
+        DefaultAccrualLib.curePastDueAfterInterest(_storage(), tokenId);
     }
 
     // ── Governance ───────────────────────────────────────────────────────
@@ -986,26 +973,49 @@ contract DefaultManager is
         return address($.backstop) == address(0) ? 0 : $.backstop.coverageCapacity();
     }
 
+    /// @notice Recorded and unposted reversible past-due face blocking destructive exits.
+    function unresolvedPastDueExposure() external view returns (uint256) {
+        return DefaultAccrualLib.pastDueExposure(_storage());
+    }
+
     /// @inheritdoc IDefaultManager
-    /// @dev Conservative senior impairment follows curator first-loss and the shared sGROVE
-    ///      backstop. An enabled native-accrual reserve uses DefaultAccrualLib so unreceived
-    ///      earned interest participates. The legacy route retains the immutable
-    ///      ConservativeImpairmentMath calculator. Both routes use constant-class aggregates
-    ///      rather than a walk over historical default events.
+    /// @dev Per-loan linear 21-day relief, independent of the exit-settlement guard.
     function pendingSeniorImpairment() external view returns (uint256) {
-        DefaultStorage storage $ = _storage();
-        if (address($.accrualReserve) != address(0) && $.accrualReserve.accrualSnapshot().enabled) {
-            return DefaultAccrualLib.nativeSeniorImpairment($);
-        }
-        return impairmentMath.pendingSeniorImpairment(address(this));
+        return DefaultReliefLib.pending(_storage());
+    }
+
+    /// @notice Permissionlessly prepares exact cached discounts without changing any price or entitlement.
+    function prepareReliefPricing() external {
+        DefaultReliefLib.prepare(_storage());
+    }
+
+    /// @inheritdoc IDefaultManager
+    function initializeProtectedCapitalBasis(uint256 historicalCapital, bytes32 evidenceHash)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+        accrualIdle
+        nonReentrant
+    {
+        DefaultAccrualLib.initializeProtectedBasis(_storage(), historicalCapital, evidenceHash);
+    }
+
+    /// @inheritdoc IDefaultManager
+    function protectedCapitalBasisInitialized() external view returns (bool) {
+        return LossProtectionLib.historicalInitialized();
+    }
+
+    /// @notice Actual junior capital consumed by facility losses since this implementation upgrade.
+    /// @dev Includes prior senior-exit prepayments only when their loss is finally realized.
+    function cumulativeProtectedCapital() external view returns (uint256) {
+        return LossProtectionLib.cumulative();
     }
 
     /// @notice Gross live impairment used for protocol-level performance-fee accounting.
     /// @dev Performance fees use the gross live impairment before curator or backstop
     ///      capacity. Junior capital improves the redemption mark but is contributed capital,
     ///      not senior investment performance. The gross amount automatically returns to zero
-    ///      when the underlying declared/past-due impairment cures, so no permanent HWM credit
-    ///      or explicit release path is required.
+    ///      when the underlying declared/past-due impairment cures. Consumed loss protection is
+    ///      different: realization credits its actual capital to the vault's lasting fee basis.
     /// @return impairment Gross declared/past-due principal, in 18-decimal USDfr units.
     function performanceFeeImpairment() external view returns (uint256 impairment) {
         return DefaultAccrualLib.performanceImpairment(_storage());
@@ -1038,15 +1048,14 @@ contract DefaultManager is
     }
 
     /// @inheritdoc IDefaultManager
-    /// @dev OWNER DECISION 2026-08-07 (G2W). Published because the conservative-NAV arithmetic
-    ///      lives in `ConservativeImpairmentMath`, which is not this contract and therefore cannot
-    ///      read this slot directly; it is also what operations and the frontend need to answer
-    ///      "when does the loud stop return?" (`anchor + Config.DEFAULT_REDEEM_COOLDOWN`).
-    ///      DO NOT REMOVE — without it the calculator cannot see the relief clock at all, and a
-    ///      compiler that resolved the read to zero would hand every standing cohort FULL weight,
-    ///      silently discarding the owner decision. Pinned by
-    ///      `test_g2w_ramp_theAnchorIsWrittenSoAFreshMarkGetsTheGovernedRelief`.
-    ///      ZERO MEANS UNSET AND FAILS SAFE (full weight); see the storage-struct comment.
+    function pastDueReliefEpisode(uint256 tokenId) external view returns (uint64 due, uint64 startedAt) {
+        ReliefEpisode memory episode = _storage().reliefEpisode[tokenId];
+        return (episode.due, episode.startedAt);
+    }
+
+    /// @inheritdoc IDefaultManager
+    /// @dev Historical minimum anchor retained for integrations. Pricing uses each loan's own
+    ///      persistent episode in DefaultReliefLib; this value cannot age another loan.
     function pastDueReliefAnchor() external view returns (uint256 anchor) {
         return _storage().pastDueReliefAnchor;
     }
@@ -1186,8 +1195,9 @@ contract DefaultManager is
         return super._revokeRole(role, account);
     }
 
-    function _authorizeUpgrade(address) internal view override onlyRole(Roles.UPGRADER_ROLE) {
+    function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         DefaultAccrualLib.requireIdle(_storage(), _reentrancyGuardEntered());
+        DefaultAccrualLib.requireMixedImplementation(_storage(), implementation);
     }
 
     /// @dev The one bound on how long a protocol-side blocker may delay a PIK mark: ONE extra class

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
+
 import {ReserveAccrualStorageLib} from "../../src/libraries/ReserveAccrualStorageLib.sol";
+import {ReleaseHistoryMonitorLib} from "../../src/libraries/ReleaseHistoryMonitorLib.sol";
 
 import {AssessedImpairmentSource} from "../../src/AssessedImpairmentSource.sol";
 import {AttestationOracle} from "../../src/AttestationOracle.sol";
@@ -9,6 +11,11 @@ import {CollateralRegistry} from "../../src/CollateralRegistry.sol";
 import {CommitmentLedger} from "../../src/CommitmentLedger.sol";
 import {ComplianceRegistry} from "../../src/ComplianceRegistry.sol";
 import {CuratorModule} from "../../src/CuratorModule.sol";
+import {DefaultReliefLib} from "../../src/libraries/DefaultReliefLib.sol";
+import {SettlementLiquidityLib} from "../../src/libraries/SettlementLiquidityLib.sol";
+import {LossProtectionLib} from "../../src/libraries/LossProtectionLib.sol";
+import {BridgeFundingLib} from "../../src/libraries/BridgeFundingLib.sol";
+import {PastDueReliefIndex} from "../../src/libraries/PastDueReliefIndex.sol";
 import {DefaultManager} from "../../src/DefaultManager.sol";
 import {MintRedeemController} from "../../src/MintRedeemController.sol";
 import {PointsModule} from "../../src/PointsModule.sol";
@@ -26,6 +33,8 @@ import {AccrualBook} from "../../src/libraries/AccrualBook.sol";
 import {AccrualLoans} from "../../src/libraries/AccrualLoans.sol";
 import {AccrualSchedule} from "../../src/libraries/AccrualSchedule.sol";
 import {AccrualSegments} from "../../src/libraries/AccrualSegments.sol";
+import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib.sol";
+import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {VaultAccrualLib} from "../../src/libraries/VaultAccrualLib.sol";
 
 /// @dev Compiler-visible probe for ReserveManager's ERC-7201 storage root. Production contracts
@@ -33,6 +42,7 @@ import {VaultAccrualLib} from "../../src/libraries/VaultAccrualLib.sol";
 ///      `forge inspect ... storage-layout` output empty. Declaring the exact production type as a
 ///      conventional state variable forces solc to emit its member slots and offsets.
 contract StorageLayoutAggregateProbe {
+    ReleaseHistoryMonitorLib.State internal releaseHistoryMonitorState;
     ReserveAccrualStorageLib.Identity internal accrualIdentity;
     ReserveAccrualStorageLib.Rounding internal accrualRounding;
     ReserveAccrualStorageLib.Migration internal accrualMigration;
@@ -52,6 +62,15 @@ contract StorageLayoutAggregateProbe {
     CuratorModule.ClosedRound internal closedRound;
     CuratorModule.CuratorStake internal curatorStake;
     CuratorModule.CuratorStorage internal curatorStorage;
+    DefaultReliefLib.State internal perLoanReliefState;
+    SettlementLiquidityLib.State internal settlementLiquidityState;
+    SettlementLiquidityLib.Checkpoint internal settlementLiquidityCheckpoint;
+    LossProtectionLib.State internal lossProtectionState;
+    BridgeFundingLib.State internal bridgeFundingState;
+    PastDueReliefIndex.Book internal perLoanReliefBook;
+    PastDueReliefIndex.Totals internal perLoanReliefTotals;
+    PastDueReliefIndex.Episode internal perLoanReliefEpisode;
+    PointsModule.BscPointsCheckpoint internal bscPointsCheckpoint;
     DefaultManager.DefaultStorage internal defaultStorage;
     // AUDIT FIX (SWEEP-3 S3-F3). The per-facility delinquent payment episode's relief clock.
     DefaultManager.ReliefEpisode internal reliefEpisode;
@@ -89,5 +108,9 @@ contract StorageLayoutAggregateProbe {
     AccrualSchedule.Event internal accrualEvent;
     AccrualSchedule.Heap internal accrualHeap;
     AccrualSegments.Terms internal accrualTerms;
+    BridgeMixedInterestLib.InterestLegTerms internal mixedInterestTerms;
+    BridgeMixedInterestLib.PendingAmendment internal mixedPendingAmendment;
+    BridgeMixedInterestLib.State internal mixedInterestState;
+    BorrowerPayoutLib.PayoutStorage internal borrowerPayoutStorage;
     VaultAccrualLib.State internal accrualVaultState;
 }

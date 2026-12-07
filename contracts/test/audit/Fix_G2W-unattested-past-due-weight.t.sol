@@ -5,6 +5,7 @@ import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol"
 
 import {ClaimBridge} from "../../src/ClaimBridge.sol";
 import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
+import {IsUSDfr} from "../../src/interfaces/IsUSDfr.sol";
 import {IDefaultManager} from "../../src/interfaces/IDefaultManager.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {CreditLayerFixture} from "../helpers/CreditLayerFixture.sol";
@@ -457,7 +458,13 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
     function test_g2w_theGrossPastDueAccountingIsUntouched() public {
         _openLaunchRampLimitsForFilm();
         _stake(alice, 1_000_000e18);
-        uint256 id = _markedByStranger(400_000e18);
+        uint256 id = _liveFilmFacility(400_000e18);
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        // HN-02 now cures a current attested principal receipt. Keep this independent
+        // gross-pool regression overdue after its first payment so it still tests re-anchoring.
+        vm.warp(uint256(f.nextPaymentDue) + uint256(f.paymentInterval) + defaultManager.graceWindow(FILM) + 1);
+        vm.prank(carol);
+        defaultManager.markPastDue(id);
 
         assertEq(defaultManager.pastDueContribution(id), 400_000e18, "per-facility contribution: gross");
         assertEq(defaultManager.pastDueExposure(), 400_000e18, "global exposure: gross");
@@ -585,7 +592,7 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
     ///
     ///         MUTATION (empty-pool condition): make the anchor write unconditional
     ///         (`$.pastDueReliefAnchor = block.timestamp;`) -> RED here.
-    function test_g2w_ramp_aSecondMarkCannotRewindTheCohortClock() public {
+    function test_g2w_ramp_aSecondMarkCannotRewindOrInheritAnotherLoansClock() public {
         _openLaunchRampLimitsForFilm();
         _mintUSDfrTo(bob, 3_000_000e18);
         _stake(alice, 2_000_000e18);
@@ -598,27 +605,23 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
         vm.prank(carol);
         defaultManager.markPastDue(big);
 
-        // 20 of the 21 days elapse: the relief is nearly spent.
+        // Owner policy 2026-11-11: exact linear per-loan time, rounded against exits.
         vm.warp(block.timestamp + RAMP - 1 days);
-        // w(20d/21d) = 5000 + 5000*20/21 = 9761 bps (integer floor); of 400,000 that is 390,440.
-        assertEq(defaultManager.pendingSeniorImpairment(), 390_440e18, "20 of 21 days elapsed: 9,761 bps of 400,000");
-
-        // A stranger marks the SECOND, tiny facility. It joins a LIVE cohort, so it INHERITS the
-        // cohort's older, nearly-spent clock rather than restarting it.
+        assertEq(defaultManager.pendingSeniorImpairment(), 390_476_190_476_190_476_190_477);
         vm.prank(carol);
         defaultManager.markPastDue(dust);
-        assertEq(defaultManager.pastDueContribution(dust), 1_000e18, "the dust facility really is marked");
-        // 401,000 at 9,761 bps == 391,416.1 exactly. Written as a literal, NOT recomputed from the
-        // contract's own ramp view, so a mutation of the ramp cannot slide the expectation with it.
+        assertEq(defaultManager.pastDueContribution(dust), 1_000e18);
         assertEq(
             defaultManager.pendingSeniorImpairment(),
-            3_914_161e17,
-            "the second mark joins at the COHORT's weight, it does not reset it"
+            390_976_190_476_190_476_190_477,
+            "the new loan gets its own half weight without rewinding the older loan"
         );
-
-        // ...and one more day still expires the whole cohort, dust facility included.
         vm.warp(block.timestamp + 1 days);
-        assertEq(defaultManager.pendingSeniorImpairment(), 401_000e18, "the expiry fired on schedule");
+        assertEq(
+            defaultManager.pendingSeniorImpairment(),
+            400_523_809_523_809_523_809_524,
+            "the old loan matures while the new loan is only one day into its own ramp"
+        );
     }
 
     /// @notice RAMP-5 — ...AND THE CLOCK DOES RESTART once the cohort empties. The relief is per
@@ -714,15 +717,8 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
         assertLe(registry.pastDueRampWeightBps(b), Config.BPS, "never above full weight");
     }
 
-    /// @notice RAMP-9 — A SENIOR WHO REQUESTS AT OR AFTER THE MARK CANNOT SETTLE BEFORE THE RELIEF
-    ///         HAS FULLY EXPIRED. This is the bound that keeps the ramp from being a free exit: the
-    ///         queue cooldown and the relief ramp are the SAME length, so anyone who reacts to a
-    ///         mark by queueing is priced at FULL weight when they settle. Only a senior already
-    ///         part-way through a cooldown when the mark lands settles part-way up the ramp — and
-    ///         that residual is measured, not hidden, in
-    ///         `test_h5_queuedSeniorCannotSettleAtParOncePastDue`.
-    ///
-    ///         MUTATION (ramp bound): lengthen the ramp beyond `DEFAULT_REDEEM_COOLDOWN` -> RED.
+    /// @notice RAMP-9: the relief view reaches full weight by the queue cooldown.
+    /// LMV-09 additionally blocks the burn until verified cure or attested default.
     function test_g2w_ramp_aSeniorWhoRequestsAtTheMarkCannotSettleBeforeFullWeight() public {
         _openLaunchRampLimitsForFilm();
         vm.prank(admin);
@@ -731,7 +727,7 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
         _stake(alice, 1_000_000e18);
         uint256 shares = vault.balanceOf(alice);
 
-        _markedByStranger(400_000e18);
+        uint256 id = _markedByStranger(400_000e18);
         uint256 markedAt = block.timestamp;
         assertEq(vault.previewRedeem(shares), 800_000e18, "at the mark: relieved price");
 
@@ -745,6 +741,15 @@ contract FixG2WUnattestedPastDueWeightTest is CreditLayerFixture {
         assertGe(settleAt - markedAt, RAMP, "the cooldown is at least as long as the relief ramp");
 
         vm.warp(settleAt);
+        assertEq(vault.previewRedeem(shares), 600_000e18, "full-weight view remains readable");
+        vm.expectRevert(abi.encodeWithSelector(IsUSDfr.SUSDfr_UnresolvedPastDue.selector, 400_000e18));
+        queue.closeEpoch(10);
+        (, uint256 held, uint256 unpaid,,) = queue.request(reqId);
+        assertEq(held, shares);
+        assertEq(unpaid, 0);
+        _attestDefault(id);
+        vm.prank(servicer);
+        defaultManager.declareDefault(id, FILM_REF);
         queue.closeEpoch(10);
         (, uint256 remaining, uint256 claimable,,) = queue.request(reqId);
         assertEq(remaining, 0, "fully served");

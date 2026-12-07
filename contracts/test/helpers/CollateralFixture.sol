@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 import {ClaimBridge} from "../../src/ClaimBridge.sol";
+import {ComplianceRegistry} from "../../src/ComplianceRegistry.sol";
 import {CollateralRegistry} from "../../src/CollateralRegistry.sol";
 import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
 import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
@@ -22,6 +23,7 @@ abstract contract CollateralFixture is Test {
     address internal custodian = makeAddr("spvCustodian");
 
     CollateralRegistry internal registry;
+    ComplianceRegistry internal compliance;
     ClaimBridge internal bridge;
     MockAttestationOracle internal oracle;
 
@@ -51,6 +53,14 @@ abstract contract CollateralFixture is Test {
                 )
             )
         );
+        compliance = ComplianceRegistry(
+            address(
+                new ERC1967Proxy(
+                    address(new ComplianceRegistry()),
+                    abi.encodeCall(ComplianceRegistry.initialize, (admin, admin, admin, custodian))
+                )
+            )
+        );
         oracle = new MockAttestationOracle();
         bridge = ClaimBridge(
             address(
@@ -63,6 +73,11 @@ abstract contract CollateralFixture is Test {
 
         vm.startPrank(admin);
         bridge.grantRole(Roles.ORIGINATOR_ROLE, originator);
+        bridge.setBorrowerPayoutRegistry(address(compliance));
+        compliance.setFundingRecipientAllowed(custodian, true);
+        // The stateful handler deliberately uses a payout destination distinct from the
+        // NFT custodian, matching production where custody and borrower funding are separate.
+        compliance.setFundingRecipientAllowed(address(0xB0B), true);
         bridge.grantRole(Roles.CREDIT_ROLE, creditModule);
         registry.grantRole(Roles.CREDIT_ROLE, address(bridge)); // bridge records exposure
         registry.grantRole(Roles.CREDIT_ROLE, creditModule); // credit layer decreases on repayment

@@ -14,6 +14,10 @@ import {TokenLayerFixture} from "../helpers/TokenLayerFixture.sol";
 ///      production state whenever curator and backstop capacity for a class are exhausted
 ///      (`DefaultManager.pendingSeniorImpairment` returns the gross residual).
 contract SplitBaseImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal pending;
     uint256 internal performance;
 

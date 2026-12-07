@@ -6,13 +6,13 @@ import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {RealOracleFixture} from "../helpers/RealOracleFixture.sol";
 
-/// @notice Local defensive proofs for lifecycle records that lack a signed generation.
+/// @notice Local generation/replay checks, retaining the separate unresolved cure-record behavior.
 /// @dev Every record below enters through the production AttestationOracle with its real
 ///      EIP-712 domain and the configured two-attester quorum.
 contract DeepSecurityAttestationGenerationTest is RealOracleFixture {
     uint256 internal constant PRINCIPAL = 400_000e18;
 
-    function test_olderUnsubmittedTermsRecordCanRestoreSupersededTerms() public {
+    function test_olderUnsubmittedTermsRecordCannotRestoreSupersededTerms() public {
         uint256 id = bridge.totalOriginated() + 1;
         ClaimBridge.OriginationTerms memory terms = _facilityTerms(
             Config.CLASS_FILM_TAX_CREDITS,
@@ -47,7 +47,7 @@ contract DeepSecurityAttestationGenerationTest is RealOracleFixture {
         (IAttestationOracle.AttestationInput memory olderInput, bytes[] memory olderSigs) = _prepareRecord(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(olderId, id, older)),
+            bridge.amendmentTermsHash(id, olderId, older),
             signedAt,
             uint64(block.timestamp + 90 days)
         );
@@ -64,23 +64,28 @@ contract DeepSecurityAttestationGenerationTest is RealOracleFixture {
         _attest(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(newerId, id, newer)),
+            bridge.amendmentTermsHash(id, newerId, newer),
             uint64(block.timestamp)
         );
         vm.prank(originator);
         bridge.amendTerms(id, newerId, newer);
         assertEq(bridge.facility(id).interestRateBps, 1_800);
 
-        // The genuinely signed older bundle was never submitted before. The oracle accepts
-        // its lower asOf after the newer amendment because only Valuation has a watermark.
+        // The genuinely signed older bundle was never submitted before. The oracle can
+        // accept its lower asOf; the bridge must still refuse its superseded signing state.
         realOracle.attest(olderInput, olderSigs);
+        vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_TermsAmendmentNotAttested.selector, id));
         vm.prank(originator);
         bridge.amendTerms(id, olderId, older);
 
-        ClaimBridge.Facility memory rolledBack = bridge.facility(id);
-        assertEq(rolledBack.interestRateBps, 1_200);
-        assertEq(rolledBack.maturity, older.maturity);
-        assertEq(rolledBack.paymentScheduleHash, older.paymentScheduleHash);
+        ClaimBridge.Facility memory retained = bridge.facility(id);
+        assertEq(retained.interestRateBps, 1_800);
+        assertEq(retained.maturity, newer.maturity);
+        assertEq(retained.paymentScheduleHash, newer.paymentScheduleHash);
+        assertEq(bridge.servicingNonce(id), 1);
+        (bytes32 standing,, bool valid) = oracle.latestPayload(id, IAttestationOracle.AttestationKind.TermsAmended);
+        assertTrue(valid, "rejected stale evidence was consumed");
+        assertEq(standing, olderInput.payload);
     }
 
     function test_olderUnsubmittedCureRecordCanClearALaterPastDueCycle() public {

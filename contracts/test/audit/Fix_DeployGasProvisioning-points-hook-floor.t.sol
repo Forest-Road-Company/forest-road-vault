@@ -2,43 +2,71 @@
 pragma solidity 0.8.30;
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {console2} from "forge-std/console2.sol";
 
 import {PointsModule} from "../../src/PointsModule.sol";
+import {IPointsModule} from "../../src/interfaces/IPointsModule.sol";
 import {PointsHookGas, PointsHook_InsufficientGas} from "../../src/libraries/PointsHookGas.sol";
 import {TokenLayerFixture} from "../helpers/TokenLayerFixture.sol";
 
-/// @notice Regression for the 2026-08-14 Sepolia deployment failure.
-///
-///         `Fix_F1802-points-hook-gas-floor.t.sol` proves the points-hook gas FLOOR fails closed
-///         against a caller that deliberately underfunds. Those tests assert the lock works. None
-///         asserted the inverse property, and that is the one that broke a live deployment: an
-///         HONEST caller, provisioning gas the way a simulation-derived estimator does, cannot
-///         clear the floor.
+contract ProvisioningGasBurnerPoints is IPointsModule {
+    function onSharesTransfer(address, address, uint256) external override {
+        for (uint256 i = 1;; ++i) {
+            assembly {
+                sstore(0, i)
+            }
+        }
+    }
+
+    function onUSDfrTransfer(address, address, uint256) external override {
+        for (uint256 i = 1;; ++i) {
+            assembly {
+                sstore(0, i)
+            }
+        }
+    }
+
+    function onCuratorStakeChange(address, uint256, uint256) external pure override {}
+    function onCuratorLoss(uint256, uint256, uint256) external pure override {}
+}
+
+contract ProvisioningOversizedRevertPoints is IPointsModule {
+    uint256 private constant RETURN_BYTES = 1_048_576;
+
+    function onSharesTransfer(address, address, uint256) external pure override {
+        _revertLarge();
+    }
+
+    function onUSDfrTransfer(address, address, uint256) external pure override {
+        _revertLarge();
+    }
+
+    function onCuratorStakeChange(address, uint256, uint256) external pure override {}
+    function onCuratorLoss(uint256, uint256, uint256) external pure override {}
+
+    function _revertLarge() private pure {
+        assembly ("memory-safe") {
+            mstore(sub(RETURN_BYTES, 0x20), 1)
+            revert(0, RETURN_BYTES)
+        }
+    }
+}
+
+/// @notice Regression for fixed-gas points-hook admission failures.
 ///
 ///         `forge script` sizes each broadcast transaction as (simulated consumption x 1.30).
-///         Under simulation `gasleft()` is enormous, so the floor never binds and the recorded
-///         consumption does not include it. On Sepolia the seed mint was sent with 436,894 gas,
-///         reached the hook with 144,478 available against the 500,000 floor, and reverted --
-///         leaving the vault deployed and unseeded, the state `NEXT_SESSION.md` section 3 warns
-///         permanently ratchets the high-water mark.
-///
-///         This class of defect is structurally invisible to the rest of the suite: `forge test`
-///         runs with an effectively unlimited gas budget, so the floor never binds there either.
-///         These tests bind it deliberately.
-///
-///         THE OPERATIONAL LESSON, pinned by `test_multiplierIsTheWrongInstrument` below: the
-///         floor is an ABSOLUTE constant, not a proportion of consumption, so no single
-///         `--gas-estimate-multiplier` is correct for a script. The multiplier a call needs
-///         varies INVERSELY with how cheap that call is, so the cheapest points-touching call in
-///         a script sets the requirement for the whole run.
-///
-///         This is NOT a defect in `PointsHookGas`. The floor is a deliberate F-18-02 control.
-///         What is pinned here is the caller-side provisioning contract that the floor imposes.
+///         A former up-front 500,000-gas check was absent from simulation consumption and could
+///         therefore reject the real transaction even though the healthy hook fit comfortably.
+///         The replacement tries the hook first: successful accounting is admitted at the gas
+///         actually required, while an exhausted sub-threshold hook still rolls the movement back.
 contract PointsHookGasProvisioningTest is TokenLayerFixture {
     PointsModule internal points;
 
+    event PointsHookFailed(address indexed from, address indexed to, uint256 value);
+
     /// @dev The multiplier `forge script` applies to simulated consumption by default.
     uint256 internal constant FORGE_DEFAULT_MULTIPLIER_BPS = 13_000;
+    uint256 internal constant FORMER_MINIMUM_GAS = 500_000;
 
     function setUp() public override {
         super.setUp();
@@ -67,8 +95,7 @@ contract PointsHookGasProvisioningTest is TokenLayerFixture {
         assertGt(amount, 0, "transfer size must be non-zero");
     }
 
-    /// @dev Measures what a USDfr transfer consumes when gas is not scarce. The floor is not
-    ///      reached here precisely because `gasleft()` is large -- which is the whole defect.
+    /// @dev Measures what a USDfr transfer consumes when gas is not scarce.
     function _measureTransferConsumption(uint256 amount) internal returns (uint256 consumed) {
         uint256 before = gasleft();
         vm.prank(alice);
@@ -77,65 +104,266 @@ contract PointsHookGasProvisioningTest is TokenLayerFixture {
         assertGt(consumed, 0, "measurement must observe real consumption");
     }
 
-    /// @notice THE REGRESSION. A simulation-derived budget cannot clear the floor.
-    /// @dev This is the exact shape of the failed seed mint.
-    function test_simulationDerivedGasBudget_cannotClearTheHookFloor() public {
+    /// @notice A healthy hook succeeds with a simulation-derived budget below the old floor.
+    function test_simulationDerivedGasBudget_completesAndTracksBothLegs() public {
         uint256 amount = _fundAlice();
         uint256 consumed = _measureTransferConsumption(amount);
 
         uint256 forgeBudget = (consumed * FORGE_DEFAULT_MULTIPLIER_BPS) / 10_000;
-        assertLt(forgeBudget, PointsHookGas.MINIMUM_GAS, "premise: the default budget sits under the floor");
+        assertLt(forgeBudget, FORMER_MINIMUM_GAS, "premise: the default budget sits under the floor");
 
         vm.prank(alice);
         (bool ok, bytes memory ret) =
             address(usdfr).call{gas: forgeBudget}(abi.encodeCall(usdfr.transfer, (bob, amount)));
 
-        assertFalse(ok, "an honest caller on a simulation-derived budget must still fail closed");
-        assertEq(bytes4(ret), PointsHook_InsufficientGas.selector, "must fail on the points-hook floor, not elsewhere");
+        assertTrue(ok, string(ret));
+        (, uint256 aliceTracked) = points.trackedBalances(alice);
+        (, uint256 bobTracked) = points.trackedBalances(bob);
+        assertEq(aliceTracked, usdfr.balanceOf(alice), "sender ledger");
+        assertEq(bobTracked, usdfr.balanceOf(bob), "recipient ledger");
     }
 
-    /// @notice Pins the headroom the floor demands ABOVE what the call actually consumes.
-    /// @dev Asserted as a relationship, not a literal, so it tracks `MINIMUM_GAS` if that is
-    ///      retuned. This is the number an integrator or runbook needs.
-    function test_requiredHeadroom_isTheDeclaredFloor() public {
+    /// @notice The former admission boundary is no longer a boundary for a healthy hook.
+    function test_oneBelowFormerFloor_completesAndTracksBothLegs() public {
         uint256 amount = _fundAlice();
-        uint256 consumed = _measureTransferConsumption(amount);
-
-        // Just under the floor: must fail closed.
         vm.prank(alice);
-        (bool tooLow,) =
-            address(usdfr).call{gas: PointsHookGas.MINIMUM_GAS - 1}(abi.encodeCall(usdfr.transfer, (bob, amount)));
-        assertFalse(tooLow, "a budget below the declared floor must revert");
-
-        // Consumption plus the floor plus the retained epilogue: must clear.
-        uint256 sufficient = consumed + PointsHookGas.MINIMUM_GAS + PointsHookGas.POST_HOOK_RESERVE;
-        vm.prank(alice);
-        (bool ok,) = address(usdfr).call{gas: sufficient}(abi.encodeCall(usdfr.transfer, (bob, amount)));
-        assertTrue(ok, "consumption plus the declared floor and epilogue reserve must clear the hook");
+        (bool ok,) = address(usdfr).call{gas: FORMER_MINIMUM_GAS - 1}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertTrue(ok, "a healthy hook must not face a fixed admission floor");
+        (, uint256 aliceTracked) = points.trackedBalances(alice);
+        (, uint256 bobTracked) = points.trackedBalances(bob);
+        assertEq(aliceTracked, usdfr.balanceOf(alice), "sender ledger");
+        assertEq(bobTracked, usdfr.balanceOf(bob), "recipient ledger");
     }
 
-    /// @notice Pins WHY a single `--gas-estimate-multiplier` cannot be correct for a whole script.
-    /// @dev The floor is absolute; the multiplier is proportional. The cheaper the call, the
-    ///      larger the multiplier it needs. A script must therefore be provisioned for its
-    ///      CHEAPEST points-touching call, not its average. If this ever stops holding, the
-    ///      floor has become proportional and the runbook guidance can be simplified.
-    function test_multiplierIsTheWrongInstrument() public {
+    /// @notice A caller still cannot make value move while exhausting a sub-threshold hook.
+    function test_exhaustedSubThresholdHook_rollsBackValueAndLedger() public {
         uint256 amount = _fundAlice();
-        uint256 consumed = _measureTransferConsumption(amount);
+        uint256 aliceBefore = usdfr.balanceOf(alice);
+        uint256 bobBefore = usdfr.balanceOf(bob);
+        ProvisioningGasBurnerPoints burner = new ProvisioningGasBurnerPoints();
+        vm.prank(admin);
+        usdfr.setPointsModule(address(burner));
 
-        // The multiplier this specific call would need, in basis points.
-        uint256 requiredBps =
-            ((consumed + PointsHookGas.MINIMUM_GAS + PointsHookGas.POST_HOOK_RESERVE) * 10_000) / consumed;
+        vm.prank(alice);
+        (bool ok, bytes memory ret) = address(usdfr).call{gas: 250_000}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertFalse(ok, "an exhausted sub-threshold hook must roll the movement back");
+        assertGe(ret.length, 4, "typed failure");
+        assertEq(bytes4(ret), PointsHook_InsufficientGas.selector, "underfunding classification");
+        assertEq(usdfr.balanceOf(alice), aliceBefore, "sender unchanged");
+        assertEq(usdfr.balanceOf(bob), bobBefore, "recipient unchanged");
+    }
 
-        // A cheap transfer needs a far larger multiplier than the 300% that sufficed for the
-        // (much more expensive) seed mint -- demonstrating the instrument does not generalise.
-        assertGt(requiredBps, 30_000, "a cheap points-touching call needs more than a 300 percent multiplier");
+    /// @notice Historical rate epochs can make a dormant wallet's next checkpoint expensive.
+    ///         A low cap must roll back; retrying with enough gas must move value and both ledgers.
+    function test_epochHeavyHealthyHook_cannotBeSkippedByGasCap() public {
+        uint256 amount = _fundAlice();
+        for (uint256 i = 0; i < 64; ++i) {
+            vm.warp(block.timestamp + 1 hours);
+            vm.prank(admin);
+            points.setRate(1e18 + i);
+        }
 
-        // And the requirement really is driven by the absolute floor, not by consumption.
-        assertGe(
-            (consumed * requiredBps) / 10_000,
-            PointsHookGas.MINIMUM_GAS,
-            "the derived multiplier must clear the absolute floor"
+        uint256 aliceBefore = usdfr.balanceOf(alice);
+        uint256 bobBefore = usdfr.balanceOf(bob);
+        vm.prank(alice);
+        (bool lowOk, bytes memory ret) =
+            address(usdfr).call{gas: 250_000}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertFalse(lowOk, "an exhausted epoch-heavy checkpoint must roll back");
+        assertGe(ret.length, 4, "typed failure");
+        assertEq(bytes4(ret), PointsHook_InsufficientGas.selector, "underfunding classification");
+        assertEq(usdfr.balanceOf(alice), aliceBefore, "sender unchanged");
+        assertEq(usdfr.balanceOf(bob), bobBefore, "recipient unchanged");
+
+        vm.prank(alice);
+        (bool highOk,) = address(usdfr).call{gas: 2_000_000}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertTrue(highOk, "the real module must complete when funded");
+        (, uint256 aliceTracked) = points.trackedBalances(alice);
+        (, uint256 bobTracked) = points.trackedBalances(bob);
+        assertEq(aliceTracked, usdfr.balanceOf(alice), "sender ledger");
+        assertEq(bobTracked, usdfr.balanceOf(bob), "recipient ledger");
+    }
+
+    /// @notice The failure classifier must still cover a checkpoint made expensive by historical
+    ///         rate epochs after it grows beyond the former 500,000-gas classification boundary.
+    function test_epochHeavyBudgetAboveFormerClassifierCannotSkipPoints() public {
+        uint256 amount = _fundAlice();
+        for (uint256 i = 0; i < 128; ++i) {
+            vm.warp(block.timestamp + 1 hours);
+            vm.prank(admin);
+            points.setRate(1e18 + i);
+        }
+
+        uint256 aliceBefore = usdfr.balanceOf(alice);
+        uint256 bobBefore = usdfr.balanceOf(bob);
+        vm.prank(alice);
+        (bool lowOk,) = address(usdfr).call{gas: 600_000}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertFalse(lowOk, "history-heavy transfer committed without an exact points checkpoint");
+        assertEq(usdfr.balanceOf(alice), aliceBefore, "sender moved at underfunded budget");
+        assertEq(usdfr.balanceOf(bob), bobBefore, "recipient moved at underfunded budget");
+
+        vm.prank(alice);
+        (bool fundedOk, bytes memory reason) =
+            address(usdfr).call{gas: 1_000_000}(abi.encodeCall(usdfr.transfer, (bob, amount)));
+        assertTrue(fundedOk, string(reason));
+        (, uint256 aliceTracked) = points.trackedBalances(alice);
+        (, uint256 bobTracked) = points.trackedBalances(bob);
+        assertEq(aliceTracked, usdfr.balanceOf(alice), "sender ledger at funded budget");
+        assertEq(bobTracked, usdfr.balanceOf(bob), "recipient ledger at funded budget");
+    }
+
+    function test_epochHeavyShareBudgetAboveFormerClassifierCannotSkipPoints() public {
+        uint256 amount = _fundAlice();
+        vm.startPrank(alice);
+        usdfr.approve(address(vault), amount / 2);
+        uint256 shares = vault.deposit(amount / 2, alice);
+        vm.stopPrank();
+        uint256 moved = shares / 10;
+        for (uint256 i = 0; i < 128; ++i) {
+            vm.warp(block.timestamp + 1 hours);
+            vm.prank(admin);
+            points.setRate(1e18 + i);
+        }
+
+        uint256 aliceBefore = vault.balanceOf(alice);
+        uint256 bobBefore = vault.balanceOf(bob);
+        vm.prank(alice);
+        (bool lowOk,) = address(vault).call{gas: 600_000}(abi.encodeCall(vault.transfer, (bob, moved)));
+        assertFalse(lowOk, "history-heavy share move committed without an exact points checkpoint");
+        assertEq(vault.balanceOf(alice), aliceBefore, "share sender moved at underfunded budget");
+        assertEq(vault.balanceOf(bob), bobBefore, "share recipient moved at underfunded budget");
+
+        vm.prank(alice);
+        (bool fundedOk, bytes memory reason) =
+            address(vault).call{gas: 1_000_000}(abi.encodeCall(vault.transfer, (bob, moved)));
+        assertTrue(fundedOk, string(reason));
+        (uint256 aliceTracked,) = points.trackedBalances(alice);
+        (uint256 bobTracked,) = points.trackedBalances(bob);
+        assertEq(aliceTracked, vault.balanceOf(alice), "share sender ledger at funded budget");
+        assertEq(bobTracked, vault.balanceOf(bob), "share recipient ledger at funded budget");
+    }
+
+    /// @notice A module cannot consume the token epilogue by reverting with a huge payload.
+    function test_oversizedRevertDataRemainsFailOpenAndReleasesBothTokenEpilogues() public {
+        uint256 amount = _fundAlice();
+        vm.startPrank(alice);
+        usdfr.approve(address(vault), amount / 2);
+        uint256 shares = vault.deposit(amount / 2, alice);
+        vm.stopPrank();
+        ProvisioningOversizedRevertPoints oversized = new ProvisioningOversizedRevertPoints();
+        vm.startPrank(admin);
+        usdfr.setPointsModule(address(oversized));
+        vault.setPointsModule(address(oversized));
+        vm.stopPrank();
+
+        vm.expectEmit(true, true, false, true, address(usdfr));
+        emit PointsHookFailed(alice, bob, 1e18);
+        vm.prank(alice);
+        (bool tokenOk,) = address(usdfr).call{gas: 3_500_000}(abi.encodeCall(usdfr.transfer, (bob, 1e18)));
+        assertTrue(tokenOk, "oversized token revert data consumed the epilogue");
+        assertEq(usdfr.balanceOf(bob), 1e18, "token value did not move fail-open");
+
+        uint256 movedShares = shares / 10;
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit PointsHookFailed(alice, bob, movedShares);
+        vm.prank(alice);
+        (bool shareOk,) = address(vault).call{gas: 3_500_000}(abi.encodeCall(vault.transfer, (bob, movedShares)));
+        assertTrue(shareOk, "oversized share revert data consumed the epilogue");
+        assertEq(vault.balanceOf(bob), movedShares, "share value did not move fail-open");
+    }
+}
+
+abstract contract PointsHookGasColdEpochProbe is TokenLayerFixture {
+    PointsModule internal coldPoints;
+    uint256 internal coldAmount;
+
+    event PointsHookFailed(address indexed from, address indexed to, uint256 value);
+
+    function _additionalEpochs() internal pure virtual returns (uint256);
+
+    function setUp() public override {
+        super.setUp();
+        coldPoints = PointsModule(
+            address(
+                new ERC1967Proxy(
+                    address(new PointsModule()),
+                    abi.encodeCall(
+                        PointsModule.initialize, (admin, admin, address(compliance), address(vault), address(usdfr))
+                    )
+                )
+            )
         );
+        vm.startPrank(admin);
+        vault.setPointsModule(address(coldPoints));
+        usdfr.setPointsModule(address(coldPoints));
+        vm.stopPrank();
+
+        _mintUSDfr(alice, 1_000e6);
+        coldAmount = usdfr.balanceOf(alice) / 100;
+        vm.prank(alice);
+        usdfr.transfer(bob, coldAmount * 2);
+        for (uint256 i = 0; i < _additionalEpochs(); ++i) {
+            vm.warp(block.timestamp + 1 hours);
+            vm.prank(admin);
+            coldPoints.setRate(1e18 + i);
+        }
+    }
+
+    function _measureColdTransfer() internal returns (uint256 consumed) {
+        uint256 before = gasleft();
+        vm.prank(alice);
+        usdfr.transfer(bob, coldAmount);
+        consumed = before - gasleft();
+        (, uint256 aliceTracked) = coldPoints.trackedBalances(alice);
+        (, uint256 bobTracked) = coldPoints.trackedBalances(bob);
+        assertEq(aliceTracked, usdfr.balanceOf(alice), "cold sender ledger");
+        assertEq(bobTracked, usdfr.balanceOf(bob), "cold recipient ledger");
+    }
+
+    function _tryColdTransfer(uint256 budget) internal returns (bool ok, bool exact) {
+        vm.prank(alice);
+        (ok,) = address(usdfr).call{gas: budget}(abi.encodeCall(usdfr.transfer, (bob, coldAmount)));
+        (, uint256 aliceTracked) = coldPoints.trackedBalances(alice);
+        (, uint256 bobTracked) = coldPoints.trackedBalances(bob);
+        exact = aliceTracked == usdfr.balanceOf(alice) && bobTracked == usdfr.balanceOf(bob);
+    }
+}
+
+contract PointsHookGasCold128EpochProbeTest is PointsHookGasColdEpochProbe {
+    function _additionalEpochs() internal pure override returns (uint256) {
+        return 128;
+    }
+
+    function test_coldTwoWalletCheckpointAt128EpochsHasOnlyNarrowClassifierHeadroom() public {
+        uint256 consumed = _measureColdTransfer();
+        console2.log("cold two-wallet consumption after 128 appended epochs", consumed);
+        assertGt(consumed, 1_750_000, "the historical 2.6x margin claim unexpectedly became true");
+        assertLt(consumed, 2_000_000, "128 epochs exceed the documented classifier boundary");
+    }
+}
+
+contract PointsHookGasCold141EpochProbeTest is PointsHookGasColdEpochProbe {
+    function _additionalEpochs() internal pure override returns (uint256) {
+        return 141;
+    }
+
+    function test_141MissedEpochsStillCheckpointExactlyAtTheBoundaryBudget() public {
+        (bool ok, bool exact) = _tryColdTransfer(2_080_000);
+        assertTrue(ok, "141-epoch transfer did not complete");
+        assertTrue(exact, "141 missed epochs admitted a stale points ledger");
+    }
+}
+
+contract PointsHookGasCold142EpochProbeTest is PointsHookGasColdEpochProbe {
+    function _additionalEpochs() internal pure override returns (uint256) {
+        return 142;
+    }
+
+    /// @dev FRV-NEW-06: 2.08M at the token entry no longer masquerades as 2M
+    ///      actually offered to the hook. Underfunded exhaustion must roll back, leaving
+    ///      both balance ledgers exact; bounded fail-open beyond128 is tested separately.
+    function test_142MissedEpochsRejectGasBelowTheActuallyForwardedClassifier() public {
+        (bool ok, bool exact) = _tryColdTransfer(2_080_000);
+        assertFalse(ok, "an underfunded cold checkpoint must roll the transfer back");
+        assertTrue(exact, "the refused transfer must preserve both balance ledgers");
     }
 }

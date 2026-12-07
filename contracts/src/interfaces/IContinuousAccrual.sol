@@ -103,3 +103,10 @@ interface IAccrualVault {
     /// @notice Supplies a coherent price snapshot and current delivery admission state.
     function accrualPricingState() external view returns (IContinuousAccrual.PricingState memory);
 }
+
+/// @title IReliefPricingCache
+/// @notice Optional exact-discount preparation; it grants no financial authority.
+interface IReliefPricingCache {
+    /// @notice Derives reusable discounts from current protocol state, without caller-supplied values.
+    function prepareReliefPricing() external;
+}

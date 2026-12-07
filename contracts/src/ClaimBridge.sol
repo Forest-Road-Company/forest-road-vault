@@ -15,8 +15,10 @@ import {LossEventIds} from "./libraries/LossEventIds.sol";
 import {Roles} from "./libraries/Roles.sol";
 import {IContinuousAccrual} from "./interfaces/IContinuousAccrual.sol";
 import {IAccrualExposure} from "./interfaces/IAccrualExposure.sol";
-import {IAccrualLifecycle, IAccrualBridge} from "./interfaces/IAccrualLifecycle.sol";
+import {IAccrualBridge} from "./interfaces/IAccrualLifecycle.sol";
 import {BridgeAccrualLib} from "./libraries/BridgeAccrualLib.sol";
+import {BridgeFundingLib} from "./libraries/BridgeFundingLib.sol";
+import {BridgeMixedInterestLib} from "./libraries/BridgeMixedInterestLib.sol";
 
 /// @title ClaimBridge - tokenized facility positions (the CALIBER analog, ADR-0006)
 /// @notice Each ERC-721 token is the on-chain position of record for one identified,
@@ -148,6 +150,8 @@ contract ClaimBridge is
         mapping(uint256 classId => uint256) requiredMintAttestations;
         // Permanent continuous source, appended after all historical bridge fields.
         address accrualReserve;
+        // R13-M1: every accepted receipt or amendment invalidates older signed amendments.
+        mapping(uint256 tokenId => uint256) servicingNonce;
     }
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.ClaimBridge")) - 1)) & ~bytes32(uint256(0xff))
@@ -161,10 +165,31 @@ contract ClaimBridge is
     event Originated(uint256 indexed tokenId, uint256 indexed classId, bytes32 indexed borrowerId, bytes32 termsHash);
     event NextPaymentDueSet(uint256 indexed tokenId, uint64 previousDue, uint64 nextDue);
     event TermsAmended(uint256 indexed tokenId, bytes32 indexed amendmentId, bytes32 termsHash);
+    /// @notice A receipt or amendment advanced the state to which future amendments must bind.
+    event ServicingStateAdvanced(uint256 indexed tokenId, uint256 nonce);
     event StateChanged(uint256 indexed tokenId, LoanState from, LoanState to);
     event RequiredAttestationsSet(uint256 indexed classId, uint256 kindsMask);
     /// @notice Governance permanently bound this bridge's authenticated accrual source.
     event AccrualReserveSet(address indexed reserve);
+    /// @notice Governance permanently bound the borrower-payout policy used at origination.
+    event BorrowerPayoutRegistrySet(address indexed registry);
+    event MixedInterestOriginationPrepared(uint256 indexed tokenId, bytes32 indexed termsHash);
+    /// @notice Exact staged cash/PIK metadata; activated only by a later matching origination or amendment log.
+    event MixedInterestTermsStaged(
+        uint256 indexed facilityId,
+        bytes32 indexed actionId,
+        bytes32 indexed termsHash,
+        uint16 cashRateBps,
+        uint16 pikRateBps,
+        uint64 cashPaymentInterval,
+        uint64 nextCashPaymentDue,
+        uint64 pikCapitalizationInterval,
+        uint64 nextPikCapitalization
+    );
+    event MixedInterestOriginationCancelled(uint256 indexed tokenId);
+    event MixedInterestAmendmentPrepared(
+        uint256 indexed tokenId, bytes32 indexed amendmentId, bytes32 indexed termsHash
+    );
 
     /// @dev Number of `IAttestationOracle.AttestationKind` values. The mint-gate setter and the
     ///      `originate` gate loop BOTH derive from this, so a future kind cannot be accepted by
@@ -183,6 +208,24 @@ contract ClaimBridge is
     /// @param kindsMask The rejected mask.
     error Bridge_BadAttestationMask(uint256 kindsMask);
     error Bridge_BadFacility();
+    /// @notice Funding admission requires the complete historical Pending ledger.
+    /// @param cursor Next unclassified historical facility.
+    /// @param ceiling Captured exclusive origination frontier.
+    error Bridge_FundingBookUnavailable(uint256 cursor, uint256 ceiling);
+    /// @notice A bounded Pending bootstrap needs a batch between one and 100.
+    /// @param supplied The rejected batch size.
+    error Bridge_BadFundingBatch(uint256 supplied);
+    /// @notice A Pending facility was missing from, or duplicated in, its tracked ledger.
+    /// @param tokenId The inconsistent facility.
+    error Bridge_PendingFundingMismatch(uint256 tokenId);
+    /// @notice A bounded, on-chain-derived Pending classification batch completed.
+    /// @param cursor Next historical facility to inspect.
+    /// @param ceiling Captured exclusive origination frontier.
+    /// @param pendingPrincipal Complete prefix's remaining Pending principal.
+    /// @param ready Whether the captured prefix is fully classified.
+
+    event FundingBookBootstrapProgress(uint256 cursor, uint256 ceiling, uint256 pendingPrincipal, bool ready);
+
     /// @notice Legacy PIK coupon dates can change only after migration to the native lifecycle.
     error Bridge_LegacyPikScheduleRequiresMigration(uint256 tokenId);
     error Bridge_AttestationMissing(uint256 classId, IAttestationOracle.AttestationKind kind);
@@ -220,8 +263,13 @@ contract ClaimBridge is
     error Bridge_AccrualUnsupportedTerms(uint256 tokenId);
     /// @notice A continuous PIK schedule advances only through its accounting source or signed amendment.
     error Bridge_AccrualDueManaged(uint256 tokenId);
+    /// @notice A mixed facility must retain both legs through its dedicated lifecycle entry point.
+    error Bridge_MixedLifecycleRequired(uint256 tokenId);
+    /// @notice Activation requires the enabled, fresh and version-matched continuous system.
+    error Bridge_MixedInterestUnavailable();
 
     uint16 public constant MAX_INTEREST_RATE_BPS = 10_000;
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -254,6 +302,24 @@ contract ClaimBridge is
         $.registry = ICollateralRegistry(registry);
         $.oracle = IAttestationOracle(oracle);
         $.nextId = 1;
+        BridgeFundingLib.initialize();
+    }
+
+    /// @notice Completes bounded classification of historical Pending facilities after an upgrade.
+    /// @dev Permissionless and derived only from immutable on-chain facility identities/face.
+    ///      Originations and funding remain closed until the complete captured prefix is indexed.
+    /// @param maxFacilities Number to inspect this call, from one to 100.
+    function bootstrapFundingBook(uint256 maxFacilities) external nonReentrant {
+        _requireAccrualIdle();
+        BridgeFundingLib.bootstrap(_storage(), maxFacilities);
+    }
+
+    /// @notice Reports the complete Pending ledger and any unfinished historical bootstrap.
+    /// @return ready Whether new admission and funding can use the complete ledger.
+    /// @return cursor The next historical facility to inspect.
+    /// @return ceiling The captured exclusive origination frontier.
+    function fundingBookStatus() external view returns (bool ready, uint256 cursor, uint256 ceiling) {
+        return BridgeFundingLib.status();
     }
 
     // -- governance -------------------------------------------------------
@@ -272,6 +338,77 @@ contract ClaimBridge is
     /// @notice The permanent accounting source, or zero before continuous accrual is bound.
     function accrualReserve() external view returns (address) {
         return _storage().accrualReserve;
+    }
+
+    /// @notice Permanently binds the timelock-managed borrower-payout registry.
+    function setBorrowerPayoutRegistry(address registry) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        // The library returns the bound address only to keep the delegatecall compact. Binding
+        // either validates, stores and emits, or reverts; the host has no second value to check.
+        BridgeMixedInterestLib.bindBorrowerPayoutRegistry(registry);
+    }
+
+    /// @notice Irreversibly enables new mixed facilities after every accounting module matches.
+    function enableMixedInterest() external onlyRole(DEFAULT_ADMIN_ROLE) {
+        BridgeStorage storage $ = _storage();
+        address reserve = $.accrualReserve;
+        if (reserve == address(0) || !IContinuousAccrual(reserve).accrualSnapshot().enabled) {
+            revert Bridge_MixedInterestUnavailable();
+        }
+        IContinuousAccrual(reserve).requireAccrualFresh();
+        IAccrualExposure(reserve).requireAccrualIdle();
+        BridgeAccrualLib.activateMixed(reserve);
+        BridgeMixedInterestLib.enable();
+    }
+
+    /// @notice Exact cross-module version used by activation and downgrade checks.
+    function mixedInterestVersion() external pure returns (bytes32) {
+        return _MIXED_INTEREST_VERSION;
+    }
+
+    function mixedInterestEnabled() external view returns (bool) {
+        return BridgeMixedInterestLib.enabled();
+    }
+
+    /// @notice Stages the current next id's encoded common and leg terms for attester review.
+    /// @dev `encoded` is `abi.encode(OriginationTerms, InterestLegTerms)`. No facility or exposure
+    ///      exists until the ordinary `originate` call presents the exact common terms.
+    function prepareMixedOrigination(bytes calldata encoded)
+        external
+        onlyRole(Roles.ORIGINATOR_ROLE)
+        whenNotPaused
+        nonReentrant
+        returns (uint256 tokenId, bytes32 termsHash)
+    {
+        _requireAccrualFresh();
+        tokenId = _storage().nextId;
+        termsHash = BridgeMixedInterestLib.stageOrigination(tokenId, encoded);
+        emit MixedInterestOriginationPrepared(tokenId, termsHash);
+    }
+
+    function cancelPreparedMixedOrigination() external onlyRole(Roles.ORIGINATOR_ROLE) nonReentrant {
+        _requireAccrualIdle();
+        uint256 tokenId = _storage().nextId;
+        BridgeMixedInterestLib.clearPreparedOrigination(tokenId);
+        emit MixedInterestOriginationCancelled(tokenId);
+    }
+
+    /// @notice Stages both prospective leg schedules for exact attester review.
+    /// @dev `encoded` is `abi.encode(Amendment, InterestLegTerms)`. Staging alone does not
+    ///      checkpoint, amend or otherwise change a live facility.
+    function prepareMixedAmendment(uint256 tokenId, bytes32 amendmentId, bytes calldata encoded)
+        external
+        onlyRole(Roles.ORIGINATOR_ROLE)
+        whenNotPaused
+        nonReentrant
+        returns (bytes32 termsHash)
+    {
+        _requireAccrualFresh();
+        Facility storage f = _facility(_storage(), tokenId);
+        if (!BridgeMixedInterestLib.configured(tokenId)) revert Bridge_MixedLifecycleRequired(tokenId);
+        if (f.state != LoanState.Active && f.state != LoanState.Amortizing) revert Bridge_BadFacility();
+        if (amendmentId == bytes32(0)) revert Bridge_BadFacility();
+        termsHash = BridgeMixedInterestLib.stageAmendment(tokenId, amendmentId, encoded);
+        emit MixedInterestAmendmentPrepared(tokenId, amendmentId, termsHash);
     }
 
     /// @notice Sets the attestation kinds required to mint a facility of `classId`
@@ -339,34 +476,21 @@ contract ClaimBridge is
         returns (uint256 tokenId)
     {
         _requireAccrualFresh();
-        Facility memory f;
-        f.classId = terms.classId;
-        f.borrowerId = terms.borrowerId;
-        f.stateId = terms.stateId;
-        f.principal = terms.principal;
-        f.ltvBps = terms.ltvBps;
-        f.interestRateBps = terms.interestRateBps;
-        f.maturity = terms.maturity;
-        f.fundingRecipient = terms.fundingRecipient;
-        f.paymentInterval = terms.paymentInterval;
-        f.nextPaymentDue = terms.nextPaymentDue;
-        f.rateType = terms.rateType;
-        f.dayCountConvention = terms.dayCountConvention;
-        f.renewable = terms.renewable;
-        f.paymentScheduleHash = terms.paymentScheduleHash;
-        f.rateIndexRef = terms.rateIndexRef;
-        f.renewalTermsHash = terms.renewalTermsHash;
-        f.offchainRef = terms.offchainRef;
-        f.pik = terms.pik;
-        f.state = LoanState.Pending;
-        return _originate(holder, f);
+        Facility memory f = _facilityFrom(terms);
+        BridgeStorage storage $ = _storage();
+        bytes32 termsHash = BridgeMixedInterestLib.commitment($.nextId);
+        if (termsHash == bytes32(0)) termsHash = keccak256(abi.encode(terms));
+        else termsHash = BridgeMixedInterestLib.preparedOrigination($.nextId, abi.encode(terms));
+        return _originate(holder, f, termsHash);
     }
 
     /// @dev The external ABI deliberately exposes each signed term separately. Packing them
     ///      into the already-storage-compatible `Facility` shape here keeps the gate below
     ///      Solidity's stack limit without weakening or duplicating any validation.
-    function _originate(address holder, Facility memory f) private returns (uint256 tokenId) {
+    function _originate(address holder, Facility memory f, bytes32 termsHash) private returns (uint256 tokenId) {
         BridgeStorage storage $ = _storage();
+        BridgeFundingLib.requireReady();
+        bool mixed = BridgeMixedInterestLib.configured($.nextId);
         if (holder == address(0)) revert Bridge_ZeroAddress();
         // Facility defaults and protocol custody incidents share SGrove's uint256 event key.
         // Confining sequential facility ids to the lower half makes the upper incident namespace
@@ -389,10 +513,14 @@ contract ClaimBridge is
             // absolute timestamp and `paymentInterval` a duration.
             f.principal == 0 || f.borrowerId == bytes32(0) || f.fundingRecipient == address(0) || f.interestRateBps == 0
                 || f.interestRateBps > MAX_INTEREST_RATE_BPS || f.paymentInterval == 0
-                || f.paymentInterval > f.nextPaymentDue || f.paymentScheduleHash == bytes32(0)
+                || (!mixed && f.paymentInterval > f.nextPaymentDue) || f.paymentScheduleHash == bytes32(0)
                 || f.offchainRef == bytes32(0)
                 || ((f.classId == Config.CLASS_FILM_TAX_CREDITS) == (f.stateId == bytes32(0)))
         ) revert Bridge_BadFacility();
+
+        // The returned `true` keeps the linked delegatecall free of solc's codeless-target guard.
+        // Admission depends on the call completing; every refusal reverts with the recipient.
+        BridgeMixedInterestLib.requireFundingRecipientAllowed(f.fundingRecipient);
 
         // -- on-chain conditions -------------------------------------------
         ICollateralRegistry.ClassParams memory p = $.registry.classParams(f.classId);
@@ -435,7 +563,7 @@ contract ClaimBridge is
         // -- off-chain conditions: required attestations, all satisfied NOW -
         // AUDIT FIX (P-32): every deal-identity attestation is bound to the same terms hash.
         // Valuation is deliberately excluded: its payload is the mark, not a deal identity.
-        _requireMintAttestations($, f.classId, $.nextId, _creditTermsHash(f));
+        BridgeFundingLib.requireMintAttestations($, f.classId, $.nextId, termsHash);
 
         // -- marked-to-market extension (ADR-0015): fresh mark, value-bounded draw -
         if (p.model == ICollateralRegistry.CollateralModel.MarkedToMarket) {
@@ -452,8 +580,9 @@ contract ClaimBridge is
 
         tokenId = $.nextId++;
         $.facilities[tokenId] = f;
+        BridgeFundingLib.addPending($, tokenId);
         _safeMint(holder, tokenId);
-        emit Originated(tokenId, f.classId, f.borrowerId, _creditTermsHash(f));
+        emit Originated(tokenId, f.classId, f.borrowerId, termsHash);
     }
 
     /// @notice Re-validates that a PENDING facility still satisfies its origination gate
@@ -472,27 +601,7 @@ contract ClaimBridge is
     /// @param tokenId The pending facility about to be funded.
     function checkFundable(uint256 tokenId) external view {
         _requireAccrualFresh();
-        BridgeStorage storage $ = _storage();
-        Facility storage f = _facility($, tokenId);
-        if (f.state != LoanState.Pending) revert Bridge_NotPending(tokenId);
-        ICollateralRegistry.ClassParams memory p = $.registry.classParams(f.classId);
-        if (!p.active) revert Bridge_ClassInactive(f.classId);
-        if (f.maturity <= block.timestamp) revert Bridge_FacilityMatured(tokenId);
-        if (f.nextPaymentDue <= block.timestamp) revert Bridge_BadFacility();
-        if (_accrualEnabled($)) _requireAccrualTerms(tokenId, f.pik, f.rateType, f.dayCountConvention);
-
-        // AUDIT FIX (P-32): re-check every deal-identity attestation against the stored terms;
-        // Valuation retains its mark payload and is checked below by its own freshness/value limb.
-        _requireMintAttestations($, f.classId, tokenId, _creditTermsHash(f));
-
-        if (p.model == ICollateralRegistry.CollateralModel.MarkedToMarket) {
-            (uint256 value, uint64 asOf) = $.oracle.latestValuation(tokenId);
-            if (asOf == 0 || block.timestamp - asOf > p.maxMarkAge) {
-                revert Bridge_ValuationStale(tokenId, asOf, p.maxMarkAge);
-            }
-            uint256 maxByValue = value * f.ltvBps / Config.BPS;
-            if (f.principal > maxByValue) revert Bridge_LtvExceedsValue(f.principal, maxByValue);
-        }
+        BridgeFundingLib.checkFundable(_storage(), tokenId);
     }
 
     /// @notice Retires a PENDING facility that will never be funded (AUDIT FIX M-02):
@@ -505,6 +614,7 @@ contract ClaimBridge is
         BridgeStorage storage $ = _storage();
         Facility storage f = _facility($, tokenId);
         if (f.state != LoanState.Pending) revert Bridge_NotPending(tokenId);
+        BridgeFundingLib.removePending($, tokenId);
         // release exposure BEFORE burning: same-tx reversal keeps the concentration book
         // and the NFT set describing the same reality (registry decrease is CREDIT_ROLE,
         // which the bridge already holds for origination's increase).
@@ -533,6 +643,10 @@ contract ClaimBridge is
         // outstanding principal closes out to Resolved and unfreezes the position.
         || ((from == LoanState.Defaulted || from == LoanState.Accelerated) && to == LoanState.Resolved);
         if (!ok) revert Bridge_InvalidTransition(tokenId, from, to);
+        if (from == LoanState.Pending) {
+            BridgeFundingLib.requireReady();
+            BridgeFundingLib.removePending($, tokenId);
+        }
         f.state = to;
         emit StateChanged(tokenId, from, to);
     }
@@ -546,16 +660,16 @@ contract ClaimBridge is
     /// @notice Advances the due date after an exact, attested payment.
     function setNextPaymentDue(uint256 tokenId, uint64 nextDue) external onlyRole(Roles.CREDIT_ROLE) nonReentrant {
         _requireAccrualIdle();
-        BridgeStorage storage $ = _storage();
-        Facility storage f = _facility($, tokenId);
-        if (f.state != LoanState.Active && f.state != LoanState.Amortizing) {
-            revert Bridge_InvalidTransition(tokenId, f.state, f.state);
-        }
-        if (f.pik && _accrualEnabled($)) revert Bridge_AccrualDueManaged(tokenId);
-        uint64 previous = f.nextPaymentDue;
-        if (nextDue <= previous || nextDue > f.maturity) revert Bridge_BadFacility();
-        f.nextPaymentDue = nextDue;
-        emit NextPaymentDueSet(tokenId, previous, nextDue);
+        BridgeMixedInterestLib.setCashDue(tokenId, nextDue);
+    }
+
+    /// @notice Invalidates signed amendments before the bound servicing operation makes external calls.
+    /// @dev A failed receipt rolls this advance back atomically. This adds no pause gate to repayment.
+    /// @param tokenId Known facility whose trusted credit module is processing a receipt.
+    function recordServicingReceipt(uint256 tokenId) external onlyRole(Roles.CREDIT_ROLE) nonReentrant {
+        _requireAccrualIdle();
+        _facility(_storage(), tokenId);
+        BridgeMixedInterestLib.advanceServicingState(tokenId);
     }
 
     /// @inheritdoc IAccrualBridge
@@ -563,19 +677,7 @@ contract ClaimBridge is
     ///      has no source-idle or freshness gate; it cannot amend terms, invent a maturity extension,
     ///      alter cash due dates or accept the coordinator's terminal zero sentinel.
     function setAccruedPaymentDue(uint256 tokenId, uint64 nextDue) external {
-        BridgeStorage storage $ = _storage();
-        if ($.accrualReserve == address(0) || msg.sender != $.accrualReserve) {
-            revert Bridge_AccrualReserveOnly(msg.sender);
-        }
-        Facility storage f = _facility($, tokenId);
-        if (!f.pik) revert Bridge_BadFacility();
-        if (f.state != LoanState.Active && f.state != LoanState.Amortizing) {
-            revert Bridge_InvalidTransition(tokenId, f.state, f.state);
-        }
-        uint64 previous = f.nextPaymentDue;
-        if (nextDue <= previous || nextDue > f.maturity) revert Bridge_BadFacility();
-        f.nextPaymentDue = nextDue;
-        emit NextPaymentDueSet(tokenId, previous, nextDue);
+        BridgeMixedInterestLib.setPikDue(tokenId, nextDue);
     }
 
     /// @notice Applies a quorum-attested servicing amendment or renewal.
@@ -586,69 +688,7 @@ contract ClaimBridge is
         nonReentrant
     {
         _requireAccrualFresh();
-        BridgeStorage storage $ = _storage();
-        Facility storage f = _facility($, tokenId);
-        if (f.state != LoanState.Active && f.state != LoanState.Amortizing) revert Bridge_BadFacility();
-        ICollateralRegistry.ClassParams memory p = $.registry.classParams(f.classId);
-        if (
-            amendmentId == bytes32(0) || a.interestRateBps == 0 || a.interestRateBps > MAX_INTEREST_RATE_BPS
-                || a.paymentInterval == 0 || a.nextPaymentDue <= block.timestamp || a.nextPaymentDue > a.maturity
-                || a.paymentInterval > a.nextPaymentDue // same schedule sanity as origination
-                || a.maturity <= block.timestamp || a.maturity > block.timestamp + p.maxMaturity
-                || a.paymentScheduleHash == bytes32(0)
-        ) revert Bridge_BadFacility();
-        if (a.maturity > f.maturity && !f.renewable) revert Bridge_BadFacility();
-        if (a.rateType == RateType.Variable && a.rateIndexRef == bytes32(0)) revert Bridge_BadFacility();
-        if (a.rateType == RateType.Fixed && a.rateIndexRef != bytes32(0)) revert Bridge_BadFacility();
-        if (a.renewable != (a.renewalTermsHash != bytes32(0))) revert Bridge_BadFacility();
-        // THE SAME GATE ON THE AMENDMENT PATH, and this is the one that actually mattered. An
-        // amendment writes `rateType` and `dayCountConvention` freely (below), so without this a
-        // servicer could amend a LIVE, PERFORMING PIK facility into a shape its crank cannot
-        // service and freeze it permanently. See the note at origination.
-        if (f.pik && (a.rateType != RateType.Fixed || a.dayCountConvention != DayCountConvention.Actual360)) {
-            revert Bridge_BadFacility();
-        }
-
-        bool continuous = _accrualEnabled($);
-        if (continuous) _requireAccrualTerms(tokenId, f.pik, a.rateType, a.dayCountConvention);
-        // The legacy waterfall retains its original coupon cursor. Refuse an amendment
-        // it cannot execute; the native lifecycle below can close and replace that schedule.
-        if (!continuous && f.pik && (a.paymentInterval != f.paymentInterval || a.nextPaymentDue != f.nextPaymentDue)) {
-            revert Bridge_LegacyPikScheduleRequiresMigration(tokenId);
-        }
-
-        bytes32 expected = keccak256(abi.encode(amendmentId, tokenId, a));
-        (bytes32 payload,, bool ok) = $.oracle.latestPayload(tokenId, IAttestationOracle.AttestationKind.TermsAmended);
-        if (!ok || payload != expected) revert Bridge_TermsAmendmentNotAttested(tokenId);
-        $.oracle.consume(tokenId, IAttestationOracle.AttestationKind.TermsAmended);
-
-        // The reserve sees the old stored contract and a consumed exact attestation. It closes
-        // the old curve at this block, keeps the frozen PIK basis and installs only future terms.
-        // Any reserve failure atomically restores attestation consumption and every bridge field.
-        if (continuous) {
-            IAccrualLifecycle($.accrualReserve).amendAccruingLoan(
-                tokenId,
-                IAccrualLifecycle.Terms({
-                    rateBps: a.interestRateBps,
-                    yearSeconds: a.dayCountConvention == DayCountConvention.Actual360 ? uint32(360 days) : uint32(365 days),
-                    nextPaymentDue: a.nextPaymentDue,
-                    paymentInterval: a.paymentInterval,
-                    maturity: a.maturity
-                })
-            );
-        }
-
-        f.interestRateBps = a.interestRateBps;
-        f.maturity = a.maturity;
-        f.paymentInterval = a.paymentInterval;
-        f.nextPaymentDue = a.nextPaymentDue;
-        f.rateType = a.rateType;
-        f.dayCountConvention = a.dayCountConvention;
-        f.renewable = a.renewable;
-        f.paymentScheduleHash = a.paymentScheduleHash;
-        f.rateIndexRef = a.rateIndexRef;
-        f.renewalTermsHash = a.renewalTermsHash;
-        emit TermsAmended(tokenId, amendmentId, _creditTermsHash(f));
+        BridgeMixedInterestLib.amendTerms(tokenId, amendmentId, abi.encode(a));
     }
 
     // -- views ------------------------------------------------------------
@@ -656,6 +696,46 @@ contract ClaimBridge is
     /// @notice Full facility record (reverts for unknown tokens).
     function facility(uint256 tokenId) external view returns (Facility memory) {
         return _facility(_storage(), tokenId);
+    }
+
+    /// @notice Version of the accepted servicing history; never inferred from wall-clock time.
+    /// @param tokenId Known facility to query.
+    /// @return Current receipt/amendment generation, starting at zero for existing facilities.
+    function servicingNonce(uint256 tokenId) external view returns (uint256) {
+        BridgeStorage storage $ = _storage();
+        _facility($, tokenId);
+        return $.servicingNonce[tokenId];
+    }
+
+    /// @notice Current one-leg amendment payload, including the standing terms and servicing version.
+    /// @dev Obtain this before signing. Any intervening payment or amendment requires a fresh payload.
+    /// @param tokenId Known one-leg facility to amend.
+    /// @param amendmentId Identity of the proposed amendment.
+    /// @param a Exact prospective terms to be attested.
+    /// @return Payload for the existing TermsAmended quorum attestation.
+    function amendmentTermsHash(uint256 tokenId, bytes32 amendmentId, Amendment calldata a)
+        external
+        view
+        returns (bytes32)
+    {
+        _facility(_storage(), tokenId);
+        if (BridgeMixedInterestLib.configured(tokenId)) revert Bridge_MixedLifecycleRequired(tokenId);
+        return BridgeMixedInterestLib.singleAmendmentHash(tokenId, amendmentId, abi.encode(a));
+    }
+
+    /// @notice Current two-leg amendment payload; the matching plan must still be staged before use.
+    /// @param tokenId Known mixed-interest facility to amend.
+    /// @param amendmentId Identity of the proposed amendment.
+    /// @param encoded ABI-encoded Amendment and InterestLegTerms tuple.
+    /// @return Payload for the existing TermsAmended quorum attestation.
+    function mixedAmendmentTermsHash(uint256 tokenId, bytes32 amendmentId, bytes calldata encoded)
+        external
+        view
+        returns (bytes32)
+    {
+        _facility(_storage(), tokenId);
+        if (!BridgeMixedInterestLib.configured(tokenId)) revert Bridge_MixedLifecycleRequired(tokenId);
+        return BridgeMixedInterestLib.amendmentHash(tokenId, amendmentId, encoded);
     }
 
     /// @notice The `CreditIssued` payload an attester quorum must sign to authorize a facility
@@ -671,28 +751,40 @@ contract ClaimBridge is
         return keccak256(abi.encode(terms));
     }
 
-    function _creditTermsHash(Facility memory f) private pure returns (bytes32) {
-        OriginationTerms memory t = OriginationTerms({
-            classId: f.classId,
-            borrowerId: f.borrowerId,
-            stateId: f.stateId,
-            principal: f.principal,
-            ltvBps: f.ltvBps,
-            interestRateBps: f.interestRateBps,
-            maturity: f.maturity,
-            fundingRecipient: f.fundingRecipient,
-            paymentInterval: f.paymentInterval,
-            nextPaymentDue: f.nextPaymentDue,
-            rateType: f.rateType,
-            dayCountConvention: f.dayCountConvention,
-            renewable: f.renewable,
-            paymentScheduleHash: f.paymentScheduleHash,
-            rateIndexRef: f.rateIndexRef,
-            renewalTermsHash: f.renewalTermsHash,
-            offchainRef: f.offchainRef,
-            pik: f.pik
-        });
-        return keccak256(abi.encode(t));
+    function mixedInterestTerms(uint256 tokenId)
+        external
+        view
+        returns (BridgeMixedInterestLib.InterestLegTerms memory)
+    {
+        _facility(_storage(), tokenId);
+        return BridgeMixedInterestLib.terms(tokenId);
+    }
+
+    function isMixedInterest(uint256 tokenId) external view returns (bool) {
+        _facility(_storage(), tokenId);
+        return BridgeMixedInterestLib.configured(tokenId);
+    }
+
+    function _facilityFrom(OriginationTerms calldata terms) private pure returns (Facility memory f) {
+        f.classId = terms.classId;
+        f.borrowerId = terms.borrowerId;
+        f.stateId = terms.stateId;
+        f.principal = terms.principal;
+        f.ltvBps = terms.ltvBps;
+        f.interestRateBps = terms.interestRateBps;
+        f.maturity = terms.maturity;
+        f.fundingRecipient = terms.fundingRecipient;
+        f.paymentInterval = terms.paymentInterval;
+        f.nextPaymentDue = terms.nextPaymentDue;
+        f.rateType = terms.rateType;
+        f.dayCountConvention = terms.dayCountConvention;
+        f.renewable = terms.renewable;
+        f.paymentScheduleHash = terms.paymentScheduleHash;
+        f.rateIndexRef = terms.rateIndexRef;
+        f.renewalTermsHash = terms.renewalTermsHash;
+        f.offchainRef = terms.offchainRef;
+        f.pik = terms.pik;
+        f.state = LoanState.Pending;
     }
 
     /// @notice Required mint-attestation mask for a class.
@@ -746,67 +838,6 @@ contract ClaimBridge is
     ///      satisfied. AssignmentExecuted, UCCFiled and CreditIssued are deal identity facts and
     ///      must carry the exact `creditTermsHash`; Valuation is intentionally left on its own mark
     ///      payload and checked by the marked-to-market branch.
-    function _requireMintAttestations(BridgeStorage storage $, uint256 classId, uint256 facilityId, bytes32 termsHash)
-        private
-        view
-    {
-        uint256 mask = $.requiredMintAttestations[classId];
-        // An unset class must satisfy the same mandatory gate as a configured class.
-        if (mask & BIT_CREDIT_ISSUED == 0) revert Bridge_BadAttestationMask(mask);
-        // Preserve the original missing-attestation precedence: a present bit is checked before
-        // any payload comparison, so a genuinely absent documentary fact remains
-        // `Bridge_AttestationMissing` rather than looking like a malformed commitment.
-        for (uint256 k = 0; k < KIND_COUNT; ++k) {
-            if (mask & (1 << k) == 0) continue;
-            IAttestationOracle.AttestationKind kind = IAttestationOracle.AttestationKind(uint8(k));
-            (,, bool ok) = $.oracle.latestPayload(facilityId, kind);
-            if (!ok) revert Bridge_AttestationMissing(classId, kind);
-        }
-
-        // ORDER IS LOAD-BEARING BELOW THIS LINE. DO NOT REORDER, AND DO NOT NARROW THE LOOP ABOVE.
-        //
-        // Both remaining `latestPayload` reads in this function DISCARD the `ok` flag, and that is
-        // safe ONLY because of what the loop above has already done: it reverts
-        // `Bridge_AttestationMissing` for EVERY bit set in `mask`, over the same
-        // `0..KIND_COUNT-1` range these two reads are gated on, and this function is `view` so the
-        // oracle cannot change underneath them. Under those three conditions a dropped `ok` cannot
-        // hide an absent attestation, because an absent one has already reverted.
-        //
-        // Reorder these blocks above the loop, narrow the loop's range or its mask, or make this
-        // function non-view, and BOTH reads below become real defects: a missing attestation would
-        // read as `payload == bytes32(0)` and be compared against `termsHash` rather than refused.
-        // Recorded 2026-09-10 during the first Slither triage on this tree, which dispositioned
-        // these two `unused-return` findings as safe on exactly this reasoning. A property that
-        // holds by ordering has to be stated where someone would break it.
-        //
-        // Check the existing terms-quorum limb first to preserve H-4's established error surface.
-        // Documentary payloads are then checked below; P-32 adds those checks without changing the
-        // diagnostics callers already receive for a mismatched CreditIssued bundle.
-        if (mask & BIT_CREDIT_ISSUED != 0) {
-            (bytes32 payload,,) = $.oracle.latestPayload(facilityId, IAttestationOracle.AttestationKind.CreditIssued);
-            if (payload != termsHash) {
-                revert Bridge_TermsNotAttested(facilityId, termsHash, payload);
-            }
-        }
-
-        for (uint256 k = 0; k < KIND_COUNT; ++k) {
-            if (mask & (1 << k) == 0) continue;
-            IAttestationOracle.AttestationKind kind = IAttestationOracle.AttestationKind(uint8(k));
-            if (_isDealIdentityKind(kind) && kind != IAttestationOracle.AttestationKind.CreditIssued) {
-                (bytes32 payload,,) = $.oracle.latestPayload(facilityId, kind);
-                if (payload != termsHash) {
-                    revert Bridge_AttestationNotBoundToDeal(classId, kind, termsHash, payload);
-                }
-            }
-        }
-    }
-
-    function _isDealIdentityKind(IAttestationOracle.AttestationKind kind) private pure returns (bool) {
-        return kind == IAttestationOracle.AttestationKind.AssignmentExecuted
-            || kind == IAttestationOracle.AttestationKind.UCCFiled
-            || kind == IAttestationOracle.AttestationKind.CreditIssued;
-    }
-
     function _facility(BridgeStorage storage $, uint256 tokenId) private view returns (Facility storage f) {
         if (tokenId == 0 || tokenId >= $.nextId) revert Bridge_UnknownToken(tokenId);
         f = $.facilities[tokenId];
@@ -846,8 +877,9 @@ contract ClaimBridge is
     }
 
     /// @dev An upgrade cannot replace lifecycle accounting during a protected source operation.
-    function _authorizeUpgrade(address) internal view override onlyRole(Roles.UPGRADER_ROLE) {
+    function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         _requireAccrualIdle();
+        if (BridgeMixedInterestLib.enabled()) BridgeAccrualLib.validateMixedImplementation(implementation);
     }
 
     /// @dev Admissions and prospective economic amendments require the authoritative current book.
@@ -860,22 +892,6 @@ contract ClaimBridge is
     function _requireAccrualIdle() private view {
         address reserve = _storage().accrualReserve;
         if (reserve != address(0)) IAccrualExposure(reserve).requireAccrualIdle();
-    }
-
-    /// @dev Binding prepares modules before activation and does not rewrite legacy funded terms.
-    function _accrualEnabled(BridgeStorage storage $) private view returns (bool) {
-        return $.accrualReserve != address(0) && IContinuousAccrual($.accrualReserve).accrualSnapshot().enabled;
-    }
-
-    /// @dev Continuous cash supports fixed Actual/360 and Actual/365; PIK retains fixed Actual/360.
-    function _requireAccrualTerms(uint256 tokenId, bool pik, RateType rateType, DayCountConvention dayCount)
-        private
-        pure
-    {
-        if (
-            rateType != RateType.Fixed || dayCount == DayCountConvention.Thirty360
-                || (pik && dayCount != DayCountConvention.Actual360)
-        ) revert Bridge_AccrualUnsupportedTerms(tokenId);
     }
 
     function _storage() private pure returns (BridgeStorage storage $) {

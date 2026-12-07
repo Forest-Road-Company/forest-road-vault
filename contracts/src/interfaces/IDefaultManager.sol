@@ -21,6 +21,15 @@ import {IReserveLossAbsorber} from "./IReserveLossAbsorber.sol";
 ///      ReserveManager performs live custody cascades inline; the retained entry emits no event
 ///      and must not be represented as coverage of that shipped path.
 interface IDefaultManager is IRevisionedImpairmentSource, IReserveLossAbsorber {
+    /// @notice Fresh zero history or a one-time, evidenced legacy loss-protection credit.
+    event HistoricalProtectedCapitalInitialized(uint256 capital, bytes32 indexed evidenceHash);
+    /// @notice Adds independently reconciled historical protection to the global fee basis once.
+    /// @dev Governance only. Credit before source wiring or any post-upgrade fee checkpoint.
+
+    function initializeProtectedCapitalBasis(uint256 historicalCapital, bytes32 evidenceHash) external;
+    /// @notice Whether fresh initialization or the one-time legacy basis adjustment completed.
+    function protectedCapitalBasisInitialized() external view returns (bool);
+
     // ── Events ───────────────────────────────────────────────────────────
     event DefaultDeclared(uint256 indexed tokenId, uint256 indexed classId, bytes32 remedyRef);
     /// @notice The off-chain enforcement trigger (UCC remedies / custodian liquidation).
@@ -29,8 +38,9 @@ interface IDefaultManager is IRevisionedImpairmentSource, IReserveLossAbsorber {
     event MarginCalled(uint256 indexed tokenId, uint256 ltvBps, uint64 cureDeadline);
     event MarginCallCleared(uint256 indexed tokenId, uint256 ltvBps);
     event LiquidationInitiated(uint256 indexed tokenId, uint256 ltvBps);
-    /// @notice The cascade record: loss == absorbed (curator) + covered (backstop) +
-    ///         depositorLoss (vault), burned in the same transaction as the write-down.
+    /// @notice The cascade record. Loss equals newly absorbed curator/backstop capital plus
+    ///         depositorLoss plus any earlier junior prepayment consumed in the paired
+    ///         ExitPrepaymentConsumed event. All new burns and the write-down are atomic.
     event LossRealized(
         uint256 indexed tokenId,
         uint256 indexed classId,
@@ -375,6 +385,15 @@ interface IDefaultManager is IRevisionedImpairmentSource, IReserveLossAbsorber {
     /// @param tokenId The facility being repaid.
     function onPerformingRepayment(uint256 tokenId) external;
 
+    /// @notice CREDIT_ROLE hook after a verified performing cash payment. Clears a
+    ///         past-due mark only when the authenticated next due date advanced beyond the marked
+    ///         episode and is now within the class grace window. A no-op for unmarked facilities,
+    ///         an unchanged due date, or a catch-up payment that remains overdue.
+    /// @dev The legacy selector also handles verified principal-only receipts. The Waterfall
+    ///      calls it only after distributing an authenticated performing payment.
+    /// @param tokenId The facility whose performing payment was distributed.
+    function onPerformingInterestPayment(uint256 tokenId) external;
+
     /// @notice Per-class outstanding principal of loans in default whose loss is not yet
     ///         realized (ADR-0022 impairment pool).
     function declaredDefaultedPrincipal(uint256 classId) external view returns (uint256);
@@ -405,6 +424,13 @@ interface IDefaultManager is IRevisionedImpairmentSource, IReserveLossAbsorber {
     ///      release runs in the over-marking direction.
     /// @return anchor The block timestamp the oldest live episode's relief began at.
     function pastDueReliefAnchor() external view returns (uint256 anchor);
+
+    /// @notice This loan's persistent due-date episode and the time its own relief began.
+    /// @dev Clearing/re-marking an unchanged due date does not restart the clock.
+    /// @param tokenId The facility whose payment episode is queried.
+    /// @return due The high-water due date identifying the payment episode.
+    /// @return startedAt The first mark timestamp retained for that episode.
+    function pastDueReliefEpisode(uint256 tokenId) external view returns (uint64 due, uint64 startedAt);
 
     // AUDIT FIX (SWEEP-3 S3-F3) — NO `reliefEpisode(tokenId)` GETTER, AND THAT IS A BUDGET
     // DECISION, NOT AN OVERSIGHT. The per-facility episode record

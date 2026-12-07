@@ -466,8 +466,9 @@ contract QueueHandler is GuardProbe {
     }
 
     /// @dev Mints USDfr through the real KYC-gated path and stakes it, in whole USDC units.
-    ///      Minting raises the IDLE RESERVE, and therefore `availableLiquidity()`, by the same
-    ///      amount — every caller below sizes against the budget only AFTER its staking is done.
+    ///      These deliberate rounding probes require qualified cash: hold real primary cash
+    ///      through the existing cooldown before sizing their boundary. Ordinary stake/mint
+    ///      actions keep their natural timestamps and continue testing unseasoned cash.
     function _stakeExact(address actor, uint256 assets18) private returns (bool) {
         uint256 units = assets18 / 1e12;
         if (units == 0) return false;
@@ -480,6 +481,7 @@ contract QueueHandler is GuardProbe {
         usdfr.approve(address(vault), amount);
         vault.deposit(amount, actor);
         vm.stopPrank();
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
         return true;
     }
 
@@ -501,17 +503,20 @@ contract QueueHandler is GuardProbe {
         ok = true;
     }
 
-    /// @dev Raises the idle reserve to at least `targetIdle` by an ordinary KYC'd mint.
+    /// @dev Builds qualified cash for the deliberate boundary probes using real KYC'd
+    /// minting and the full existing21-day hold; no privileged receipt or allowance is forged.
     function _mintIdleAtLeast(uint256 targetIdle) private {
         uint256 idle = reserves.idleReserve();
-        if (idle >= targetIdle) return;
-        uint256 units = Math.ceilDiv(targetIdle - idle, 1e12);
-        address actor = actors[0];
-        usdc.mint(actor, units);
-        vm.startPrank(actor);
-        usdc.approve(address(controller), units);
-        controller.mint(units);
-        vm.stopPrank();
+        if (idle < targetIdle) {
+            uint256 units = Math.ceilDiv(targetIdle - idle, 1e12);
+            address actor = actors[0];
+            usdc.mint(actor, units);
+            vm.startPrank(actor);
+            usdc.approve(address(controller), units);
+            controller.mint(units);
+            vm.stopPrank();
+        }
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
     }
 
     /// @dev Lowers the idle reserve to exactly `targetIdle` by ordinary KYC'd redemptions.

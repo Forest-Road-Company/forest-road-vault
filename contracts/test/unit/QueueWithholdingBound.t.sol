@@ -24,6 +24,8 @@ contract QueueLinearVault is ERC20 {
     QueueQuoteAsset private immutable asset;
     uint256 public numerator = 1;
     uint256 public denominator = 1;
+    uint256 public realizedNumerator;
+    uint256 public realizedDenominator;
 
     constructor(QueueQuoteAsset token) ERC20("Quote shares", "SHARES") {
         asset = token;
@@ -46,8 +48,15 @@ contract QueueLinearVault is ERC20 {
         return 0;
     }
 
+    function setRealizedRate(uint256 n, uint256 d) external {
+        realizedNumerator = n;
+        realizedDenominator = d;
+    }
+
     function convertToAssets(uint256 shares) external view returns (uint256) {
-        return previewRedeem(shares);
+        return realizedDenominator == 0
+            ? previewRedeem(shares)
+            : Math.mulDiv(shares, realizedNumerator, realizedDenominator);
     }
 
     function previewRedeem(uint256 shares) public view returns (uint256) {
@@ -70,6 +79,10 @@ contract QueueLinearVault is ERC20 {
         return address(0);
     }
 
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     function unvestedYield() external pure returns (uint256) {
         return 0;
     }
@@ -88,6 +101,10 @@ contract QueueLinearVault is ERC20 {
 
 contract QueueQuoteReserve {
     uint256 public idleReserve = 1e12;
+
+    function settlementLiquidity() external view returns (uint256) {
+        return idleReserve;
+    }
 
     function reserveLossExitsLocked() external pure returns (bool) {
         return false;

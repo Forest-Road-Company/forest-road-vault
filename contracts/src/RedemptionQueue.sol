@@ -108,6 +108,7 @@ contract RedemptionQueue is
         uint256 count;
         uint256 aggregateShares;
         uint256 withheld;
+        uint256 withheldRequestId;
         uint256 blockedEligibleAt;
         uint8 stopReason;
     }
@@ -178,6 +179,11 @@ contract RedemptionQueue is
     ///      settlement exactly at its floor. No positive distribution means refusal regardless
     ///      of the credit. QueueWithholdingBoundTest exercises the production selection path.
     uint256 private constant MIN_RESIDUE_VALUE = 1e12;
+
+    /// @dev Bounds multi-head reachability lookahead inside the sub-share rounding band so
+    ///      `closeEpoch` cannot face an unbounded queue scan while still recognizing valid
+    ///      multi-head Q-01 whole-request completions.
+    uint256 private constant MAX_CAPACITY_LOOKAHEAD = 64;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -324,11 +330,19 @@ contract RedemptionQueue is
     {
         if (maxRequests == 0) revert Queue_ZeroAmount();
         QueueStorage storage $ = _storage();
+        uint256 unresolved = $.vault.unresolvedPastDueExposure();
+        if (unresolved != 0) revert IsUSDfr.SUSDfr_UnresolvedPastDue(unresolved);
         // C-01: the same fail-closed predicate protects both junior curator capital and the
         // sole senior exit. Existing filled claims remain claimable; only new settlement stops.
         if ($.reserves.reserveLossExitsLocked()) revert Queue_ReserveLossSettlementFrozen();
         if (!$.settling) {
             if (block.timestamp < $.epochEndsAt) revert Queue_EpochNotOver($.epochEndsAt);
+            // Pending primary cash and a newly requested exit share the same cooldown.
+            // Report that wait before a zero provisional budget can mask it as no liquidity.
+            if ($.head < $.requests.length) {
+                uint256 eligibleAt = uint256($.requests[$.head].requestedAt) + $.redeemCooldown;
+                if (block.timestamp < eligibleAt) revert Queue_AllInCooldown(eligibleAt);
+            }
             $.settling = true;
             $.settlementBudget = availableLiquidity();
             $.settlementDistributed = 0;
@@ -361,8 +375,9 @@ contract RedemptionQueue is
         // G4: selection is a quote-only phase. Every selected request sees the same prepared,
         // post-fee numerator and denominator; exactly one vault redemption realizes the batch.
         PricingBatch memory batch = _selectPricingBatch($, maxRequests);
-        if (batch.withheld != 0 && batch.count != 0) {
-            emit SettlementWithheld($.currentEpoch, batch.requestIds[batch.count - 1], batch.withheld);
+        if (batch.withheld != 0) {
+            // A withheld head may have no selected fill; name that head, not the last fill.
+            emit SettlementWithheld($.currentEpoch, batch.withheldRequestId, batch.withheld);
         }
         if (batch.aggregateShares != 0) _executePricingBatch($, batch);
 
@@ -377,24 +392,19 @@ contract RedemptionQueue is
         // settlement open for the next chunk.
         bool drained = $.head >= $.requests.length;
 
-        // AUDIT FIX (RC-01): a bare `maxRequests` chunk exit (stopReason 0, queue not
-        // drained) COMMITS the settlement with `settling = true`. `settlementDistributed`
-        // is cumulative across chunks while `settlementBudget` is snapshotted exactly once
-        // (only under `!settling`) and thereafter only shrinks, so `distributed + budget`
-        // is pinned to that first snapshot for the life of the settlement. If that total is
-        // already below `minRedemptionValue`, NO later chunk can ever satisfy the economic
-        // floor below — and because that branch reverts, its own `settling = false` is
-        // rolled back with it. Committing here would therefore create an absorbing state:
-        // `closeEpoch` reverts forever, refilling the treasury provably cannot help (the
-        // budget is never re-snapshotted while settling), and nothing else clears
-        // `settling`. Refuse to commit an unsatisfiable settlement; the revert rolls the
-        // whole chunk back, leaves `settling` false, and lets the next call re-snapshot
-        // against live liquidity.
-        //
-        // The test is REACHABILITY, not the floor itself: a chunk that has distributed
-        // little but still holds enough budget to clear the floor later is a perfectly
-        // ordinary partial settlement and must still latch open.
-        if (!drained && stopReason == 0 && $.settlementDistributed + $.settlementBudget < $.settlementMinValue) {
+        // RC-01 / 275a7409: a bare maxRequests stop commits the remaining budget and floor.
+        // Nominal budget alone is insufficient: converting it to shares and back can lose
+        // one asset wei, making a later close miss the captured floor. Refuse that state
+        // before committing the chunk, so a retry can re-snapshot genuinely larger liquidity.
+        // In the sub-share rounding band, simulate forward across queued heads up to
+        // `MAX_CAPACITY_LOOKAHEAD` using `_safeBatchFill` so valid multi-head Q-01 whole-request
+        // completions are admitted without weakening dust rules or risking unbounded gas.
+        // A later economic/mark change can still affect an already open settlement. This is
+        // a current-price reachability check, not a promise about future valuations.
+        if (
+            !drained && stopReason == 0 && $.settlementDistributed < $.settlementMinValue
+                && !_canReachSettlementFloor($, $.settlementMinValue - $.settlementDistributed)
+        ) {
             revert Queue_NoLiquidity();
         }
 
@@ -559,13 +569,15 @@ contract RedemptionQueue is
     }
 
     /// @inheritdoc IRedemptionQueue
-    /// @dev Canonical-USDC idle liquidity, scaled by the governance share. This is a live SNAPSHOT
+    /// @dev Qualified canonical-USDC liquidity, scaled by the governance share. Primary cash
+    ///      qualifies after the existing 21-day cooldown; verified protocol receipts qualify
+    ///      immediately. Fresh primary deposits cannot lift this live SNAPSHOT
     ///      used as a per-epoch throughput cap — it does NOT reserve or escrow any stable
     ///      (see the contract header, R2-M-01). It can move between the snapshot and any
     ///      claimant's later USDfr→stable conversion.
     function availableLiquidity() public view returns (uint256) {
         QueueStorage storage $ = _storage();
-        return Math.mulDiv($.reserves.idleReserve(), $.epochLiquidityBps, Config.BPS);
+        return Math.mulDiv($.reserves.settlementLiquidity(), $.epochLiquidityBps, Config.BPS);
     }
 
     /// @inheritdoc IRedemptionQueue
@@ -636,6 +648,39 @@ contract RedemptionQueue is
 
     // ── Internals ────────────────────────────────────────────────────────
 
+    /// @dev Returns whether the remaining budget can reach `need` in one bounded FIFO continuation
+    ///      at the current quote and timestamp. Walks queued heads up to `MAX_CAPACITY_LOOKAHEAD`
+    ///      via `_safeBatchFill`, stopping immediately on any request still inside `redeemCooldown`
+    ///      (CORR-DELTA-03) or quoting zero conservative assets so a bare `maxRequests` chunk cannot
+    ///      latch `$.settling = true` below `$.settlementMinValue` across a cooling, zero-valued,
+    ///      or sub-share rounding-miss front.
+    function _canReachSettlementFloor(QueueStorage storage $, uint256 need) private view returns (bool) {
+        uint256 budget = $.settlementBudget;
+        if (budget < need) return false;
+        uint256 budgetShares = $.vault.convertToSharesAtRedemption(budget);
+        if (budgetShares == 0) return false;
+
+        uint256 aggregateShares = 0;
+        uint256 cursor = $.head;
+        uint256 end = $.requests.length;
+        if (end - cursor > MAX_CAPACITY_LOOKAHEAD) end = cursor + MAX_CAPACITY_LOOKAHEAD;
+        uint256 cooldown = $.redeemCooldown;
+        while (cursor < end) {
+            Request storage req = $.requests[cursor];
+            if (block.timestamp < uint256(req.requestedAt) + cooldown) return false;
+
+            uint256 requestedShares = req.sharesRemaining;
+            (uint256 fillShares,) = _safeBatchFill($, aggregateShares, budgetShares - aggregateShares, requestedShares);
+            if ($.vault.previewRedeem(fillShares) == 0) return false;
+
+            aggregateShares += fillShares;
+            if ($.vault.previewRedeem(aggregateShares) >= need) return true;
+            if (aggregateShares >= budgetShares || fillShares != requestedShares) return false;
+            cursor += 1;
+        }
+        return false;
+    }
+
     /// @dev Selects one FIFO batch against a single immutable-in-transaction quote. The helper
     ///      does not mutate requests; a failed aggregate redemption therefore cannot leave a
     ///      partially-accounted batch even before transaction rollback is considered.
@@ -676,6 +721,7 @@ contract RedemptionQueue is
             (uint256 fillShares, uint256 withheld) =
                 _safeBatchFill($, batch.aggregateShares, remainingBudgetShares, r.sharesRemaining);
             batch.withheld = withheld;
+            batch.withheldRequestId = cursor;
 
             uint256 quotedAssets = $.vault.previewRedeem(fillShares);
             if (quotedAssets == 0) {
@@ -721,10 +767,18 @@ contract RedemptionQueue is
         if (requestedShares - fillShares >= minResidue) return (fillShares, 0);
 
         uint256 completedAggregate = aggregateShares + requestedShares;
-        if (
-            $.vault.previewRedeem(remainingBudgetShares) != 0
-                && $.vault.previewRedeem(completedAggregate) <= $.settlementBudget
-        ) return (requestedShares, 0);
+        uint256 completedQuote = $.vault.previewRedeem(completedAggregate);
+        // Owner ruling, 22 Nov 2026: retain Q-01's zero-fragment dust protection.
+        // Only a positive, fully priced rounding tail after an earlier aggregate fill may
+        // bypass the nominal-fragment predicate. A marked-down whole position keeps it.
+        bool pricedFragment = $.vault.previewRedeem(remainingBudgetShares) != 0;
+        if (!pricedFragment && aggregateShares != 0) {
+            uint256 wholeQuote = $.vault.previewRedeem(requestedShares);
+            pricedFragment = wholeQuote != 0 && wholeQuote == $.vault.convertToAssets(requestedShares);
+        }
+        if (pricedFragment && completedQuote != 0 && completedQuote <= $.settlementBudget) {
+            return (requestedShares, 0);
+        }
 
         uint256 budgetCappedAggregate = aggregateShares + fillShares;
         fillShares = requestedShares > minResidue ? requestedShares - minResidue : 0;

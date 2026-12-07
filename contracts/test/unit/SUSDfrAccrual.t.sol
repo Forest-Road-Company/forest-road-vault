@@ -199,6 +199,10 @@ contract SUSDfrAccrualCompliance {
 }
 
 contract SUSDfrAccrualImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 public pendingSeniorImpairment;
     uint256 public performanceFeeImpairment;
 

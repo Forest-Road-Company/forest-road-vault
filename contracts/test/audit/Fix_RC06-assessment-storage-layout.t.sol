@@ -9,6 +9,10 @@ import {IImpairmentSource} from "../../src/interfaces/IImpairmentSource.sol";
 import {IRevisionedImpairmentSource} from "../../src/interfaces/IRevisionedImpairmentSource.sol";
 
 contract LayoutProbeSource is IRevisionedImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 public capacity;
     uint256 internal revision = 1;
 

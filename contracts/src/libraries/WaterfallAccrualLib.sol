@@ -13,11 +13,20 @@ import {AccrualMath} from "./AccrualMath.sol";
 import {Config} from "./Config.sol";
 import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
 
+interface IMixedInterestReserveStatus {
+    function mixedInterestEnabled() external view returns (bool);
+}
+
+interface IMixedInterestWaterfallImplementation {
+    function mixedInterestVersion() external pure returns (bytes32);
+}
+
 /// @title WaterfallAccrualLib
 /// @notice Validates the servicing engine's permanent reserve-local accounting route.
 /// @dev Linked calls execute in the waterfall proxy's context. The caller supplies its existing
 ///      native identities, never replacement modules, and authenticates the governed binding.
 library WaterfallAccrualLib {
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
     uint256 private constant _ACTUAL360_YEAR = 360 days;
     uint256 private constant _MAX_PIK_EXPOSURE = type(uint256).max / Config.BPS;
 
@@ -113,6 +122,27 @@ library WaterfallAccrualLib {
             return (fresh, !fresh);
         }
         return (true, false);
+    }
+
+    /// @notice Reads mixed status only after the reserve's irreversible feature latch.
+    /// @dev A missing status selector during a partial pre-activation upgrade is legacy false.
+    function mixedFacility(address reserve, address bridge, uint256 tokenId) public view returns (bool) {
+        (bool ok, bytes memory data) =
+            reserve.staticcall(abi.encodeCall(IMixedInterestReserveStatus.mixedInterestEnabled, ()));
+        if (!ok || data.length != 32 || !abi.decode(data, (bool))) return false;
+        return ClaimBridge(bridge).isMixedInterest(tokenId);
+    }
+
+    /// @notice Prevents an activated waterfall proxy from downgrading away mixed receipt handling.
+    function requireMixedImplementation(address reserve, address implementation) public view {
+        (bool ok, bytes memory data) =
+            reserve.staticcall(abi.encodeCall(IMixedInterestReserveStatus.mixedInterestEnabled, ()));
+        if (!ok || data.length != 32 || !abi.decode(data, (bool))) return;
+        (ok, data) =
+            implementation.staticcall(abi.encodeCall(IMixedInterestWaterfallImplementation.mixedInterestVersion, ()));
+        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+            revert WaterfallAccrual_InvalidReserve(reserve);
+        }
     }
 
     /// @notice Calculates one signed legacy PIK coupon and its next frozen basis.

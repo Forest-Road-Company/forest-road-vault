@@ -5,6 +5,8 @@ import {ICollateralRegistry} from "./interfaces/ICollateralRegistry.sol";
 import {ICommitmentLedger} from "./interfaces/ICommitmentLedger.sol";
 import {IConservativeImpairmentBook} from "./interfaces/IConservativeImpairmentBook.sol";
 
+/// @dev Legacy compatibility calculator. Current DefaultManager pricing uses DefaultReliefLib
+///      and its per-loan clocks; the historical rationale below describes the predecessor.
 /// @title ConservativeImpairmentMath — the ADR-0022 conservative-redemption NAV arithmetic
 /// @notice Routes the ledger's fixed-class junior residual through the governed past-due clamp
 ///         and relief ramp. Per-class remaining-principal aggregates preserve the prior event

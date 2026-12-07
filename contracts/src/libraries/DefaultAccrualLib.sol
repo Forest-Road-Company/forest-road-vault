@@ -5,11 +5,13 @@ import {DefaultManager} from "../DefaultManager.sol";
 import {WaterfallEngine} from "../WaterfallEngine.sol";
 import {IAttestationOracle} from "../interfaces/IAttestationOracle.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
+import {LossProtectionLib} from "./LossProtectionLib.sol";
 import {DefaultLossLib} from "./DefaultLossLib.sol";
+import {DefaultReliefLib} from "./DefaultReliefLib.sol";
 import {ICommitmentLedger} from "../interfaces/ICommitmentLedger.sol";
 import {CommitmentLedgerFactory} from "../CommitmentLedgerFactory.sol";
 import {ClaimBridge} from "../ClaimBridge.sol";
-import {IContinuousAccrual, IAccrualToken} from "../interfaces/IContinuousAccrual.sol";
+import {IContinuousAccrual, IAccrualToken, IReliefPricingCache} from "../interfaces/IContinuousAccrual.sol";
 import {IAccrualLifecycle, IAccrualReceipts, IAccrualServicing} from "../interfaces/IAccrualLifecycle.sol";
 import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
 import {IAccrualExposure} from "../interfaces/IAccrualExposure.sol";
@@ -18,14 +20,23 @@ import {IDefaultManager} from "../interfaces/IDefaultManager.sol";
 import {IReserveManager} from "../interfaces/IReserveManager.sol";
 import {IAccrualMigration} from "../interfaces/IAccrualMigration.sol";
 
+interface IMixedInterestDefaultImplementation {
+    function mixedInterestVersion() external pure returns (bytes32);
+}
+
+interface IMixedInterestReserveStatusForDefault {
+    function mixedInterestEnabled() external view returns (bool);
+}
+
 /// @title DefaultAccrualLib
 /// @notice Linked continuous-interest support for the native default and past-due books.
 /// @dev Runs in DefaultManager's context and uses its append-only namespace. The host retains
 ///      governance and operation guards. Recorded risk is posted face; the reserve supplies only
 ///      its additional unposted marked cohort. Posting transfers between those terms neutrally.
 library DefaultAccrualLib {
-    /// @dev Retain one eighth of sampled gas; no return-data allocation follows a failed call.
-    uint256 private constant PIK_SETTLE_RESERVE_SHIFT = 3;
+    bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    /// @dev Retain one half of sampled gas; no return-data allocation follows a failed call.
+    uint256 private constant PIK_SETTLE_RESERVE_SHIFT = 1;
     bytes4 private constant PIK_CAPITALIZE_SELECTOR = 0x41a3f095;
 
     /// @notice Tries one legacy PIK period only after the bridge's operation has finished.
@@ -118,6 +129,7 @@ library DefaultAccrualLib {
                 $.pastDueContribution[id] += plan.amount;
                 $.pastDuePrincipal[f.classId] += plan.amount;
                 $.pastDueExposure += plan.amount;
+                DefaultReliefLib.sync($, id);
                 emit IDefaultManager.LegacyPikRiskRecorded(id, f.classId, plan.amount, $.pastDueContribution[id]);
             }
             uint256 posted = waterfall.capitalizePik(id);
@@ -135,12 +147,30 @@ library DefaultAccrualLib {
     function releasePastDue(DefaultManager.DefaultStorage storage $, uint256 id, uint256 classId) public {
         if (!$.pastDueMarked[id]) return;
         setPastDue($, id, false);
+        DefaultReliefLib.close(id);
         uint256 released = $.pastDueContribution[id];
         $.pastDueMarked[id] = false;
         $.pastDueContribution[id] = 0;
         $.pastDuePrincipal[classId] -= released;
         $.pastDueExposure -= released;
         emit IDefaultManager.PastDueCleared(id, classId, released);
+    }
+
+    /// @notice Reconciles an overdue episode after a verified performing cash receipt.
+    /// @dev The host authenticates CREDIT_ROLE and an idle accrual state. Only the configured
+    ///      Waterfall may invoke this payment-specific cure, so another CREDIT_ROLE holder
+    ///      cannot call it after an unrelated terms amendment. The date must have
+    ///      advanced beyond the marked episode and be current within its class grace window;
+    ///      paying just one of several missed coupons cannot briefly erase a live risk mark.
+    ///      Principal-only receipts use this same predicate; the legacy selector is retained.
+    function curePastDueAfterInterest(DefaultManager.DefaultStorage storage $, uint256 id) public {
+        if (msg.sender != address($.waterfall)) revert DefaultAccrual_WrongModules();
+        if (!$.pastDueMarked[id]) return;
+        ClaimBridge.Facility memory f = $.bridge.facility(id);
+        if (f.nextPaymentDue <= $.reliefEpisode[id].due) return;
+        if (block.timestamp > uint256(f.nextPaymentDue) + uint256($.graceWindows[f.classId])) return;
+        releasePastDue($, id, f.classId);
+        DefaultLossLib.advanceImpairmentRevision($);
     }
 
     /// @notice Captures the fully prepared face in the declared class aggregate and commitment row.
@@ -189,6 +219,8 @@ library DefaultAccrualLib {
     error DefaultAccrual_NotMarked(uint256 facilityId);
     /// @notice An enabled continuous book must contain every funded facility subject to risk actions.
     error DefaultAccrual_UnknownFacility(uint256 facilityId);
+    /// @notice An activated proxy cannot downgrade to an implementation that cannot preserve mixed state.
+    error DefaultAccrual_MixedVersionMismatch(address implementation);
     /// @notice A rounding notification exceeds the recorded marked contribution it can reduce.
     error DefaultAccrual_RoundingExceedsContribution(uint256 facilityId, uint256 amount, uint256 contribution);
 
@@ -265,7 +297,7 @@ library DefaultAccrualLib {
     ///      above 16 requires preparatory batches. Once enabled, native freshness and registration
     ///      are mandatory: an unknown funded face cannot bypass accrued accounting.
     /// @return tracked Whether this loan belongs to the continuous accounting book.
-    /// @return paymentDue The authoritative PIK date for marking, or zero for the legacy/cash path.
+    /// @return paymentDue The authoritative delinquency date when servicing can change it, or zero otherwise.
     function prepare(DefaultManager.DefaultStorage storage $, uint256 id, bool stop)
         public
         returns (bool tracked, uint64 paymentDue)
@@ -294,10 +326,38 @@ library DefaultAccrualLib {
                 }
                 // Zero denotes no further signed capitalization. It never makes an old
                 // coupon date a new delinquency, nor invents a capitalization at maturity.
-                paymentDue = debt.nextCapitalization == 0 ? debt.maturity : debt.nextCapitalization;
+                if (_mixedEnabled(address(source)) && $.bridge.isMixedInterest(id)) {
+                    // The bridge owns two authenticated clocks. Servicing PIK may move only one;
+                    // the aggregate facility date remains the earlier unresolved cash/PIK date.
+                    paymentDue = $.bridge.facility(id).nextPaymentDue;
+                } else {
+                    paymentDue = debt.nextCapitalization == 0 ? debt.maturity : debt.nextCapitalization;
+                }
             }
             lifecycle.postAccruedLoan(id);
         }
+        // FC-03: the cache is an optimization, isolated exactly as at every other caller. A
+        // failure or gas exhaustion inside it can never block a mark, cure, margin call or
+        // liquidation; every price is recomputed by the authoritative uncached path instead.
+        try IReliefPricingCache(address(this)).prepareReliefPricing{gas: 3_000_000}() {} catch {} // Optional optimization.
+    }
+
+    /// @notice Prevents a post-activation manager downgrade from losing mixed due-date semantics.
+    function requireMixedImplementation(DefaultManager.DefaultStorage storage $, address implementation) public view {
+        if (!_mixedEnabled(address($.accrualReserve))) return;
+        (bool ok, bytes memory data) =
+            implementation.staticcall(abi.encodeCall(IMixedInterestDefaultImplementation.mixedInterestVersion, ()));
+        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+            revert DefaultAccrual_MixedVersionMismatch(implementation);
+        }
+    }
+
+    /// @dev Missing/malformed during a staged upgrade means the legacy behavior remains active.
+    function _mixedEnabled(address reserve) private view returns (bool enabled) {
+        if (reserve == address(0)) return false;
+        (bool ok, bytes memory data) =
+            reserve.staticcall(abi.encodeCall(IMixedInterestReserveStatusForDefault.mixedInterestEnabled, ()));
+        enabled = ok && data.length == 32 && abi.decode(data, (bool));
     }
 
     /// @notice Sets the bound reserve's additional-interest risk membership exactly once.
@@ -326,6 +386,7 @@ library DefaultAccrualLib {
         $.pastDueContribution[id] += amount;
         $.pastDuePrincipal[classId] += amount;
         $.pastDueExposure += amount;
+        DefaultReliefLib.sync($, id);
         emit PastDueAccrualPosted(id, classId, amount, $.pastDueContribution[id]);
     }
 
@@ -358,12 +419,29 @@ library DefaultAccrualLib {
             $.pastDueContribution[id] += income;
             $.pastDuePrincipal[f.classId] += income;
             $.pastDueExposure += income;
+            DefaultReliefLib.sync($, id);
+            DefaultReliefLib.trackNative(id);
         }
         if (income != 0 && (declared || marked)) {
             ++$.impairmentRevision;
             emit IDefaultManager.ImpairmentRevisionAdvanced($.impairmentRevision);
         }
         emit OpeningRiskRecorded(id, income, declared, marked);
+    }
+
+    /// @notice One-time legacy capital basis adjustment under the host's governance/idle guards.
+    /// @dev Do not checkpoint fees first: that could crystallize the very legacy capital fee
+    /// being excluded. Historical paid fees are not clawed back or represented as refunded.
+    function initializeProtectedBasis(DefaultManager.DefaultStorage storage $, uint256 capital, bytes32 evidence)
+        public
+    {
+        if (evidence == bytes32(0)) revert IDefaultManager.DefaultManager_ZeroEvidenceHash();
+        LossProtectionLib.initializeHistorical(capital, evidence);
+        // Pull the bound reserve's record now: the monitored opening recorded post-pin legacy rounding
+        // there in the same batch, so the fee basis receives it before any later fee checkpoint.
+        uint256 imported =
+            address($.accrualReserve) == address(0) ? 0 : LossProtectionLib.importFrom(address($.accrualReserve));
+        if (capital + imported != 0) IsUSDfr($.vault).syncProtectedCapital(address($.controller));
     }
 
     /// @notice Recognizes only the risk reduction from an already executed native rounding loss.
@@ -376,16 +454,25 @@ library DefaultAccrualLib {
             revert DefaultAccrual_CallerNotReserve(msg.sender);
         }
         if ($.accrualReserve.accrualDelivery().active) revert DefaultAccrual_OperationInProgress();
-        if (!$.pastDueMarked[id] || amount == 0) return;
-        uint256 contribution_ = $.pastDueContribution[id];
-        if (amount > contribution_) revert DefaultAccrual_RoundingExceedsContribution(id, amount, contribution_);
-        uint256 classId = $.bridge.facility(id).classId;
-        $.pastDueContribution[id] = contribution_ - amount;
-        $.pastDuePrincipal[classId] -= amount;
-        $.pastDueExposure -= amount;
-        $.impairmentRevision += 1;
-        emit IDefaultManager.ImpairmentRevisionAdvanced($.impairmentRevision);
-        emit PastDueRoundingRecognized(id, classId, amount, contribution_ - amount);
+        if (amount == 0) return;
+        if ($.pastDueMarked[id]) {
+            uint256 contribution_ = $.pastDueContribution[id];
+            if (amount > contribution_) revert DefaultAccrual_RoundingExceedsContribution(id, amount, contribution_);
+            uint256 classId = $.bridge.facility(id).classId;
+            $.pastDueContribution[id] = contribution_ - amount;
+            $.pastDuePrincipal[classId] -= amount;
+            $.pastDueExposure -= amount;
+            DefaultReliefLib.sync($, id);
+            $.impairmentRevision += 1;
+            emit IDefaultManager.ImpairmentRevisionAdvanced($.impairmentRevision);
+            emit PastDueRoundingRecognized(id, classId, amount, contribution_ - amount);
+        }
+        // The authenticated reserve has already paired its discrepancy with actual burns.
+        // Merge its monotonic capital record without granting the reserve a new vault role.
+        // This also covers performing closures whose missing cash had no earlier risk mark.
+        if (LossProtectionLib.importFrom(msg.sender) != 0) {
+            IsUSDfr($.vault).syncProtectedCapital(address($.controller));
+        }
     }
 
     /// @notice Physical delivery of all vault-owned claims before a native facility-loss burn.
@@ -444,7 +531,8 @@ library DefaultAccrualLib {
         }
     }
 
-    /// @notice Native ADR-0035 residual using five class pools and the one recorded sGROVE reserve.
+    /// @notice Legacy equivalence helper retained for audit references; the host uses DefaultReliefLib.
+    /// @dev Native ADR-0035 residual using five class pools and the one recorded sGROVE reserve.
     /// @dev Past-due consumes its class curator first. Declared claims consume the remainder;
     ///      the shared, uncapped backstop funds the remaining loss, with past-due taking priority.
     ///      No event-owned cap survives ADR-0035. Each class consumes min(total demand, pool),

@@ -74,8 +74,20 @@ contract SymbolicUSDfr {
 }
 
 contract SymbolicCompliance {
+    /// @dev The one borrower destination the proofs deploy principal to.
+    address internal constant APPROVED_RECIPIENT = address(0xB0B);
+
     function isAllowed(address) external pure returns (bool) {
         return true;
+    }
+
+    /// @dev Borrower-payout policy at the same trust boundary. ReserveManager refuses to deploy
+    ///      principal to any destination this does not approve (`BorrowerPayoutLib`), exactly as
+    ///      production refuses every address timelocked governance has not approved. Approving
+    ///      only the proofs' recipient keeps that gate real on the proved path; the policy is
+    ///      orthogonal to the backing arithmetic under proof.
+    function isFundingRecipientAllowed(address account) external pure returns (bool) {
+        return account == APPROVED_RECIPIENT;
     }
 }
 
@@ -142,6 +154,10 @@ contract BackingSymbolic is Test {
 
         reserves.grantRole(Roles.CONTROLLER_ROLE, address(controller));
         reserves.grantRole(Roles.CREDIT_ROLE, address(this));
+        // Without a bound payout policy every `recordDeployment` reverts, and the deployment and
+        // payment proofs became all-paths-revert (vacuous) when the credit gate began enforcing
+        // it. Bind the model so those paths execute again.
+        reserves.setBorrowerPayoutRegistry(address(compliance));
         controller.grantRole(Roles.CREDIT_ROLE, address(this));
         // AUDIT FIX (R16-M1): this harness stands in for the whole credit layer, so it takes the
         // burn role and names itself as both endpoints. That is faithful to production, where

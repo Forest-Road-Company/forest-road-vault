@@ -9,7 +9,7 @@ import {ClaimBridge} from "../../src/ClaimBridge.sol";
 import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
 import {IWaterfallEngine} from "../../src/interfaces/IWaterfallEngine.sol";
 import {Roles} from "../../src/libraries/Roles.sol";
-import {RealOracleFixture} from "../helpers/RealOracleFixture.sol";
+import {CreditGateFixture} from "../helpers/CreditGateFixture.sol";
 import {CreditGateAuthorisationHandler} from "./CreditGateAuthorisationHandler.sol";
 
 /// @title INV_CreditGateAndAuthorisation
@@ -34,7 +34,11 @@ import {CreditGateAuthorisationHandler} from "./CreditGateAuthorisationHandler.s
 ///                                        governance role-rotation action.
 ///           INV-21  liveness             no PERMISSIONLESS action by an external actor may
 ///                                        permanently disable mint, redeem, queue settlement
-///                                        or the cascade. Governance pausing is out of scope
+///                                        or the cascade. Verified cure/default is lawful
+///                                        recovery from an LMV-09 hold (owner, 13 Nov 2026).
+///                                        Before recovery, exits must refuse; the cascade
+///                                        is probed independently before synthetic resolution.
+///                                        Governance pausing is out of scope
 ///                                        (it belongs in the centralisation inventory).
 ///
 /// @dev WHAT THIS ADDS OVER THE REPO'S EXISTING EIGHT SUITES. `CollateralInvariants` already
@@ -58,7 +62,7 @@ import {CreditGateAuthorisationHandler} from "./CreditGateAuthorisationHandler.s
 /// @dev Reserve-loss writes belong to the atomic loss-absorption family. This handler retains
 ///      the unauthorised write probe while keeping its authorised state transitions focused on
 ///      credit-gate, role-boundary and permissionless-liveness properties.
-contract INV_CreditGateAndAuthorisation is RealOracleFixture {
+contract INV_CreditGateAndAuthorisation is CreditGateFixture {
     CreditGateAuthorisationHandler internal handler;
 
     /// @dev The modules whose UPGRADER_ROLE is checked by INV-19. Kept as addresses so the
@@ -77,43 +81,13 @@ contract INV_CreditGateAndAuthorisation is RealOracleFixture {
     ///      `probeEscrowReleaseWithoutNft`. It is a MANUAL guard: nothing else catches a new
     ///      handler action that was never added to the `targetSelector` array, so bump it
     ///      deliberately whenever you register one.
-    uint256 internal constant SELECTOR_COUNT = 18;
+    /// r5-invariants FG-03: 18 -> 19 by adding `escrowBeforeMark`.
+    uint256 internal constant SELECTOR_COUNT = 19;
 
     function setUp() public override {
         super.setUp();
 
-        handler = new CreditGateAuthorisationHandler(
-            CreditGateAuthorisationHandler.Wiring({
-                bridge: bridge,
-                registry: registry,
-                oracle: realOracle,
-                controller: controller,
-                reserves: reserves,
-                vault: vault,
-                queue: queue,
-                waterfall: waterfall,
-                defaultManager: defaultManager,
-                curator: curator,
-                usdfr: usdfr,
-                compliance: compliance,
-                usdc: usdc
-            }),
-            CreditGateAuthorisationHandler.Actors({
-                admin: admin,
-                guardian: guardian,
-                complianceAdmin: complianceAdmin,
-                originator: originator,
-                servicer: servicer,
-                custodian: custodian,
-                curatorAddr: anchorCurator,
-                user: alice,
-                outsider: carol,
-                borrower: borrower,
-                backstop: address(backstopMock),
-                pk1: attesterPk1,
-                pk2: attesterPk2
-            })
-        );
+        handler = _newCreditGateHandler();
         // D7-01: permissionless callers remain part of the authorization probes, while the
         // handler itself is the modeled keeper for the liveness probe that must reach settlement.
         vm.prank(admin);
@@ -172,6 +146,10 @@ contract INV_CreditGateAndAuthorisation is RealOracleFixture {
         // on a facility its own ghost already says is `Pending`, so without this selector the
         // §1.3 clause "escrow cannot release without the NFT" is never executed by the campaign.
         sel[17] = CreditGateAuthorisationHandler.probeEscrowReleaseWithoutNft.selector;
+        // r5-invariants FG-03: escrow queue shares BEFORE a mark becomes unresolved, so the
+        // stateful campaign itself reaches the only state in which a missing max-view risk check
+        // advertises a positive exit capacity.
+        sel[18] = CreditGateAuthorisationHandler.escrowBeforeMark.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: sel}));
         registeredSelectors = sel; // same array the deterministic wiring test checks
     }
@@ -348,15 +326,92 @@ contract INV_CreditGateAndAuthorisation is RealOracleFixture {
     ///         reachable by SOME legal transition.
     /// @dev The handler proves reachability by actually performing each operation inside a
     ///      state snapshot and rolling it back, rather than by re-deriving the contracts'
-    ///      own preconditions. It is allowed to bring capital and to let time pass, because
-    ///      INV-21 is about PERMANENT disablement, not about an instantaneous liquidity or
-    ///      cooldown condition. Governance pausing is excluded by the invariant's own
-    ///      wording, so a paused module skips its probe instead of reporting a violation.
+    ///      own preconditions. The owner's 13 November ruling permits verified cure/default
+    ///      in a separately measured recovery probe. Exits must still reject beforehand,
+    ///      and synthetic resolution cannot change the cascade's independent snapshot.
+    function test_savedLmvExitGateLivenessCounterexample() public {
+        handler.tryOriginate();
+        handler.fundOrDefault(139453621656189212580314407799);
+        handler.warp(3092952499960291455);
+        handler.warp(114);
+        handler.warp(33005367621091399692901150358276470876503009);
+        handler.warp(8081563644115272459971617824966705733939425979);
+        handler.warp(3038);
+        handler.warp(64441535523589548329827600290080213099408201855500297447099904643220146192516);
+        handler.permissionlessAndProbeLiveness(15353);
+        assertEq(handler.ghostSettleBlocked(), 0, "verified servicing must restore queue reachability");
+        assertGt(handler.ghostSettleProbedOk(), 0, "settlement recovery must actually execute");
+        assertGt(handler.ghostUnresolvedExitChecks(), 0, "must exercise the unresolved exit gate");
+        assertEq(handler.ghostUnresolvedExitFailures(), 0, "all exit entrances must refuse with the risk error");
+        assertGt(handler.ghostVerifiedResolutions(), 0, "privileged servicing must be reported explicitly");
+        assertGt(handler.ghostCascadeWithUnresolvedRisk(), 0, "cascade must run before synthetic resolution");
+        assertGt(vault.unresolvedPastDueExposure(), 0, "probe must roll back its synthetic default");
+        invariant_INV21_corePathsRemainReachable();
+    }
+
+    /// @notice r5-invariants FG-03, deterministic and seed-independent: ONE selection of the
+    ///         registered `escrowBeforeMark` action reaches a funded queue under an unresolved mark
+    ///         and runs every freeze check there. The campaign's own per-run count is reported by
+    ///         `_reportCoverage` (a per-run floor would be flaky, as documented above).
+    function test_FG03_escrowBeforeMarkReachesAFundedQueueUnderAMark() public {
+        uint256 beforeFunded = handler.ghostFundedQueueFreezeChecks();
+        uint256 beforeChecks = handler.ghostUnresolvedExitChecks();
+        handler.escrowBeforeMark(0);
+        assertEq(handler.ghostEscrowBeforeMarkReached(), 1, "escrow-before-mark did not reach its region");
+        assertEq(handler.ghostFundedQueueFreezeChecks() - beforeFunded, 1, "no funded-queue freeze probe");
+        assertEq(handler.ghostUnresolvedExitChecks() - beforeChecks, 5, "all five entrances checked");
+        assertGt(vault.balanceOf(address(queue)), 0, "the queue must still hold escrowed shares");
+        assertGt(vault.unresolvedPastDueExposure(), 0, "the mark must stand");
+        assertEq(handler.ghostUnresolvedExitFailures(), 0, "funded queue freeze probe failed");
+    }
+
+    function test_savedPausedOracleLivenessCounterexample() public {
+        handler.tryOriginate();
+        handler.warp(1406760082590700482475483913598133566071313605028);
+        handler.fundOrDefault(4616);
+        handler.warp(4683872231648531039136315333249613514);
+        handler.warp(40800417921655343044);
+        handler.warp(115792089237316195423570985008687907853269984665640564039457584007913129639933);
+        handler.setPausedModule(1);
+        handler.warp(1622);
+        handler.warp(7943019590287458570019576933617419436145);
+        handler.warp(18844556845015418294097503901175579387746151812588839805593656312914355);
+        handler.permissionlessAndProbeLiveness(10829);
+        assertEq(handler.ghostSettleBlocked(), 0, "guardian unpause and verified servicing must restore reachability");
+        assertGt(handler.ghostSettleProbedOk(), 0);
+        assertGt(handler.ghostOracleUnpauses(), 0, "privileged unpause must be reported explicitly");
+        assertGt(handler.ghostVerifiedResolutions(), 0, "verified servicing must be measured");
+        assertGt(handler.ghostUnresolvedExitChecks(), 0, "must check the hold before recovery");
+        assertTrue(realOracle.paused(), "probe must roll back its authorized unpause");
+        assertGt(vault.unresolvedPastDueExposure(), 0, "probe must roll back its synthetic default");
+        invariant_INV21_corePathsRemainReachable();
+    }
+
     function invariant_INV21_corePathsRemainReachable() public view {
         assertEq(handler.ghostMintBlocked(), 0, "INV-21: MINT PERMANENTLY BLOCKED AFTER A PERMISSIONLESS ACTION");
         assertEq(handler.ghostRedeemBlocked(), 0, "INV-21: REDEEM PERMANENTLY BLOCKED AFTER A PERMISSIONLESS ACTION");
         assertEq(handler.ghostSettleBlocked(), 0, "INV-21: QUEUE SETTLEMENT BLOCKED AFTER A PERMISSIONLESS ACTION");
         assertEq(handler.ghostCascadeBlocked(), 0, "INV-21: THE CASCADE BLOCKED AFTER A PERMISSIONLESS ACTION");
+    }
+
+    function invariant_INV21_unresolvedExitsRefuseBeforeServicing() public view {
+        assertEq(handler.ghostUnresolvedExitFailures(), 0, "INV-21: UNRESOLVED EXITS DID NOT FAIL CLOSED");
+    }
+
+    function invariant_INV21_verifiedRecoveryIsMeasuredAndBounded() public view {
+        assertEq(handler.ghostIncompleteResolutions(), 0, "INV-21: VERIFIED RESOLUTION DID NOT CLEAR EVERY MARK");
+        assertLe(handler.ghostVerifiedResolutions(), handler.ghostResolutionCandidates(), "unmeasured resolution");
+        assertLe(handler.ghostOracleUnpauses(), handler.ghostSettleProbesNeedingResolution(), "unmeasured unpause");
+        assertLe(handler.ghostSettleProbesNeedingResolution(), handler.ghostLivenessProbes(), "invalid probe count");
+    }
+
+    function invariant_INV21_cascadeRemainsReachableBeforeServicing() public view {
+        assertEq(handler.ghostCascadeBlocked(), 0, "INV-21: CASCADE FAILED IN ITS PRE-RESOLUTION SNAPSHOT");
+        assertEq(
+            handler.ghostCascadeBeforeResolution(),
+            handler.ghostCascadeProbedOk() + handler.ghostCascadeBlocked(),
+            "cascade observation missing"
+        );
     }
 
     // =====================================================================
@@ -663,6 +718,29 @@ contract INV_CreditGateAndAuthorisation is RealOracleFixture {
         console2.log("escrow probes / LEAKS         ", handler.escrowProbeAttempts(), handler.escrowLeaks());
         handler.reachReport(); // AUDIT G11/G12: per-guard reached / NOT-REACHED table
         console2.log("liveness probes               ", handler.ghostLivenessProbes());
+        console2.log(
+            "unresolved exit checks/failures",
+            handler.ghostUnresolvedExitChecks(),
+            handler.ghostUnresolvedExitFailures()
+        );
+        console2.log(
+            "funded-queue freeze checks / escrow-before-mark reached",
+            handler.ghostFundedQueueFreezeChecks(),
+            handler.ghostEscrowBeforeMarkReached()
+        );
+        console2.log(
+            "resolution candidates/verified", handler.ghostResolutionCandidates(), handler.ghostVerifiedResolutions()
+        );
+        console2.log(
+            "recovery probes/oracle unpauses",
+            handler.ghostSettleProbesNeedingResolution(),
+            handler.ghostOracleUnpauses()
+        );
+        console2.log(
+            "cascade probes before resolution/with risk",
+            handler.ghostCascadeBeforeResolution(),
+            handler.ghostCascadeWithUnresolvedRisk()
+        );
         console2.log("mint ok / redeem ok           ", handler.ghostMintProbedOk(), handler.ghostRedeemProbedOk());
         console2.log(
             "settle ok / cascade ok / n-a  ",

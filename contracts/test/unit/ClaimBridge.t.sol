@@ -13,6 +13,7 @@ import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
 import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
 import {Config} from "../../src/libraries/Config.sol";
 import {Roles} from "../../src/libraries/Roles.sol";
+import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {CollateralFixture} from "../helpers/CollateralFixture.sol";
 
 contract ReentrantFacilityReceiver is IERC721Receiver {
@@ -99,6 +100,48 @@ contract ClaimBridgeTest is CollateralFixture {
         assertEq(uint8(f.rateType), uint8(ClaimBridge.RateType.Fixed));
         assertEq(uint8(f.state), uint8(ClaimBridge.LoanState.Pending));
         assertEq(registry.classExposure(Config.CLASS_FILM_TAX_CREDITS), f.principal);
+    }
+
+    function test_borrowerPayoutRegistry_isPermanentAndRejectsIncompatibleCode() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_RegistryAlreadySet.selector, address(compliance))
+        );
+        vm.prank(admin);
+        bridge.setBorrowerPayoutRegistry(address(registry));
+
+        ClaimBridge fresh = ClaimBridge(
+            address(
+                new ERC1967Proxy(
+                    address(new ClaimBridge()),
+                    abi.encodeCall(ClaimBridge.initialize, (admin, guardian, admin, address(registry), address(oracle)))
+                )
+            )
+        );
+        vm.expectRevert(
+            abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_InvalidRegistry.selector, address(registry))
+        );
+        vm.prank(admin);
+        fresh.setBorrowerPayoutRegistry(address(registry));
+    }
+
+    function test_originate_refusesRevokedFundingRecipientWithoutWritingFacilityOrExposure() public {
+        ClaimBridge.OriginationTerms memory terms = _filmTerms(FILM_RATE_BPS);
+        _attestTerms(1, terms);
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(custodian, false);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_RecipientNotAllowed.selector, custodian)
+        );
+        vm.prank(originator);
+        bridge.originate(custodian, terms);
+        assertEq(bridge.totalOriginated(), 0);
+        assertEq(registry.totalBookExposure(), 0);
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(custodian, true);
+        vm.prank(originator);
+        assertEq(bridge.originate(custodian, terms), 1);
     }
 
     function test_originate_rejectsStateTagOutsideTaxCreditClass() public {
@@ -574,7 +617,7 @@ contract ClaimBridgeTest is CollateralFixture {
         oracle.setPayload(
             id,
             IAttestationOracle.AttestationKind.TermsAmended,
-            keccak256(abi.encode(amendmentId, id, a)),
+            bridge.amendmentTermsHash(id, amendmentId, a),
             uint64(block.timestamp),
             true
         );

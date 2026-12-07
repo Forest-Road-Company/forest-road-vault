@@ -33,6 +33,10 @@ contract ComplianceRegistry is Initializable, AccessControlUpgradeable, UUPSUpgr
         // to the NON-module counterparty (R2-H-01 fix). DEFAULT_ADMIN-managed (timelock),
         // toggle-able so a deprecated module can be de-listed on an upgrade.
         mapping(address module => bool) protocolExempt;
+        // Borrower principal may leave ReserveManager only for a destination explicitly
+        // approved by timelocked governance. This is separate from the operational KYC list:
+        // KYC permits primary USDfr use; it never authorizes a treasury payout.
+        mapping(address account => bool) fundingRecipientApproved;
     }
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.ComplianceRegistry")) - 1)) & ~bytes32(uint256(0xff))
@@ -105,6 +109,15 @@ contract ComplianceRegistry is Initializable, AccessControlUpgradeable, UUPSUpgr
         emit JurisdictionBlockUpdated(account, blocked_);
     }
 
+    /// @notice Approves or removes a borrower-principal destination.
+    /// @dev Timelocked governance only. The operational compliance administrator can stop a
+    ///      payout by blocking an address, but cannot add a destination to this list.
+    function setFundingRecipientAllowed(address account, bool approved) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (account == address(0)) revert ComplianceRegistry_ZeroAddress();
+        _storage().fundingRecipientApproved[account] = approved;
+        emit FundingRecipientApprovalUpdated(account, approved);
+    }
+
     /// @notice Marks `module` as a protocol-exempt address whose transfers are never
     ///         blockable by list state (see the storage note). Timelocked governance
     ///         only — set once for every internal-value-moving protocol contract at
@@ -131,6 +144,12 @@ contract ComplianceRegistry is Initializable, AccessControlUpgradeable, UUPSUpgr
     /// @inheritdoc IComplianceRegistry
     function isJurisdictionBlocked(address account) external view returns (bool) {
         return _storage().blocked[account];
+    }
+
+    /// @inheritdoc IComplianceRegistry
+    function isFundingRecipientAllowed(address account) external view returns (bool) {
+        ComplianceStorage storage $ = _storage();
+        return $.fundingRecipientApproved[account] && !$.blocked[account];
     }
 
     /// @inheritdoc IComplianceRegistry

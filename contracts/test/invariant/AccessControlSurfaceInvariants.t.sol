@@ -202,7 +202,28 @@ contract INV_AccessControlSurface is RealOracleFixture, PrivilegedSurface {
     // 2026-09-14: mintYieldSplit adds one CREDIT_ROLE selector. Its exact selector,
     // four unauthorized callers and the role holder are checked below; no entry is removed.
     // Governance-only cancellation of an unratified arm adds one guarded selector.
-    uint256 internal constant EXPECTED_SURFACE = 152;
+    // Mixed interest, 2026-09-22: 152 -> 156. ClaimBridge adds four guarded selectors:
+    // one DEFAULT_ADMIN_ROLE activation and three ORIGINATOR_ROLE staging/cancellation
+    // functions. Runtime enumeration found exactly these four additions; no old selector left.
+    // Borrower payout policy, 2026-09-22: 156 -> 159. Governance gains exactly three
+    // DEFAULT_ADMIN_ROLE selectors: one policy write in ComplianceRegistry and permanent
+    // policy-registry bindings in ClaimBridge and ReserveManager. Runtime enumeration found
+    // all three and the four-outsider sweep refused every call at the role check.
+    // 2026-11-11 repair candidate: +3 external guards. DefaultManager's verified
+    // interest-payment hook uses CREDIT_ROLE; Points checkpoint approval and custody
+    // retirement use DEFAULT_ADMIN_ROLE. No guard was removed. The full runtime
+    // enumeration and four-outsider probes cover all three additions.
+    // LMV repairs: +3 external role guards, no removals. The vault pulls an
+    // authenticated loss actor's capital counter; governance initializes the reserve's
+    // one-time legacy settlement allowance and historical protection basis. Dynamic probes enumerate all three.
+    // AUDIT NOTE (VD-02, 13 Nov 2026): +1 DEFAULT_ADMIN_ROLE selector for the
+    // clamped initializeMonitoredSettlementLiquidity. Real negative probes cover
+    // investor, Operations Safe and queue keeper alongside the full surface sweep.
+    // AUDIT NOTE (R13-M1, 17 Nov 2026): 166 -> 167 for the single new CREDIT_ROLE
+    // recordServicingReceipt selector. It versions receipts before callbacks; it grants no
+    // servicing authority. The runtime sweep and the real role-specific regression probes
+    // refuse investor, Operations Safe, originator and queue keeper with the exact OZ error.
+    uint256 internal constant EXPECTED_SURFACE = 167;
     /// @dev Distinct role-guarded function NAMES in `src/`, counting BOTH guard styles the
     ///      repository uses (`onlyRole` modifiers, 148 distinct names, plus `USDfr.burn`'s inline
     ///      `_checkRole`) and INCLUDING internal ones such as `_authorizeUpgrade` that carry no
@@ -233,7 +254,13 @@ contract INV_AccessControlSurface is RealOracleFixture, PrivilegedSurface {
     // The four native external selectors above add four names; internal guards stay at 17.
     // The replacement guard is external; the internal guard count is unchanged.
     // Its role guard is external; the internal guard count is unchanged.
-    uint256 internal constant EXPECTED_GUARDED_NAMES = 169;
+    // The four mixed-interest guards are externally reachable, so the 17 internal-only
+    // guarded names remain unchanged while both runtime pins rise by four.
+    // The three borrower-payout controls are externally reachable, so both runtime pins rise
+    // by three and the 17 internal-only guarded names remain unchanged.
+    // VD-02: the new external monitored initializer adds one name as well as one selector.
+    // R13-M1 adds one external guarded name; the 17 internal-only guards are unchanged.
+    uint256 internal constant EXPECTED_GUARDED_NAMES = 184;
     /// @dev AST-confirmed `src/` functions guarded by an inline caller/address comparison.
     ///      This is deliberately a second runtime pin rather than folding custom-error trusted
     ///      callers into the OZ-onlyRole probe. It includes all four CommitmentLedger functions

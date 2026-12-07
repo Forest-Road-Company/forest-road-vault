@@ -14,6 +14,7 @@ import {SUSDfr} from "../../../src/sUSDfr.sol";
 import {USDfr} from "../../../src/USDfr.sol";
 import {WaterfallEngine} from "../../../src/WaterfallEngine.sol";
 import {IAttestationOracle} from "../../../src/interfaces/IAttestationOracle.sol";
+import {ICollateralRegistry} from "../../../src/interfaces/ICollateralRegistry.sol";
 import {IDefaultManager} from "../../../src/interfaces/IDefaultManager.sol";
 import {IWaterfallEngine} from "../../../src/interfaces/IWaterfallEngine.sol";
 import {Config} from "../../../src/libraries/Config.sol";
@@ -66,6 +67,16 @@ contract CreditHandler is Test {
     address internal reserveGovernor;
 
     address[3] public actors;
+    // Independent Pending model built from this handler's successful origination inputs.
+
+    struct PendingFundingModel {
+        uint256 principal;
+        bytes32 borrowerId;
+        bytes32 stateId;
+    }
+
+    mapping(uint256 => PendingFundingModel) private pendingFundingModel;
+    uint256 public fundingConcentrationRefusals;
     uint256[] public facilities;
     uint256 internal constant MAX_FACILITIES = 6;
     uint256 internal constant UNIT = 1e12; // whole-USDC alignment
@@ -123,6 +134,9 @@ contract CreditHandler is Test {
     // `DefaultManager.pastDueContribution`, so it stays an INDEPENDENT recomputation that tracks the
     // contract's honest contribution term-for-term while the facility is flagged.
     mapping(uint256 tokenId => uint256) internal _pastDueSnapshot;
+    /// @dev Independent payment-episode high-water and first-mark time; neither is read from the manager.
+    mapping(uint256 tokenId => uint64) public ghostReliefDue;
+    mapping(uint256 tokenId => uint64) public ghostReliefStartedAt;
     /// @dev Past-due reach telemetry (reported in the invariant MEASURED REACH block).
     uint256 public ghostPastDueMarks; // successful `markPastDue` calls
     uint256 public ghostPastDueClears; // successful servicer `clearPastDue` calls
@@ -131,18 +145,9 @@ contract CreditHandler is Test {
     uint256 public ghostPastDueAutoReleases; // full performing repayment auto-cleared the flag
     uint256 public ghostPastDueReanchors; // partial performing paydown re-anchored the mark DOWN
     // ── OWNER DECISION 2026-08-07 (G2W): the unattested-past-due RELIEF RAMP ─────────────────
-    // The cohort relief anchor, mirrored so the reference model in `CreditInvariants` can
-    // recompute the ramped weight WITHOUT reading `DefaultManager`'s own weighting arithmetic --
-    // which is the thing under test.
-    //
-    // WHY THIS IS SET FROM `defaultManager.pastDueExposure()` RATHER THAN FROM `_pastDueFlag`.
-    // `pastDueExposure` is a GROSS accumulator that this fix does not touch; the model is
-    // independent of the IMPAIRMENT ARITHMETIC, not of every DefaultManager view (it already reads
-    // `defaultedContribution` and `reserves.deployedTo` the same way). Deriving the anchor from
-    // this handler's own ghost set instead would let the two drift the moment a contract path
-    // emptied the pool without this handler noticing, and a ghost anchor EARLIER than the
-    // contract's makes the model's weight HIGHER than the contract's -- i.e. a FALSE FAILURE on a
-    // clean build. Reading the contract's own emptiness test makes them identical by construction.
+    // Historical cohort anchor retained only to demonstrate the obsolete shared-clock model
+    // in the saved nine-action regression. The live reference floor uses ghostReliefStartedAt
+    // independently for every payment episode and never reads the manager's ramp/index output.
     uint256 public ghostReliefAnchor;
     /// @dev G2W ramp reach telemetry. An "observation" is a handler action taken while the
     ///      unattested cohort is non-empty, classified by where the relief clock stood. Both
@@ -396,6 +401,7 @@ contract CreditHandler is Test {
         vm.prank(originator);
         uint256 id = bridge.originate(custodian, terms);
         facilities.push(id);
+        pendingFundingModel[id] = PendingFundingModel(principal, borrowerId, stateId);
         if (terms.pik) gPikDesignated++;
         ghostPendingPrincipal += principal;
         callCount++;
@@ -565,6 +571,17 @@ contract CreditHandler is Test {
                 / (uint256(Config.BPS) * 360 days);
             if (firstAccrual < UNIT) return;
         }
+        bytes memory expectedRefusal = _fundingConcentrationError(facility);
+        if (expectedRefusal.length != 0) {
+            // An obsolete origination approval must not be treated as permanent funding
+            // eligibility. Assert the exact refusal from an independent pending-input model;
+            // do not catch arbitrary errors or waive a backing/accounting invariant.
+            vm.expectRevert(expectedRefusal);
+            bridge.checkFundable(id);
+            ++fundingConcentrationRefusals;
+            return;
+        }
+        assertEq(facility.principal, pendingFundingModel[id].principal, "Pending principal drift");
         uint256 principal = facility.principal;
         // seed exactly the idle liquidity the deployment needs
         _mintTo(actors[0], principal);
@@ -576,7 +593,50 @@ contract CreditHandler is Test {
         assertEq(usdfr.balanceOf(feeRecipient) - feeBefore, expFee, "DIFF: origination fee");
         assertEq(reserves.deployedTo(id), principal, "DIFF: claim == full principal");
         ghostPendingPrincipal -= principal;
+        delete pendingFundingModel[id];
         callCount++;
+    }
+
+    /// @dev Enumerates handler inputs directly, without calling the new funding-book getter
+    /// or the production funding-concentration function. Products are safe in this bounded book.
+    function _fundingConcentrationError(ClaimBridge.Facility memory target) private view returns (bytes memory) {
+        uint256 pendingBorrower;
+        uint256 pendingState;
+        for (uint256 i; i < facilities.length; ++i) {
+            PendingFundingModel memory p = pendingFundingModel[facilities[i]];
+            if (p.borrowerId == target.borrowerId) pendingBorrower += p.principal;
+            if (p.stateId == target.stateId) pendingState += p.principal;
+        }
+        (, uint16 stateLimit, uint256 floor) = registry.limits();
+        uint256 base = registry.totalBookExposure() - ghostPendingPrincipal + target.principal;
+        if (base < floor) base = floor;
+        uint256 wouldBe = registry.classExposure(target.classId) - ghostPendingPrincipal + target.principal;
+        uint256 limit = registry.classParams(target.classId).concentrationLimitBps;
+        if (wouldBe * 10_000 > base * limit) {
+            return abi.encodeWithSelector(
+                ICollateralRegistry.Registry_ConcentrationExceeded.selector, target.classId, wouldBe, limit
+            );
+        }
+        (uint16 borrowerLimit,) = registry.effectiveBorrowerLimitBps(target.borrowerId);
+        wouldBe = registry.borrowerExposure(target.borrowerId) - pendingBorrower + target.principal;
+        if (wouldBe * 10_000 > base * borrowerLimit) {
+            return abi.encodeWithSelector(
+                ICollateralRegistry.Registry_BorrowerConcentrationExceeded.selector,
+                target.borrowerId,
+                wouldBe,
+                uint256(borrowerLimit)
+            );
+        }
+        wouldBe = registry.stateExposure(target.stateId) - pendingState + target.principal;
+        if (target.stateId != bytes32(0) && wouldBe * 10_000 > base * stateLimit) {
+            return abi.encodeWithSelector(
+                ICollateralRegistry.Registry_StateConcentrationExceeded.selector,
+                target.stateId,
+                wouldBe,
+                uint256(stateLimit)
+            );
+        }
+        return "";
     }
 
     struct RepayModel {
@@ -1071,9 +1131,13 @@ contract CreditHandler is Test {
         assertEq(defaultManager.pastDueContribution(id), beforeMark.face, "PAST-DUE MARK MISSING OR WRONG");
         assertEq(reserves.deployedTo(id), beforeMark.face, "A MARK CHANGED RECEIVABLE FACE");
         if (emptyBefore) ghostReliefAnchor = block.timestamp;
-        _noteRampReach();
+        if (f.nextPaymentDue > ghostReliefDue[id]) {
+            ghostReliefDue[id] = f.nextPaymentDue;
+            ghostReliefStartedAt[id] = uint64(block.timestamp);
+        }
         _pastDueFlag[id] = true;
         _pastDueSnapshot[id] = reserves.deployedTo(id);
+        _noteRampReach();
         ghostPastDueMarks++;
         callCount++;
     }
@@ -1152,8 +1216,11 @@ contract CreditHandler is Test {
     function _syncPastDueGhostOnRepay(uint256 id) internal {
         if (!_pastDueFlag[id]) return;
         uint256 stillAtRisk = reserves.deployedTo(id);
-        if (stillAtRisk == 0) {
-            // repaid in full: the contract's full-repayment branch clears the flag entirely
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        bool interestCured = f.nextPaymentDue > ghostReliefDue[id]
+            && block.timestamp <= uint256(f.nextPaymentDue) + defaultManager.graceWindow(f.classId);
+        if (stillAtRisk == 0 || interestCured) {
+            // A verified current cash-interest receipt also clears its old marked episode (A-03).
             _pastDueFlag[id] = false;
             _pastDueSnapshot[id] = 0;
             ghostPastDueAutoReleases++;
@@ -1670,7 +1737,13 @@ contract CreditHandler is Test {
     ///      cohort standing (`fail_on_revert = true`).
     function expireReliefRamp() external {
         if (defaultManager.pastDueExposure() == 0) return; // no cohort: the ramp has no subject
-        uint256 expiry = ghostReliefAnchor + Config.DEFAULT_REDEEM_COOLDOWN;
+        uint256 expiry;
+        for (uint256 i; i < facilities.length; ++i) {
+            uint256 id = facilities[i];
+            if (!_pastDueFlag[id]) continue;
+            uint256 loanExpiry = uint256(ghostReliefStartedAt[id]) + Config.DEFAULT_REDEEM_COOLDOWN;
+            if (loanExpiry > expiry) expiry = loanExpiry;
+        }
         if (block.timestamp < expiry) vm.warp(expiry);
         _noteRampReach();
         callCount++;
@@ -1679,11 +1752,14 @@ contract CreditHandler is Test {
     /// @dev G2W ramp reach: classify where the cohort relief clock stands right now. A no-op when
     ///      the unattested cohort is empty, because the ramp has no subject then.
     function _noteRampReach() internal {
-        if (defaultManager.pastDueExposure() == 0) return;
-        if (block.timestamp - ghostReliefAnchor >= Config.DEFAULT_REDEEM_COOLDOWN) {
-            ghostRampObservedExpired++;
-        } else {
-            ghostRampObservedInside++;
+        for (uint256 i; i < facilities.length; ++i) {
+            uint256 id = facilities[i];
+            if (!_pastDueFlag[id]) continue;
+            if (block.timestamp - ghostReliefStartedAt[id] >= Config.DEFAULT_REDEEM_COOLDOWN) {
+                ghostRampObservedExpired++;
+            } else {
+                ghostRampObservedInside++;
+            }
         }
     }
 

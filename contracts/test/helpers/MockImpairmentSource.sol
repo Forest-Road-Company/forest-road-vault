@@ -7,6 +7,10 @@ import {IImpairmentSource} from "../../src/interfaces/IImpairmentSource.sol";
 ///      Used by stateful-fuzz handlers that need bounded control of the conservative
 ///      redemption mark without driving a whole default lifecycle per fuzz call.
 contract MockImpairmentSource is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal impairment;
     uint256 internal feeImpairment;
 

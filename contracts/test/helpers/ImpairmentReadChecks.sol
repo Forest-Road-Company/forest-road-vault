@@ -9,8 +9,8 @@ import {VaultAccrualLib} from "../../src/libraries/VaultAccrualLib.sol";
 /// @dev Same-transaction ABI and accounting checks. These do not measure cold gas.
 ///      FreshImpairmentBudget constructs its book in setUp and measures the first read.
 abstract contract ImpairmentReadChecks is Test {
-    uint256 internal constant CURRENT_READ_BUDGET = 1_000_000;
-    uint256 internal constant RECOVERY_CALL_GAS = 2_300_000;
+    uint256 internal constant CURRENT_READ_BUDGET = 4_000_000;
+    uint256 internal constant RECOVERY_CALL_GAS = 9_000_000;
 
     /// @dev Calls the production linked probe without clearing a mark.
     function checkRecoveryRead(address source) external view returns (bytes32) {

@@ -12,6 +12,13 @@ import {MockImpairmentSource} from "../helpers/MockImpairmentSource.sol";
 ///         carries the full margin AT THE CONSERVATIVE rate, (d) the loud stopReason-3 halt still
 ///         fires when the mark goes near-total, and (e) it still cures with nothing burned.
 contract A3_ImpairmentBranch is CreditLayerFixture {
+    /// @dev LMV-09: these tests construct an already-qualified budget, then stress
+    /// its exact rounding/floor arithmetic. Use real primary cash held for 21 days.
+    function _mintQualifiedUSDfrTo(address who, uint256 assets) internal {
+        _mintUSDfrTo(who, assets);
+        vm.warp(block.timestamp + Config.DEFAULT_REDEEM_COOLDOWN);
+    }
+
     MockImpairmentSource internal mock;
     uint256 internal idHead;
     uint256 internal idBehind;
@@ -19,7 +26,7 @@ contract A3_ImpairmentBranch is CreditLayerFixture {
     uint256 internal constant MIN_RESIDUE_VALUE = 1e12;
 
     function _stake(address who, uint256 amount18) internal returns (uint256 shares) {
-        _mintUSDfrTo(who, amount18);
+        _mintQualifiedUSDfrTo(who, amount18);
         vm.startPrank(who);
         usdfr.approve(address(vault), amount18);
         shares = vault.deposit(amount18, who);
@@ -63,11 +70,11 @@ contract A3_ImpairmentBranch is CreditLayerFixture {
         uint256 want = vault.previewRedeem(headShares - minResidue) * uint256(Config.BPS)
             / uint256(Config.DEFAULT_EPOCH_LIQUIDITY_BPS);
         if (want > reserves.idleReserve()) {
-            _mintUSDfrTo(alice, (want - reserves.idleReserve()) / 1e12 * 1e12);
+            _mintQualifiedUSDfrTo(alice, (want - reserves.idleReserve()) / 1e12 * 1e12);
         }
         uint256 guard;
         while (_bs() < headShares && headShares - _bs() >= minResidue) {
-            _mintUSDfrTo(alice, 1e12);
+            _mintQualifiedUSDfrTo(alice, 1e12);
             require(++guard < 200_000, "tuning did not converge");
         }
         uint256 budgetShares = _bs();

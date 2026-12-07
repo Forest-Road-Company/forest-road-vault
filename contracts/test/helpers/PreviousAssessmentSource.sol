@@ -13,6 +13,10 @@ import {IRevisionedImpairmentSource} from "../../src/interfaces/IRevisionedImpai
 import {Roles} from "../../src/libraries/Roles.sol";
 
 contract PreviousAssessmentSource is Initializable, AccessControlUpgradeable, UUPSUpgradeable, IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     struct AssessmentStorage {
         IRevisionedImpairmentSource baseSource;
         uint256 assessedSeniorImpairment;

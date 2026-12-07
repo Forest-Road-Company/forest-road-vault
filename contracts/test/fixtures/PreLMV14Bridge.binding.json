@@ -1,0 +1,54 @@
+{
+  "predecessorPacket": "contract-repairs-20261111T141050Z",
+  "compiler": "0.8.30",
+  "optimizerRuns": 100,
+  "fixtures": [
+    {
+      "name": "ClaimBridge",
+      "fixture": "contracts/test/fixtures/PreLMV14ClaimBridge.creation.hex",
+      "artifactSha256": "e6aa4d79d35a6bfd67e53fdf31306683b21b3c6527cd7043f799e30a68556526",
+      "fixtureSha256": "06679ba9727488159b8de6643d854a99bc72f2fefdfd5d893e3407d38b94331d",
+      "linkOffsets": {
+        "BridgeAccrualLib": [
+          8175,
+          10535,
+          13372
+        ],
+        "BridgeMixedInterestLib": [
+          3340,
+          4889,
+          5201,
+          6209,
+          6529,
+          6702,
+          6944,
+          7198,
+          8493,
+          8758,
+          8971,
+          9264,
+          9411,
+          9662,
+          10623,
+          13247,
+          14852,
+          15313
+        ]
+      }
+    },
+    {
+      "name": "BridgeAccrualLib",
+      "fixture": "contracts/test/fixtures/PreLMV14BridgeAccrualLib.creation.hex",
+      "artifactSha256": "bacf559330ee8801e9af0c6c54cb99c2ef74d5aca7aca2814e8731a0426568ba",
+      "fixtureSha256": "d7ce5816158d58771fc6629318bdea87dfbc6e7b3e5bd3b877474d2bcc22fdf6",
+      "linkOffsets": {}
+    },
+    {
+      "name": "BridgeMixedInterestLib",
+      "fixture": "contracts/test/fixtures/PreLMV14BridgeMixedInterestLib.creation.hex",
+      "artifactSha256": "3dfb2b10d216a47c0ae77c4bc15bec0a54016966a397df912311ef5d8427f9fa",
+      "fixtureSha256": "fa8d700310113f8f0454e9f2bead2da1ad9b8ca9c07a8ee5cdd2e520d07cd828",
+      "linkOffsets": {}
+    }
+  ]
+}

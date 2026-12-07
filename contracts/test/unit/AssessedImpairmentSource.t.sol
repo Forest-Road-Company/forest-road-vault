@@ -11,6 +11,10 @@ import {IRevisionedImpairmentSource} from "../../src/interfaces/IRevisionedImpai
 import {Roles} from "../../src/libraries/Roles.sol";
 
 contract MutableImpairmentSource is IRevisionedImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal impairment;
     uint256 internal feeImpairment;
     uint256 internal revision;
@@ -80,6 +84,10 @@ contract MutableImpairmentSource is IRevisionedImpairmentSource {
 }
 
 contract NonRevisionedImpairmentSource is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     function pendingSeniorImpairment() external pure returns (uint256) {
         return 1_500e18;
     }

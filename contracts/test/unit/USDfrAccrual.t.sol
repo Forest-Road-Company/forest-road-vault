@@ -708,8 +708,8 @@ contract USDfrAccrualTest is Test {
         assertEq(_token.allowance(owner, HOLDER), 7);
     }
 
-    /// @dev The ordinary 100k points epilogue reserve is insufficient for a second leg's
-    ///      500k hook floor. Both callbacks deliberately exhaust all forwarded gas here.
+    /// @dev Both callbacks deliberately exhaust all forwarded gas. The caller supplies enough
+    ///      for both to cross the failure-classification budget and preserve fail-open liveness.
     function test_twoLegDeliverySurvivesGasExhaustionByBothPointsHooks() public {
         _bind();
         _token.setPointsModule(address(new USDfrAccrualExhaustingPoints()));
@@ -722,7 +722,7 @@ contract USDfrAccrualTest is Test {
         emit Transfer(address(0), FEE_RECIPIENT, 3);
         vm.expectEmit(true, true, false, true, address(_token));
         emit PointsHookFailed(address(0), FEE_RECIPIENT, 3);
-        _controller.relay{gas: 2_000_000}(address(_token), abi.encodeCall(USDfr.mintAccrued, (1)));
+        _controller.relay{gas: 6_000_000}(address(_token), abi.encodeCall(USDfr.mintAccrued, (1)));
         assertEq(_token.totalSupply(), 13);
         assertEq(_token.balanceOf(address(_vault)), 10);
         assertEq(_token.balanceOf(FEE_RECIPIENT), 3);

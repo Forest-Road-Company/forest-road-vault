@@ -9,6 +9,7 @@ import {IMintRedeemController} from "../../src/interfaces/IMintRedeemController.
 import {IReserveManager} from "../../src/interfaces/IReserveManager.sol";
 import {IReserveLossAbsorber} from "../../src/interfaces/IReserveLossAbsorber.sol";
 import {Roles} from "../../src/libraries/Roles.sol";
+import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {TokenLayerFixture} from "../helpers/TokenLayerFixture.sol";
 
 contract LyingReserveLossAbsorber is IReserveLossAbsorber {
@@ -308,6 +309,46 @@ contract ReserveManagerTest is TokenLayerFixture {
         assertEq(reserves.totalBackingValue(), 125e18);
         assertEq(reserves.normalizeUSDC(1), 1e12);
         assertEq(reserves.denormalizeUSDC(1e12), 1);
+    }
+
+    function test_borrowerPayoutRegistry_isPermanentAndTimelockOnly() public {
+        assertEq(reserves.borrowerPayoutRegistry(), address(compliance));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, alice, bytes32(0))
+        );
+        vm.prank(alice);
+        reserves.setBorrowerPayoutRegistry(address(compliance));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_RegistryAlreadySet.selector, address(compliance))
+        );
+        vm.prank(admin);
+        reserves.setBorrowerPayoutRegistry(address(compliance));
+    }
+
+    function test_recordDeployment_rechecksFundingRecipientBeforeAnyAccountingOrTransfer() public {
+        _deposit(alice, 10e6);
+        uint256 reserveBefore = usdc.balanceOf(address(reserves));
+        uint256 borrowerBefore = usdc.balanceOf(borrower);
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(borrower, false);
+        vm.expectRevert(abi.encodeWithSelector(BorrowerPayoutLib.BorrowerPayout_RecipientNotAllowed.selector, borrower));
+        vm.prank(creditModule);
+        reserves.recordDeployment(901, borrower, 10e6);
+
+        assertEq(reserves.deployedTo(901), 0);
+        assertEq(reserves.idleUSDC(), 10e6);
+        assertEq(usdc.balanceOf(address(reserves)), reserveBefore);
+        assertEq(usdc.balanceOf(borrower), borrowerBefore);
+
+        vm.prank(admin);
+        compliance.setFundingRecipientAllowed(borrower, true);
+        vm.prank(creditModule);
+        reserves.recordDeployment(901, borrower, 10e6);
+        assertEq(reserves.deployedTo(901), 10e18);
+        assertEq(usdc.balanceOf(borrower), borrowerBefore + 10e6);
     }
 
     function test_directDonationNeverCreatesBacking() public {

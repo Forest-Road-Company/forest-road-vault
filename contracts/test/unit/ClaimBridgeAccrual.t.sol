@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {ClaimBridge} from "../../src/ClaimBridge.sol";
+import {ComplianceRegistry} from "../../src/ComplianceRegistry.sol";
 import {CollateralRegistry} from "../../src/CollateralRegistry.sol";
 import {AttestationOracle} from "../../src/AttestationOracle.sol";
 import {IAttestationOracle} from "../../src/interfaces/IAttestationOracle.sol";
@@ -14,6 +15,7 @@ import {IContinuousAccrual} from "../../src/interfaces/IContinuousAccrual.sol";
 import {IAccrualExposure} from "../../src/interfaces/IAccrualExposure.sol";
 import {IAccrualLifecycle} from "../../src/interfaces/IAccrualLifecycle.sol";
 import {BridgeAccrualLib} from "../../src/libraries/BridgeAccrualLib.sol";
+import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib.sol";
 import {AccrualLoans} from "../../src/libraries/AccrualLoans.sol";
 import {AccrualBook} from "../../src/libraries/AccrualBook.sol";
 import {AccrualMath} from "../../src/libraries/AccrualMath.sol";
@@ -53,6 +55,7 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
     Modules private modules_;
     AccrualLoans.State private loans;
     bool public enabled;
+    bool public mixedEnabled;
     bool public busy;
     bool public rejectAmendment;
     address public nativeController;
@@ -61,6 +64,7 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
     bytes32 public observedOldFacility;
     bool public observedConsumed;
     IAccrualLifecycle.Terms private lastTerms_;
+    IAccrualLifecycle.MixedTerms private lastMixedTerms_;
     mapping(uint256 => uint256) public nativeFace;
 
     error Fixture_Busy();
@@ -96,12 +100,26 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
                 address(oracle_)
             )
         );
+        waterfall.reply(
+            bytes4(keccak256("mixedInterestVersion()")), abi.encode(keccak256("forestroad.mixed-interest.v1"))
+        );
         nativeController = address(controller);
         loans.initialize(uint64(block.timestamp), 0);
     }
 
     function setEnabled(bool value) external {
         enabled = value;
+    }
+
+    function mixedInterestVersion() external pure returns (bytes32) {
+        return keccak256("forestroad.mixed-interest.v1");
+    }
+
+    function enableMixedInterest() external {
+        if (msg.sender != address(bridge)) revert Fixture_WrongCaller();
+        requireAccrualIdle();
+        require(enabled && !mixedEnabled, "fixture mixed activation");
+        mixedEnabled = true;
     }
 
     function setBusy(bool value) external {
@@ -170,27 +188,33 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
     function fund(uint256 id) external {
         ClaimBridge.Facility memory f = bridge.facility(id);
         require(enabled && f.state == ClaimBridge.LoanState.Active, "fixture funding state");
-        loans.fund(
-            id,
-            AccrualLoans.Funding({
-                principal: f.principal,
-                balanceCeiling: f.principal * 3,
-                scale: 1,
-                yearSeconds: f.dayCountConvention == ClaimBridge.DayCountConvention.Actual360 ? 360 days : 365 days,
-                rateBps: f.interestRateBps,
-                fundedAt: uint64(block.timestamp),
-                nextPaymentDue: f.nextPaymentDue,
-                paymentInterval: f.paymentInterval,
-                maturity: f.maturity,
-                pik: f.pik,
-                keys: [
-                    keccak256(abi.encode(uint8(1), bytes32(f.classId))),
-                    keccak256(abi.encode(uint8(2), f.borrowerId)),
-                    keccak256(abi.encode(uint8(3), f.stateId))
-                ],
-                frozenPikBasis: 0
-            })
-        );
+        AccrualLoans.Funding memory funding = AccrualLoans.Funding({
+            principal: f.principal,
+            balanceCeiling: f.principal * 3,
+            scale: 1,
+            yearSeconds: f.dayCountConvention == ClaimBridge.DayCountConvention.Actual360 ? 360 days : 365 days,
+            rateBps: f.interestRateBps,
+            fundedAt: uint64(block.timestamp),
+            nextPaymentDue: f.nextPaymentDue,
+            paymentInterval: f.paymentInterval,
+            maturity: f.maturity,
+            pik: f.pik,
+            keys: [
+                keccak256(abi.encode(uint8(1), bytes32(f.classId))),
+                keccak256(abi.encode(uint8(2), f.borrowerId)),
+                keccak256(abi.encode(uint8(3), f.stateId))
+            ],
+            frozenPikBasis: 0
+        });
+        if (bridge.isMixedInterest(id)) {
+            BridgeMixedInterestLib.InterestLegTerms memory legs = bridge.mixedInterestTerms(id);
+            funding.rateBps = legs.pikRateBps;
+            funding.nextPaymentDue = legs.nextPikCapitalization;
+            funding.paymentInterval = legs.pikCapitalizationInterval;
+            loans.fundMixed(id, AccrualLoans.MixedFunding({pikTerms: funding, cashRateBps: legs.cashRateBps}));
+        } else {
+            loans.fund(id, funding);
+        }
         nativeFace[id] = f.principal;
     }
 
@@ -224,13 +248,48 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
         busy = false;
     }
 
+    function amendMixedAccruingLoan(uint256 id, IAccrualLifecycle.MixedTerms calldata terms) external {
+        if (msg.sender != address(bridge)) revert Fixture_WrongCaller();
+        requireAccrualIdle();
+        loans.book.requireFresh(uint64(block.timestamp));
+        busy = true;
+        observedOldFacility = keccak256(abi.encode(bridge.facility(id), bridge.mixedInterestTerms(id)));
+        (bytes32 payload,, bool live) = oracle.latestPayload(id, IAttestationOracle.AttestationKind.TermsAmended);
+        observedConsumed = !live
+            && oracle.factStatus(id, IAttestationOracle.AttestationKind.TermsAmended, payload)
+                == IAttestationOracle.FactStatus.Consumed;
+        lastMixedTerms_ = terms;
+        amendmentAt = uint64(block.timestamp);
+        ++amendments;
+        AccrualLoans.LifecycleWork memory work = loans.amendMixed(
+            id,
+            AccrualLoans.MixedAmendment({
+                pikTerms: AccrualLoans.Amendment({
+                    balanceCeiling: loans.loans[id].balanceCeiling,
+                    yearSeconds: terms.yearSeconds,
+                    rateBps: terms.pikRateBps,
+                    nextPaymentDue: terms.nextPikCapitalization,
+                    paymentInterval: terms.pikCapitalizationInterval,
+                    maturity: terms.maturity
+                }),
+                cashRateBps: terms.cashRateBps
+            }),
+            uint64(block.timestamp)
+        );
+        _post(work);
+        if (rejectAmendment) revert Fixture_AmendRejected();
+        busy = false;
+    }
+
     function checkpointAccrual(uint256 maximum) external returns (uint256 processed, bool fresh) {
         requireAccrualIdle();
         busy = true;
         AccrualLoans.LifecycleWork[] memory work;
         (work, processed, fresh) = loans.checkpoint(uint64(block.timestamp), maximum);
         for (uint256 i; i < processed; ++i) {
-            if (work[i].nextDue != 0) bridge.setAccruedPaymentDue(work[i].facilityId, work[i].nextDue);
+            if (work[i].nextDue != 0 || bridge.isMixedInterest(work[i].facilityId)) {
+                bridge.setAccruedPaymentDue(work[i].facilityId, work[i].nextDue);
+            }
         }
         busy = false;
     }
@@ -270,6 +329,14 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
         return lastTerms_;
     }
 
+    function lastMixedTerms() external view returns (IAccrualLifecycle.MixedTerms memory) {
+        return lastMixedTerms_;
+    }
+
+    function interestLegs(uint256 id) external view returns (uint256 cash, uint256 pik, uint64 through) {
+        return loans.loanInterestLegs(id, uint64(block.timestamp));
+    }
+
     function advance(uint256 id, uint64 nextDue) external {
         busy = true;
         bridge.setAccruedPaymentDue(id, nextDue);
@@ -289,6 +356,7 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
 
 contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
     ClaimBridge private bridge;
+    ComplianceRegistry private compliance;
     CollateralRegistry private registry;
     AttestationOracle private oracle;
     BridgeAccrualSource private source;
@@ -317,6 +385,16 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
                 new ERC1967Proxy(
                     address(new AttestationOracle()),
                     abi.encodeCall(AttestationOracle.initialize, (address(this), address(this), address(this)))
+                )
+            )
+        );
+        compliance = ComplianceRegistry(
+            address(
+                new ERC1967Proxy(
+                    address(new ComplianceRegistry()),
+                    abi.encodeCall(
+                        ComplianceRegistry.initialize, (address(this), address(this), address(this), address(this))
+                    )
                 )
             )
         );
@@ -354,6 +432,8 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         registry.grantRole(Roles.CREDIT_ROLE, address(bridge));
         bridge.grantRole(Roles.CREDIT_ROLE, address(this));
         bridge.grantRole(Roles.ORIGINATOR_ROLE, address(this));
+        compliance.setFundingRecipientAllowed(address(123), true);
+        bridge.setBorrowerPayoutRegistry(address(compliance));
         oracle.grantRole(Roles.ATTESTER_ROLE, vm.addr(KEY_A));
         oracle.grantRole(Roles.ATTESTER_ROLE, vm.addr(KEY_B));
         oracle.grantRole(Roles.CREDIT_ROLE, address(bridge));
@@ -685,7 +765,7 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         assertEq(
             uint8(
                 oracle.factStatus(
-                    id, IAttestationOracle.AttestationKind.TermsAmended, keccak256(abi.encode(amendment, id, a))
+                    id, IAttestationOracle.AttestationKind.TermsAmended, bridge.amendmentTermsHash(id, amendment, a)
                 )
             ),
             uint8(IAttestationOracle.FactStatus.Recorded)
@@ -702,10 +782,10 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         uint256 id = _fund(false);
         ClaimBridge.Amendment memory a = _amendment(id, 2000, uint64(START + 100 days));
         bytes32 amendment = keccak256("real-fact-once");
+        bytes32 payload = bridge.amendmentTermsHash(id, amendment, a);
         _amend(id, a, amendment);
         vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_TermsAmendmentNotAttested.selector, id));
         bridge.amendTerms(id, amendment, a);
-        bytes32 payload = keccak256(abi.encode(amendment, id, a));
         IAttestationOracle.AttestationInput memory input =
             _input(id, IAttestationOracle.AttestationKind.TermsAmended, payload);
         bytes[] memory signatures = _signatures(input);
@@ -998,6 +1078,152 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         assertEq(source.nextCapitalization(id), a.nextPaymentDue);
     }
 
+    function test_mixedActivationRequiresExactReserveAndWaterfallVersions() public {
+        _activate();
+        source.waterfall().reply(bytes4(keccak256("mixedInterestVersion()")), abi.encode(bytes32(uint256(1))));
+        vm.expectRevert(abi.encodeWithSelector(BridgeAccrualLib.BridgeAccrual_InvalidReserve.selector, address(source)));
+        bridge.enableMixedInterest();
+        assertFalse(bridge.mixedInterestEnabled());
+
+        source.waterfall().reply(
+            bytes4(keccak256("mixedInterestVersion()")), abi.encode(keccak256("forestroad.mixed-interest.v1"))
+        );
+        source.setBusy(true);
+        vm.expectRevert(BridgeAccrualSource.Fixture_Busy.selector);
+        bridge.enableMixedInterest();
+        source.setBusy(false);
+        bridge.enableMixedInterest();
+        assertTrue(bridge.mixedInterestEnabled());
+    }
+
+    function test_mixedOriginationBindsBothLegsAndFundableRecheckUsesCombinedCommitment() public {
+        _activateMixed();
+        (ClaimBridge.OriginationTerms memory t, BridgeMixedInterestLib.InterestLegTerms memory legs) = _mixedTerms();
+        (uint256 preparedId, bytes32 commitment) = bridge.prepareMixedOrigination(abi.encode(t, legs));
+        assertEq(preparedId, 1);
+        _attestMixedTerms(preparedId, commitment);
+        assertEq(bridge.originate(address(this), t), preparedId);
+        assertTrue(bridge.isMixedInterest(preparedId));
+        assertEq(keccak256(abi.encode(bridge.mixedInterestTerms(preparedId))), keccak256(abi.encode(legs)));
+        bridge.checkFundable(preparedId);
+        _fundId(preparedId);
+        assertEq(source.frozenBasis(preparedId), AMOUNT);
+    }
+
+    function test_mixedPreparedCommonCannotBeSubstitutedAndCancellationRestoresLegacyPath() public {
+        _activateMixed();
+        (ClaimBridge.OriginationTerms memory t, BridgeMixedInterestLib.InterestLegTerms memory legs) = _mixedTerms();
+        (, bytes32 commitment) = bridge.prepareMixedOrigination(abi.encode(t, legs));
+        _attestMixedTerms(1, commitment);
+        ClaimBridge.OriginationTerms memory changed = t;
+        changed.principal += 1;
+        vm.expectRevert(BridgeMixedInterestLib.MixedInterest_InvalidTerms.selector);
+        bridge.originate(address(this), changed);
+        assertEq(bridge.totalOriginated(), 0);
+
+        bridge.cancelPreparedMixedOrigination();
+        ClaimBridge.OriginationTerms memory legacy = _terms(false);
+        _attestTerms(1, legacy);
+        assertEq(bridge.originate(address(this), legacy), 1);
+        assertFalse(bridge.isMixedInterest(1));
+    }
+
+    function test_mixedEarliestDueCannotBeHiddenByAdvancingEitherLeg() public {
+        _activateMixed();
+        uint256 id = _originateMixed();
+        _fundId(id);
+        assertEq(bridge.facility(id).nextPaymentDue, START + 30 days);
+
+        bridge.setNextPaymentDue(id, uint64(START + 120 days));
+        assertEq(bridge.facility(id).nextPaymentDue, START + 90 days);
+        source.advance(id, uint64(START + 180 days));
+        assertEq(bridge.facility(id).nextPaymentDue, START + 120 days);
+        source.advance(id, 0);
+        assertEq(bridge.facility(id).nextPaymentDue, START + 120 days);
+
+        vm.expectRevert(BridgeMixedInterestLib.MixedInterest_InvalidTerms.selector);
+        bridge.setNextPaymentDue(id, uint64(START + 119 days));
+    }
+
+    function test_mixedAmendmentStaysPendingThenCheckpointsOldCurvesAndCommitsAtomically() public {
+        _activateMixed();
+        uint256 id = _originateMixed();
+        _fundId(id);
+        BridgeMixedInterestLib.InterestLegTerms memory oldLegs = bridge.mixedInterestTerms(id);
+        vm.warp(START + 10 days);
+
+        ClaimBridge.Amendment memory a = _mixedAmendment(id, 2400, uint64(START + 45 days));
+        BridgeMixedInterestLib.InterestLegTerms memory next = BridgeMixedInterestLib.InterestLegTerms({
+            cashRateBps: 650,
+            pikRateBps: 1750,
+            cashPaymentInterval: 30 days,
+            nextCashPaymentDue: uint64(START + 45 days),
+            pikCapitalizationInterval: 90 days,
+            nextPikCapitalization: uint64(START + 180 days)
+        });
+        bytes32 amendmentId = keccak256("mixed-amendment");
+        bytes32 expected = bridge.prepareMixedAmendment(id, amendmentId, abi.encode(a, next));
+        assertEq(
+            keccak256(abi.encode(bridge.mixedInterestTerms(id))),
+            keccak256(abi.encode(oldLegs)),
+            "staging changed live legs"
+        );
+        _attest(_input(id, IAttestationOracle.AttestationKind.TermsAmended, expected));
+        bridge.amendTerms(id, amendmentId, a);
+
+        assertEq(keccak256(abi.encode(bridge.mixedInterestTerms(id))), keccak256(abi.encode(next)));
+        IAccrualLifecycle.MixedTerms memory forwarded = source.lastMixedTerms();
+        assertEq(forwarded.cashRateBps, next.cashRateBps);
+        assertEq(forwarded.pikRateBps, next.pikRateBps);
+        assertEq(forwarded.nextPikCapitalization, next.nextPikCapitalization);
+        assertTrue(source.observedConsumed());
+    }
+
+    function test_mixedAmendmentFailureRollsBackFactBridgeBookAndPendingTerms() public {
+        _activateMixed();
+        uint256 id = _originateMixed();
+        _fundId(id);
+        vm.warp(START + 10 days);
+        ClaimBridge.Amendment memory a = _mixedAmendment(id, 2300, uint64(START + 60 days));
+        BridgeMixedInterestLib.InterestLegTerms memory next = BridgeMixedInterestLib.InterestLegTerms({
+            cashRateBps: 600,
+            pikRateBps: 1700,
+            cashPaymentInterval: 30 days,
+            nextCashPaymentDue: uint64(START + 60 days),
+            pikCapitalizationInterval: 90 days,
+            nextPikCapitalization: uint64(START + 180 days)
+        });
+        bytes32 amendmentId = keccak256("rejected-mixed-amendment");
+        bytes32 expected = bridge.prepareMixedAmendment(id, amendmentId, abi.encode(a, next));
+        _attest(_input(id, IAttestationOracle.AttestationKind.TermsAmended, expected));
+        bytes32 before_ = keccak256(abi.encode(bridge.facility(id), bridge.mixedInterestTerms(id)));
+        source.setRejectAmendment(true);
+        vm.expectRevert(BridgeAccrualSource.Fixture_AmendRejected.selector);
+        bridge.amendTerms(id, amendmentId, a);
+        assertEq(keccak256(abi.encode(bridge.facility(id), bridge.mixedInterestTerms(id))), before_);
+        (bytes32 payload,, bool live) = oracle.latestPayload(id, IAttestationOracle.AttestationKind.TermsAmended);
+        assertTrue(live);
+        assertEq(payload, expected);
+
+        source.setRejectAmendment(false);
+        bridge.amendTerms(id, amendmentId, a);
+        assertEq(keccak256(abi.encode(bridge.mixedInterestTerms(id))), keccak256(abi.encode(next)));
+    }
+
+    function testFuzz_mixedOriginationRejectsInvalidRatePartitions(uint16 cashSeed, uint16 pikSeed) public {
+        _activateMixed();
+        (ClaimBridge.OriginationTerms memory t, BridgeMixedInterestLib.InterestLegTerms memory legs) = _mixedTerms();
+        legs.cashRateBps = cashSeed;
+        legs.pikRateBps = pikSeed;
+        bool valid = cashSeed != 0 && pikSeed != 0 && uint256(cashSeed) + pikSeed == t.interestRateBps;
+        if (valid) {
+            bridge.prepareMixedOrigination(abi.encode(t, legs));
+        } else {
+            vm.expectRevert(BridgeMixedInterestLib.MixedInterest_InvalidTerms.selector);
+            bridge.prepareMixedOrigination(abi.encode(t, legs));
+        }
+    }
+
     function _bind() private {
         bridge.setAccrualReserve(address(source));
         registry.setAccrualReserve(address(source));
@@ -1006,6 +1232,59 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
     function _activate() private {
         _bind();
         source.setEnabled(true);
+    }
+
+    function _activateMixed() private {
+        _activate();
+        bridge.enableMixedInterest();
+    }
+
+    function _originateMixed() private returns (uint256 id) {
+        (ClaimBridge.OriginationTerms memory t, BridgeMixedInterestLib.InterestLegTerms memory legs) = _mixedTerms();
+        bytes32 commitment;
+        (id, commitment) = bridge.prepareMixedOrigination(abi.encode(t, legs));
+        _attestMixedTerms(id, commitment);
+        assertEq(bridge.originate(address(this), t), id);
+    }
+
+    function _mixedTerms()
+        private
+        pure
+        returns (ClaimBridge.OriginationTerms memory t, BridgeMixedInterestLib.InterestLegTerms memory legs)
+    {
+        t = _terms(true);
+        t.interestRateBps = 2200;
+        t.paymentInterval = 30 days;
+        t.nextPaymentDue = START + 30 days;
+        legs = BridgeMixedInterestLib.InterestLegTerms({
+            cashRateBps: 550,
+            pikRateBps: 1650,
+            cashPaymentInterval: 30 days,
+            nextCashPaymentDue: uint64(START + 30 days),
+            pikCapitalizationInterval: 90 days,
+            nextPikCapitalization: uint64(START + 90 days)
+        });
+    }
+
+    function _mixedAmendment(uint256 id, uint16 rate, uint64 due)
+        private
+        view
+        returns (ClaimBridge.Amendment memory a)
+    {
+        ClaimBridge.Facility memory f = bridge.facility(id);
+        a.interestRateBps = rate;
+        a.maturity = f.maturity;
+        a.paymentInterval = 30 days;
+        a.nextPaymentDue = due;
+        a.rateType = ClaimBridge.RateType.Fixed;
+        a.dayCountConvention = ClaimBridge.DayCountConvention.Actual360;
+        a.paymentScheduleHash = keccak256(abi.encode("mixed", id, rate, due));
+    }
+
+    function _attestMixedTerms(uint256 id, bytes32 payload) private {
+        _attest(_input(id, IAttestationOracle.AttestationKind.AssignmentExecuted, payload));
+        _attest(_input(id, IAttestationOracle.AttestationKind.UCCFiled, payload));
+        _attest(_input(id, IAttestationOracle.AttestationKind.CreditIssued, payload));
     }
 
     function _fund(bool pik) private returns (uint256 id) {
@@ -1064,7 +1343,9 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
     }
 
     function _attestAmendment(uint256 id, ClaimBridge.Amendment memory a, bytes32 amendment) private {
-        _attest(_input(id, IAttestationOracle.AttestationKind.TermsAmended, keccak256(abi.encode(amendment, id, a))));
+        _attest(
+            _input(id, IAttestationOracle.AttestationKind.TermsAmended, bridge.amendmentTermsHash(id, amendment, a))
+        );
     }
 
     function _input(uint256 id, IAttestationOracle.AttestationKind kind, bytes32 payload)

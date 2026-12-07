@@ -5,15 +5,14 @@ import {ReserveManager} from "../ReserveManager.sol";
 
 import {ClaimBridge} from "../ClaimBridge.sol";
 import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
-import {IAccrualLifecycle, IAccrualBridge, IAccrualRegistry, IAccrualRisk} from "../interfaces/IAccrualLifecycle.sol";
+import {IAccrualBridge, IAccrualRegistry, IAccrualRisk} from "../interfaces/IAccrualLifecycle.sol";
 import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualLoans} from "./AccrualLoans.sol";
 import {AccrualCeiling} from "./AccrualCeiling.sol";
 import {ReserveAccrualLib} from "./ReserveAccrualLib.sol";
-import {ReserveRoundingLib} from "./ReserveRoundingLib.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
-import {ReserveCreditLib} from "./ReserveCreditLib.sol";
+import {BridgeMixedInterestLib} from "./BridgeMixedInterestLib.sol";
 
 /// @title ReserveAccrualCreditLib
 /// @notice Authenticated fixed-rate loan lifecycle and native receivable posting in the reserve.
@@ -74,6 +73,13 @@ library ReserveAccrualCreditLib {
         uint64 fundedAt,
         bool pik
     );
+    event MixedAccruingLoanRegistered(
+        uint256 indexed facilityId,
+        uint16 cashRateBps,
+        uint16 pikRateBps,
+        uint64 nextCashPaymentDue,
+        uint64 nextPikCapitalization
+    );
     /// @notice Existing earned interest moved from the virtual carrier to recorded face, without minting.
     event AccruedLoanPosted(uint256 indexed facilityId, address indexed asset, uint256 amount, uint256 faceAfter);
     /// @notice A keeper completed a chronological technical or signed contractual boundary.
@@ -104,40 +110,30 @@ library ReserveAccrualCreditLib {
         if (f.state != ClaimBridge.LoanState.Active || asset == address(0) || native.deployed[id] != f.principal) {
             revert AccrualCredit_InvalidFunding(id);
         }
-        uint32 yearSeconds = _year(id, f.rateType, f.dayCountConvention, f.pik);
         uint256 scale = ReserveStorageLib.USDC_SCALE;
         uint64 at = ReserveAccrualStorageLib.now64();
+        bool mixed = s.mixedInterestEnabled && ClaimBridge(s.modules.bridge).isMixedInterest(id);
+        (AccrualLoans.Funding memory funded, uint16 cashRateBps, uint64 nextCashPaymentDue) =
+            _funding(s.modules.bridge, id, f, scale, at, mixed);
         uint256 ceiling = ReserveAccrualLib.loanCeiling(
             AccrualCeiling.Terms({
                 face: f.principal,
                 frozenBasis: f.principal,
                 scale: scale,
-                yearSeconds: yearSeconds,
+                yearSeconds: funded.yearSeconds,
                 rateBps: f.interestRateBps,
                 at: at,
-                nextCapitalization: f.nextPaymentDue,
-                paymentInterval: f.paymentInterval,
+                nextCapitalization: funded.nextPaymentDue,
+                paymentInterval: funded.paymentInterval,
                 maturity: f.maturity
             }),
             f.pik
         );
         _admitAdditional(s, ceiling - f.principal);
         s.busy = true;
-        AccrualLoans.Funding memory funded = AccrualLoans.Funding({
-            principal: f.principal,
-            balanceCeiling: ceiling,
-            scale: scale,
-            yearSeconds: yearSeconds,
-            rateBps: f.interestRateBps,
-            fundedAt: at,
-            nextPaymentDue: f.nextPaymentDue,
-            paymentInterval: f.paymentInterval,
-            maturity: f.maturity,
-            pik: f.pik,
-            keys: ReserveAccrualStorageLib.keys(f.classId, f.borrowerId, f.stateId),
-            frozenPikBasis: 0
-        });
-        s.loans.fund(id, funded);
+        funded.balanceCeiling = ceiling;
+        if (mixed) s.loans.fundMixed(id, AccrualLoans.MixedFunding({pikTerms: funded, cashRateBps: cashRateBps}));
+        else s.loans.fund(id, funded);
         s.identities[id] = ReserveAccrualStorageLib.Identity({
             asset: asset,
             classId: f.classId,
@@ -149,7 +145,10 @@ library ReserveAccrualCreditLib {
         s.recordedFace += f.principal;
         s.reservedCeilings += ceiling;
         s.busy = false;
-        _emitRegistered(id, asset, f.classId, funded);
+        _emitRegistered(id, asset, f.classId, funded, f.interestRateBps);
+        if (mixed) {
+            emit MixedAccruingLoanRegistered(id, cashRateBps, funded.rateBps, nextCashPaymentDue, funded.nextPaymentDue);
+        }
     }
 
     /// @notice Bounded permissionless maintenance; does not mint or transfer every facility's face.
@@ -166,7 +165,10 @@ library ReserveAccrualCreditLib {
             AccrualLoans.LifecycleWork memory item = work[i];
             // A migrated legacy receipt can have advanced the native servicing date ahead
             // of this coupon. Keep the bridge monotone while the canonical coupon clock catches up.
-            if (
+            AccrualLoans.Loan storage loan = s.loans.loans[item.facilityId];
+            if (loan.mixed && item.previousDue != 0) {
+                IAccrualBridge(s.modules.bridge).setAccruedPaymentDue(item.facilityId, item.nextDue);
+            } else if (
                 item.nextDue != 0
                     && item.nextDue > ClaimBridge(s.modules.bridge).facility(item.facilityId).nextPaymentDue
             ) {
@@ -194,145 +196,6 @@ library ReserveAccrualCreditLib {
         s.busy = false;
     }
 
-    /// @notice Matches both signed receipt legs against debt, then measures the exact native cash arrival.
-    /// @dev The waterfall consumes the attestation first and decreases registry exposure immediately
-    ///      after this returns. No token issuance, interest routing or duplicate fee occurs here.
-    function repay(
-        ReserveManager.ReserveStorage storage native,
-        uint256 id,
-        address payer,
-        uint256 principal,
-        uint256 interest
-    ) public returns (uint256 outstanding) {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.waterfall);
-        _identity(s, id);
-        ReserveRoundingLib.prepare(native, id);
-        s.busy = true;
-        AccrualLoans.LifecycleWork memory work =
-            s.loans.repay(id, principal, interest, ReserveAccrualStorageLib.now64());
-        _aligned(native, s, work);
-        uint256 total = principal + interest;
-        uint256 scale = s.loans.loans[id].terms.scale;
-        uint256 received = ReserveCreditLib.payAccrued(
-            native, id, payer, total / scale, work.principalReduction, work.interestReduction
-        );
-        if (received != total) revert AccrualCredit_ReceiptMismatch(id);
-        s.recordedFace -= total;
-        outstanding = native.deployed[id];
-        if (outstanding != s.loans.loans[id].principal + s.loans.loans[id].unpaidInterest) {
-            revert AccrualCredit_ReceiptMismatch(id);
-        }
-        if (work.repaid || s.loans.loans[id].permanentlyStopped) _replaceCeiling(s, id, outstanding);
-        s.busy = false;
-    }
-
-    /// @notice Completes retirement only after the native face, bridge state and risk hooks have closed.
-    function retire(ReserveManager.ReserveStorage storage native, uint256 id) public {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        if (msg.sender != s.modules.waterfall && msg.sender != s.modules.defaultManager) {
-            revert AccrualCredit_WrongCaller(s.modules.waterfall, msg.sender);
-        }
-        _identity(s, id);
-        ClaimBridge.LoanState state = ClaimBridge(s.modules.bridge).facility(id).state;
-        if (
-            native.deployed[id] != 0
-                || (state != ClaimBridge.LoanState.Repaid && state != ClaimBridge.LoanState.Resolved)
-        ) {
-            revert AccrualCredit_ReceiptMismatch(id);
-        }
-        s.loans.retire(id, ReserveAccrualStorageLib.now64());
-        _replaceCeiling(s, id, 0);
-    }
-
-    /// @notice Synchronizes a native declared-loss face reduction, without pretending it was a cash receipt.
-    /// @dev Called before the host's existing native write-down. Only permanently stopped debt can shrink.
-    function writeDown(uint256 id, uint256 amount) public {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.defaultManager);
-        _identity(s, id);
-        AccrualLoans.Loan storage loan = s.loans.loans[id];
-        uint256 face = loan.principal + loan.unpaidInterest;
-        if (!loan.permanentlyStopped || amount > face || ReserveAccrualStorageLib.facilityUnposted(id) != 0) {
-            revert AccrualCredit_InvalidWriteDown(id);
-        }
-        uint256 principal = amount < loan.principal ? amount : loan.principal;
-        loan.principal -= principal;
-        loan.unpaidInterest -= amount - principal;
-        s.recordedFace -= amount;
-        _replaceCeiling(s, id, face - amount);
-    }
-
-    /// @notice Replaces only future terms after the bridge consumes its exact signed amendment.
-    function amend(ReserveManager.ReserveStorage storage native, uint256 id, IAccrualLifecycle.Terms memory terms)
-        public
-    {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.bridge);
-        _identity(s, id);
-        AccrualLoans.Loan storage loan = s.loans.loans[id];
-        if (terms.yearSeconds != 360 days && (loan.pik || terms.yearSeconds != 365 days)) {
-            revert AccrualCredit_UnsupportedTerms(id);
-        }
-        uint64 at = ReserveAccrualStorageLib.now64();
-        (uint256 principal, uint256 interest,) = s.loans.loanFace(id, at);
-        AccrualCeiling.Terms memory remaining;
-        remaining.face = principal + interest;
-        // Closing a dormant elapsed PIK boundary capitalizes existing interest before
-        // the new rate starts. Otherwise an amendment preserves the frozen first basis.
-        remaining.frozenBasis = !loan.pik
-            ? principal
-            : (loan.nextCapitalization != 0 && loan.nextCapitalization <= at ? remaining.face : loan.frozenPikBasis);
-        remaining.scale = loan.terms.scale;
-        remaining.yearSeconds = terms.yearSeconds;
-        remaining.rateBps = terms.rateBps;
-        remaining.at = at;
-        remaining.nextCapitalization = terms.nextPaymentDue;
-        remaining.paymentInterval = terms.paymentInterval;
-        remaining.maturity = terms.maturity;
-        uint256 ceiling = ReserveAccrualLib.loanCeiling(remaining, loan.pik);
-        _replaceCeiling(s, id, ceiling);
-        ReserveRoundingLib.prepare(native, id);
-        s.busy = true;
-        AccrualLoans.LifecycleWork memory work = s.loans.amend(
-            id,
-            AccrualLoans.Amendment({
-                balanceCeiling: ceiling,
-                yearSeconds: terms.yearSeconds,
-                rateBps: terms.rateBps,
-                nextPaymentDue: terms.nextPaymentDue,
-                paymentInterval: terms.paymentInterval,
-                maturity: terms.maturity
-            }),
-            at
-        );
-        _aligned(native, s, work);
-        s.busy = false;
-    }
-
-    /// @notice Stops at declaration and posts the full earned claim before any default snapshot.
-    function stop(ReserveManager.ReserveStorage storage native, uint256 id) public {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.defaultManager);
-        _identity(s, id);
-        ReserveRoundingLib.prepare(native, id);
-        s.busy = true;
-        AccrualLoans.LifecycleWork memory work = s.loans.stop(id, ReserveAccrualStorageLib.now64());
-        _aligned(native, s, work);
-        _replaceCeiling(s, id, native.deployed[id]);
-        s.busy = false;
-    }
-
-    /// @notice Sets a cohort only after posting its initial marked face, preventing double counting.
-    function setPastDue(uint256 id, bool marked) public {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.defaultManager);
-        _identity(s, id);
-        if (marked && ReserveAccrualStorageLib.facilityUnposted(id) != 0) revert AccrualCredit_UnpostedRisk(id);
-        s.loans.book.setPastDue(id, marked, ReserveAccrualStorageLib.now64());
-        emit AccrualPastDueSet(id, marked);
-    }
-
     /// @notice Constant-time earned additions to registry exposure; zero state has no jurisdiction book.
     function exposure(uint8 kind, bytes32 key) public view returns (uint256 amount) {
         if (kind > 3) revert AccrualCredit_InvalidExposureKind(kind);
@@ -357,30 +220,59 @@ library ReserveAccrualCreditLib {
         return s.loans.book.pastDueInterest(keccak256(abi.encode(uint8(1), classId)), ReserveAccrualStorageLib.now64());
     }
 
-    function _aligned(
-        ReserveManager.ReserveStorage storage native,
-        ReserveAccrualStorageLib.State storage s,
-        AccrualLoans.LifecycleWork memory work
+    function _emitRegistered(
+        uint256 id,
+        address asset,
+        uint256 classId,
+        AccrualLoans.Funding memory funded,
+        uint16 aggregateRateBps
     ) private {
-        _post(native, s, work.facilityId, work.posting);
-        if (work.roundingLoss != 0) ReserveRoundingLib.allocate(native, work);
-        emit AccrualLoanAligned(
-            work.facilityId, work.closureNonce, work.at, work.positiveCorrection, work.roundingLoss, work.stopped
-        );
-    }
-
-    function _emitRegistered(uint256 id, address asset, uint256 classId, AccrualLoans.Funding memory funded) private {
         emit AccruingLoanRegistered(
             id,
             asset,
             classId,
             funded.principal,
             funded.balanceCeiling,
-            funded.rateBps,
+            aggregateRateBps,
             uint32(funded.yearSeconds),
             funded.fundedAt,
             funded.pik
         );
+    }
+
+    function _funding(
+        address bridgeAddress,
+        uint256 id,
+        ClaimBridge.Facility memory f,
+        uint256 scale,
+        uint64 at,
+        bool mixed
+    ) private view returns (AccrualLoans.Funding memory funded, uint16 cashRateBps, uint64 nextCashPaymentDue) {
+        uint16 accrualRate = f.interestRateBps;
+        uint64 nextCapitalization = f.nextPaymentDue;
+        uint64 capitalizationInterval = f.paymentInterval;
+        if (mixed) {
+            BridgeMixedInterestLib.InterestLegTerms memory legs = ClaimBridge(bridgeAddress).mixedInterestTerms(id);
+            cashRateBps = legs.cashRateBps;
+            accrualRate = legs.pikRateBps;
+            nextCapitalization = legs.nextPikCapitalization;
+            capitalizationInterval = legs.pikCapitalizationInterval;
+            nextCashPaymentDue = legs.nextCashPaymentDue;
+        }
+        funded = AccrualLoans.Funding({
+            principal: f.principal,
+            balanceCeiling: 0,
+            scale: scale,
+            yearSeconds: _year(id, f.rateType, f.dayCountConvention, f.pik),
+            rateBps: accrualRate,
+            fundedAt: at,
+            nextPaymentDue: nextCapitalization,
+            paymentInterval: capitalizationInterval,
+            maturity: f.maturity,
+            pik: f.pik,
+            keys: ReserveAccrualStorageLib.keys(f.classId, f.borrowerId, f.stateId),
+            frozenPikBasis: 0
+        });
     }
 
     function _post(

@@ -10,6 +10,8 @@ import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/ut
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {LossProtectionLib} from "./libraries/LossProtectionLib.sol";
+import {VaultStreamLib} from "./libraries/VaultStreamLib.sol";
 import {VaultFeeMath} from "./libraries/VaultFeeMath.sol";
 
 import {IComplianceRegistry} from "./interfaces/IComplianceRegistry.sol";
@@ -227,16 +229,7 @@ contract SUSDfr is
     ///      behaviour and the governance escape hatch.
     /// @return The USDfr sitting in the vault that has not yet vested.
     function unvestedYield() public view returns (uint256) {
-        SUSDfrStorage storage $ = _storage();
-        uint256 amount = $.vestingAmount;
-        if ($.yieldVestingPeriod == 0 || amount == 0) return 0;
-        uint256 end = _vestingEnd($);
-        uint256 start = $.lastYieldAt;
-        if (block.timestamp >= end || end <= start) return 0;
-        uint256 period = end - start;
-        uint256 remaining = end - block.timestamp;
-        // rounds DOWN, so vesting errs slightly FAST - never withholds more than it should
-        return Math.mulDiv(amount, remaining, period, Math.Rounding.Floor);
+        return VaultStreamLib.unvested(_storage());
     }
 
     /// @notice Vault assets backing the share price: USDfr held, LESS yield still vesting.
@@ -296,6 +289,23 @@ contract SUSDfr is
     /// @notice Coherent prices and permission for a neutral delivery without a guarded write callback.
     function accrualPricingState() external view returns (IContinuousAccrual.PricingState memory) {
         return _accrualPricingState();
+    }
+
+    /// @inheritdoc IsUSDfr
+    function syncProtectedCapital(address controller)
+        external
+        onlyRole(Roles.FEE_ACCOUNTING_ROLE)
+        feeCheckpointEntry
+        nonReentrant
+    {
+        VaultAccrualLib.requireIdle();
+        SUSDfrStorage storage $ = _storage();
+        LossProtectionLib.sync($, asset(), controller, totalSupply(), 10 ** _decimalsOffset(), 10 ** decimals());
+    }
+
+    /// @inheritdoc IsUSDfr
+    function unresolvedPastDueExposure() public view returns (uint256) {
+        return VaultAccrualLib.unresolvedPastDue(address(_storage().impairmentSource));
     }
 
     /// @notice The current yield vesting window, in seconds (zero = instant credit).
@@ -381,6 +391,7 @@ contract SUSDfr is
 
     /// @inheritdoc IsUSDfr
     function prepareRedemptionPricing(uint256 maxAssets) external nonReentrant returns (uint256 instantlyRecognized) {
+        VaultAccrualLib.requireSettledRisk(address(_storage().impairmentSource));
         SUSDfrStorage storage $ = _storage();
         if (msg.sender != $.redemptionQueue) revert SUSDfr_QueueOnly();
 
@@ -512,13 +523,13 @@ contract SUSDfr is
     ///      `previewWithdraw`; otherwise `withdraw()`'s `assets <= maxWithdraw` bound would
     ///      admit an amount the conservative price cannot actually fill.
     function maxWithdraw(address owner) public view override(ERC4626Upgradeable, IERC4626) returns (uint256) {
-        if (paused() || !VaultAccrualLib.available()) return 0;
+        if (paused() || !VaultAccrualLib.available() || unresolvedPastDueExposure() != 0) return 0;
         return owner == redemptionQueue() ? previewRedeem(balanceOf(owner)) : 0;
     }
 
     /// @notice Instant exit is disabled for everyone except the queue (ADR-0010); 0 while paused.
     function maxRedeem(address owner) public view override(ERC4626Upgradeable, IERC4626) returns (uint256) {
-        if (paused() || !VaultAccrualLib.available()) return 0;
+        if (paused() || !VaultAccrualLib.available() || unresolvedPastDueExposure() != 0) return 0;
         return owner == redemptionQueue() ? super.maxRedeem(owner) : 0;
     }
 
@@ -579,30 +590,15 @@ contract SUSDfr is
     ///         `unvestedYield() >= Config.SUSDFR_MAX_STRANDED_YIELD_RATIO * totalAssets()`.
     function _isDegenerate() internal view returns (bool) {
         uint256 supply = totalSupply();
-        if (supply == 0) return false; // no incumbents: first-deposit / anti-inflation-seed path
-        uint256 assets = totalAssets();
-        // zero base: inflation-mint point (former `_isWiped`), the limit of the band below and the
-        // one case the ratio test cannot see (a wipe with no active stream leaves `0 > K * 0` false)
-        if (assets == 0) return true;
-        // AUDIT R15-01 (collapsed-price band). The stream band below is inert whenever
-        // `yieldVestingPeriod == 0`, which is the LAUNCH policy - leaving only the point above,
-        // and one wei of a permissionless USDfr transfer steps off a point. This band restores the
-        // neighbourhood the guard's own rationale demands, at every vesting setting.
-        //
-        // The reference is PAR, not the stored high-water mark. Keying on the HWM was tried and
-        // rejected: `_accrueFees`'s empty-supply branch ratchets it to `(assets + 1) * 1e18`
-        // whenever any balance exists while `totalSupply() == 0`, so a pre-seed donation could
-        // inflate the hurdle arbitrarily and then permanently brick entry through this band. Par
-        // is derived from the token's own decimals, is scale-free, and nothing can move it.
-        if (
-            Math.mulDiv(10 ** decimals(), assets + 1, supply + 10 ** _decimalsOffset(), Math.Rounding.Floor)
-                * Config.SUSDFR_DEGENERATE_RATE_DIVISOR < 10 ** (decimals() - _decimalsOffset())
-        ) return true;
-        // AUDIT R16-01 / merge P-19: retain the fail-closed equality boundary. Physical-balance
-        // entry pricing independently closes the value transfer and the held/(K+1) stream cap
-        // parks healthy operation a factor of K^2 away, but `>=` preserves the pinned abnormal
-        // boundary and prevents a future entry-basis refactor from silently reopening it.
-        return unvestedYield() >= Config.SUSDFR_MAX_STRANDED_YIELD_RATIO * assets;
+        if (supply == 0) return false;
+        return VaultFeeMath.isDegenerate(
+            supply,
+            totalAssets(),
+            unvestedYield(),
+            10 ** decimals(),
+            10 ** _decimalsOffset(),
+            10 ** (decimals() - _decimalsOffset())
+        );
     }
 
     /// @notice Deposits `assets`, minting shares to `receiver` at the physical-balance entry NAV.
@@ -648,6 +644,7 @@ contract SUSDfr is
         nonReentrant
         returns (uint256)
     {
+        VaultAccrualLib.requireSettledRisk(address(_storage().impairmentSource));
         _accrueFees();
         VaultAccrualLib.materialize();
         return super.withdraw(assets, receiver, owner);
@@ -660,6 +657,7 @@ contract SUSDfr is
         nonReentrant
         returns (uint256)
     {
+        VaultAccrualLib.requireSettledRisk(address(_storage().impairmentSource));
         _accrueFees();
         VaultAccrualLib.materialize();
         return super.redeem(shares, receiver, owner);
@@ -805,22 +803,7 @@ contract SUSDfr is
     function notifyYield(uint256 amount) external onlyRole(Roles.CREDIT_ROLE) nonReentrant {
         SUSDfrStorage storage $ = _storage();
         _requireFeeOperation($, FEE_OPERATION_YIELD);
-        if (amount != 0 && $.yieldVestingPeriod != 0) {
-            uint256 pending = unvestedYield(); // MUST be read before the fields are overwritten
-            uint64 oldEnd = _vestingEnd($);
-            uint64 proposedEnd = uint64(block.timestamp + $.yieldVestingPeriod);
-            uint64 end = pending != 0 && oldEnd > block.timestamp && oldEnd < proposedEnd ? oldEnd : proposedEnd;
-            $.vestingAmount = pending + amount;
-            $.lastYieldAt = uint64(block.timestamp);
-            $.vestingEndsAt = end;
-            // One shared boundary rule for inflow and outflow (see `_capStreamToBase`): it caps
-            // the stream against the post-delivery balance and recognizes any excess at once,
-            // emitting `YieldInstantlyRecognized`. `YieldStreamStarted` therefore reports the
-            // stream actually retained.
-            _capStreamToBase(0);
-            emit YieldStreamStarted(amount, $.vestingAmount, $.yieldVestingPeriod);
-            emit YieldStreamDeadlineSet($.vestingEndsAt);
-        }
+        VaultStreamLib.notify($, asset(), totalSupply(), amount);
         _clearFeeOperation($);
     }
 
@@ -872,24 +855,7 @@ contract SUSDfr is
         // changes. This also makes management-fee rate-time accounting independent of an
         // administrative vesting transaction.
         _accrueFees();
-        // MUST be read against the OLD period, before the write below
-        uint256 pending = unvestedYield();
-        uint64 oldEnd = _vestingEnd($);
-        $.lastYieldAt = uint64(block.timestamp);
-        $.yieldVestingPeriod = period;
-        if (period == 0 || pending == 0) {
-            $.vestingAmount = 0;
-            $.vestingEndsAt = 0;
-        } else {
-            uint64 proposedEnd = uint64(block.timestamp + period);
-            $.vestingAmount = pending;
-            $.vestingEndsAt = oldEnd > block.timestamp && oldEnd < proposedEnd ? oldEnd : proposedEnd;
-        }
-        // the crystallized stream is a state transition in its own right (CLAUDE.md section 3.1):
-        // nothing newly delivered, `pending` re-based to start now under the new window
-        emit YieldStreamStarted(0, pending, period);
-        emit YieldVestingPeriodSet(period);
-        emit YieldStreamDeadlineSet($.vestingEndsAt);
+        VaultStreamLib.setPeriod($, period);
         // `period == 0` deliberately recognizes the pending stream immediately. Charge the
         // resulting realized performance in this same, explicit governance transaction.
         if (period == 0) _accrueFees();
@@ -1064,23 +1030,11 @@ contract SUSDfr is
         $.feeAccrualInProgress = false;
     }
 
-    /// @dev Retains the historical read order; linked arithmetic preserves the deployed size bound.
+    /// @dev Retains both fee bases while reading their impairment marks once.
     function _calculateFees(SUSDfrStorage storage $) private view returns (VaultFeeMath.Calculation memory calc) {
-        uint64 last = $.lastFeeAccrual;
-        calc.elapsed = last == 0 ? 0 : block.timestamp - uint256(last);
-        uint256 supply = totalSupply();
-        if (supply == 0) return calc;
-        VaultFeeMath.Inputs memory inputs;
-        inputs.supply = supply;
-        inputs.markedAssets = redemptionTotalAssets();
-        inputs.performanceMarkedAssets = _performanceFeeTotalAssets();
-        inputs.highWaterMark = $.highWaterMark;
-        inputs.elapsed = calc.elapsed;
-        inputs.virtualShares = 10 ** _decimalsOffset();
-        inputs.shareUnit = 10 ** decimals();
-        inputs.managementFeeBps = $.managementFeeBps;
-        inputs.performanceFeeBps = $.performanceFeeBps;
-        return VaultFeeMath.calculate(inputs);
+        return VaultFeeMath.calculateForVault(
+            $, totalSupply(), unvestedYield(), asset(), 10 ** _decimalsOffset(), 10 ** decimals()
+        );
     }
 
     /// @dev ERC-4626 conversions preview the supply as though all fees due now had
@@ -1137,8 +1091,15 @@ contract SUSDfr is
         SUSDfrStorage storage $ = _storage();
         bool allowed = !$.feeAccrualInProgress && !$.shareUpdateInProgress && $.feeOperationKind == FEE_OPERATION_NONE
             && (!_reentrancyGuardEntered() || VaultAccrualLib.state().materializationRequested);
-        return VaultAccrualLib.capture(
-            asset(), unvestedYield(), address($.impairmentSource), _feeAdjustedSupply(), allowed
+        return VaultFeeMath.captureForVault(
+            $,
+            totalSupply(),
+            unvestedYield(),
+            asset(),
+            10 ** _decimalsOffset(),
+            10 ** decimals(),
+            allowed,
+            !$.feeAccrualInProgress && !$.shareUpdateInProgress && $.feeOperationKind == FEE_OPERATION_NONE
         );
     }
 
@@ -1164,43 +1125,20 @@ contract SUSDfr is
         bool increase,
         uint256 uncheckpointedGain
     ) private {
-        uint256 hurdleAfter;
-        if (increase) {
-            hurdleAfter = hurdleBefore + assets;
-        } else {
-            uint256 assetCarry = assets >= hurdleBefore ? 0 : hurdleBefore - assets;
-            uint256 proRataCarry = Math.mulDiv(
-                hurdleBefore,
-                totalSupply() + 10 ** _decimalsOffset(),
-                supplyBefore + 10 ** _decimalsOffset(),
-                Math.Rounding.Ceil
-            );
-            hurdleAfter = Math.max(assetCarry, proRataCarry);
-        }
-        _setHighWaterMarkForAssetHurdle($, hurdleAfter, totalSupply(), uncheckpointedGain);
-    }
-
-    /// @dev Re-anchors the per-share HWM to an ASSET hurdle at `supply`. The current
-    ///      conservative rate remains a lower bound only for rounding dust; after a
-    ///      checkpoint an honest fee-neutral flow cannot put marked assets above the
-    ///      preserved hurdle.
-    function _setHighWaterMarkForAssetHurdle(
-        SUSDfrStorage storage $,
-        uint256 hurdleAssets,
-        uint256 supply,
-        uint256 uncheckpointedGain
-    ) private {
-        uint256 adjusted =
-            Math.mulDiv(hurdleAssets, 10 ** decimals(), supply + 10 ** _decimalsOffset(), Math.Rounding.Ceil);
-        uint256 markedAssets = _performanceFeeTotalAssets();
-        markedAssets = markedAssets > uncheckpointedGain ? markedAssets - uncheckpointedGain : 0;
-        uint256 currentRate =
-            Math.mulDiv(10 ** decimals(), markedAssets + 1, supply + 10 ** _decimalsOffset(), Math.Rounding.Ceil);
-        if (currentRate > adjusted) adjusted = currentRate;
-        if (adjusted != $.highWaterMark) {
-            emit HighWaterMarkAdjusted($.highWaterMark, adjusted);
-            $.highWaterMark = adjusted;
-        }
+        VaultFeeMath.adjustForAssetFlow(
+            $,
+            VaultFeeMath.Flow({
+                hurdleBefore: hurdleBefore,
+                supplyBefore: supplyBefore,
+                supplyAfter: totalSupply(),
+                assets: assets,
+                increase: increase,
+                uncheckpointedGain: uncheckpointedGain,
+                markedAssets: _performanceFeeTotalAssets(),
+                virtualShares: 10 ** _decimalsOffset(),
+                shareUnit: 10 ** decimals()
+            })
+        );
     }
 
     /// @dev Raises (never lowers) the HWM without charging a fee. Used after
@@ -1252,34 +1190,13 @@ contract SUSDfr is
     /// @param pendingOutflow USDfr committed to leave this vault in this transaction but not
     ///        transferred yet. Zero on the inflow leg.
     function _capStreamToBase(uint256 pendingOutflow) private returns (uint256 instantlyRecognized) {
-        SUSDfrStorage storage $ = _storage();
-        uint256 pending = unvestedYield();
-        if (pending == 0) return 0;
-        uint64 end = _vestingEnd($);
-
-        uint256 retained;
-        if ($.yieldVestingPeriod != 0 && totalSupply() != 0) {
-            uint256 held = IERC20(asset()).balanceOf(address(this));
-            held = held > pendingOutflow ? held - pendingOutflow : 0;
-            uint256 k = Config.SUSDFR_MAX_STRANDED_YIELD_RATIO;
-            retained = held / (k + 1);
-            if (pending <= retained) return 0; // already inside the boundary - nothing to do
-        }
-
-        $.vestingAmount = retained;
-        $.lastYieldAt = uint64(block.timestamp);
-        $.vestingEndsAt = retained == 0 ? 0 : end;
-        instantlyRecognized = pending - retained;
-        emit YieldInstantlyRecognized(instantlyRecognized);
+        return VaultStreamLib.cap(_storage(), asset(), totalSupply(), pendingOutflow);
     }
 
     /// @dev Upgrade-safe fallback: deployments predating M-3 have a zero appended deadline, so
     ///      their active stream keeps its original `lastYieldAt + yieldVestingPeriod` end.
     function _vestingEnd(SUSDfrStorage storage $) private view returns (uint64) {
-        uint64 end = $.vestingEndsAt;
-        if (end != 0) return end;
-        if ($.vestingAmount == 0 || $.yieldVestingPeriod == 0) return 0;
-        return uint64(uint256($.lastYieldAt) + uint256($.yieldVestingPeriod));
+        return VaultStreamLib.streamEnd($);
     }
 
     /// @dev Observes every share balance change for the points ledger (ADR-0016).
@@ -1310,19 +1227,7 @@ contract SUSDfr is
         // AUDIT FIX (R2-M-02): the points hook is FAIL-OPEN. Points are a non-financial
         // participation ledger; a points-module failure must never block a deposit,
         // transfer, or redemption burn. A revert here degrades points accrual, nothing more.
-        IPointsModule points = $.pointsModule;
-        if (address(points) != address(0)) {
-            // F-18-02: use the same enforceable floor and retained epilogue reserve as USDfr.
-            // Caller-controlled underfunding reverts the whole share move; a sufficiently
-            // funded hook failure remains fail-open and repairable through reconcile.
-            uint256 hookGas = PointsHookGas.hookGasLimit();
-            // FAIL-OPEN, with telemetry (P-04) so a dropped transition is observable and
-            // repairable via PointsModule.reconcile.
-            try points.onSharesTransfer{gas: hookGas}(from, to, value) {}
-            catch {
-                emit PointsHookFailed(from, to, value);
-            }
-        }
+        VaultAccrualLib.notifyPoints($.pointsModule, from, to, value);
         $.shareUpdateInProgress = false;
     }
 

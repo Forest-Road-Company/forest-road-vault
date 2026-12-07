@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
+import {LossProtectionLib} from "./LossProtectionLib.sol";
 import {DefaultAccrualLib} from "./DefaultAccrualLib.sol";
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -12,6 +13,7 @@ import {IAttestationOracle} from "../interfaces/IAttestationOracle.sol";
 import {ICascadeBackstop} from "../interfaces/ICascadeBackstop.sol";
 import {IDefaultManager} from "../interfaces/IDefaultManager.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
+import {LossEventIds} from "./LossEventIds.sol";
 
 /// @title DefaultLossLib - the DefaultManager's loss-realisation body
 ///
@@ -22,16 +24,17 @@ import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 ///         be 272 bytes over in the first place.
 ///
 /// @dev THIS IS THE LOSS CASCADE, so read the extraction rules before touching it.
-///      Every function here is a VERBATIM move of a body that lived in `DefaultManager`. The order
-///      of operations was not altered, and it must not be: ADR-0012 requires that all `burnLoss`
+///      The initial extraction preserved the bodies from `DefaultManager`. LMV-18 adds only
+///      a post-cascade capital-basis credit. Burn/write-down order remains load-bearing: ADR-0012 requires that all `burnLoss`
 ///      calls execute BEFORE `recordPrincipalWritedown`, so that the backing invariant asserted
 ///      inside each burn sees supply falling while backing is still whole. Nothing in between may
 ///      observe a violation. If you change anything here, re-read that note in `realizeLoss` first.
 ///
-/// @dev `realizeLoss` IS `public`; THE HELPERS ARE `internal`, AND THE SPLIT IS DELIBERATE.
+/// @dev Financial entry bodies (`realizeLoss`, `drawForSeniorExit`) are public; their shared
+///      helpers are internal. The split is deliberate.
 ///      A `public` library function is deployed as its own contract and reached by delegatecall, so
 ///      its bytecode leaves the caller's runtime; an `internal` one is inlined and saves nothing.
-///      `realizeLoss` is the body worth moving. The helpers stay `internal` because several of them
+///      The entry bodies are worth moving. The helpers stay `internal` because several of them
 ///      are ALSO called from `DefaultManager` (`consumeExact`, `coverFromBackstop`,
 ///      `releaseCoverageConsumption` and `advanceImpairmentRevision` all have callers there), and
 ///      an internal library function gives those call sites exactly the inlined code they had
@@ -40,8 +43,9 @@ import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 ///      apart is precisely the defect this repository keeps finding in other forms.
 ///
 /// @dev THE CALLER KEEPS THE GUARDS. `DefaultManager.realizeLoss` retains `onlyRole(SERVICER_ROLE)`
-///      and `nonReentrant`, because a delegatecall runs in the proxy's context and a library cannot
-///      see the caller's modifiers. Do not call `realizeLoss` here from a path that lacks them.
+///      and `nonReentrant`; `DefaultManager.drawForSeniorExit` retains its exact controller
+///      identity check and `nonReentrant`. A delegatecall runs in the proxy's context and a
+///      library cannot see those host guards. Do not add an unguarded host entry to either body.
 ///
 /// @dev THE `public` ENTRY POINT IS DIRECTLY CALLABLE ON THE DEPLOYED LIBRARY, and that is inert
 ///      rather than merely unlikely. A `public` library function has a selector, and its
@@ -65,6 +69,35 @@ library DefaultLossLib {
     uint256 internal constant BACKSTOP_PROBE_GAS = 200_000;
     uint256 private constant COVER_DELEGATE_SELECTOR =
         0xc4e35fac00000000000000000000000000000000000000000000000000000000;
+
+    /// @notice Checkpoints pre-loss fees, then draws the two junior layers for a direct exit.
+    /// @dev The host retains the exact controller identity check and nonReentrant guard. The
+    ///      controller already holds its own operation lock, so this path must not call burnLoss;
+    ///      the drawn tokens remain at the host for the controller's measured in-place burn.
+    ///      Keeping the financial body linked preserves DefaultManager's EIP-170 headroom.
+    /// @param $ The host's existing namespaced default storage.
+    /// @param required Junior value requested by the already-locked controller.
+    /// @return drawn Exact curator-plus-backstop amount held at the host for in-place burn.
+    function drawForSeniorExit(DefaultManager.DefaultStorage storage $, uint256 required)
+        public
+        returns (uint256 drawn)
+    {
+        // The fee calculation sees the same pre-draw NAV/supply/impairment as an explicit
+        // permissionless checkpoint immediately before the controller starts this exit.
+        // A later draw or settlement failure rolls this checkpoint back with the whole exit.
+        IsUSDfr($.vault).accrueFees();
+
+        (uint256 absorbed, uint256 residual) = $.curator.absorbGlobalLoss(required);
+        uint256 covered = coverFromBackstop($, LossEventIds.CUSTODY_EVENT_NAMESPACE_START, residual);
+
+        drawn = absorbed + covered;
+        if (drawn != 0) {
+            // The reserve bounds this ledger by the recognized mark; no new loss authority.
+            $.reserves.recordExitPrepayment(drawn);
+            advanceImpairmentRevision($);
+        }
+        emit IDefaultManager.SeniorExitDrawn(required, absorbed, covered);
+    }
 
     /// @dev Body of `DefaultManager.realizeLoss`; the caller keeps every modifier.
     /// @dev Order matters for ADR-0012: all burns execute BEFORE the write-down, so the
@@ -176,6 +209,14 @@ library DefaultLossLib {
         }
         advanceImpairmentRevision($);
 
+        // The gross fee mark has now been released, while only the senior part burned
+        // vault assets. Preserve the difference as contributed capital, including layer-0
+        // prepayments exactly once. A later recovery in genuine income must not fee it.
+        uint256 protectedCapital = loss - depositorLoss;
+        if (protectedCapital != 0) {
+            LossProtectionLib.record(protectedCapital);
+            IsUSDfr($.vault).syncProtectedCapital(address($.controller));
+        }
         emit IDefaultManager.LossRealized(tokenId, f.classId, loss, absorbed, covered, depositorLoss);
     }
 

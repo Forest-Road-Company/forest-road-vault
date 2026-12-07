@@ -16,6 +16,10 @@ import {Roles} from "../../src/libraries/Roles.sol";
 import {TokenLayerFixture} from "../helpers/TokenLayerFixture.sol";
 
 contract MutableFeeImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal impairment;
     uint256 internal feeImpairment;
 
@@ -38,6 +42,10 @@ contract MutableFeeImpairment is IImpairmentSource {
 }
 
 contract RevertingFeeImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     bool internal shouldRevert;
 
     function setReverting(bool value) external {
@@ -64,6 +72,10 @@ contract MalformedFeeImpairment {
 }
 
 contract ToggleMalformedFeeImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal impairment;
     bool internal malformed;
 
@@ -95,6 +107,10 @@ contract ToggleMalformedFeeImpairment is IImpairmentSource {
 }
 
 contract TogglePerformanceMalformedFeeImpairment is IImpairmentSource {
+    function unresolvedPastDueExposure() external pure returns (uint256) {
+        return 0;
+    }
+
     uint256 internal impairment;
     bool internal malformed;
 

@@ -100,6 +100,13 @@ contract AuditQueueHandler is Test {
 
     /// @notice My own model of `ReserveManager.idleUSDCUnits` (6-dec USDC units).
     uint256 public gIdleUnits;
+
+    struct PrimaryLot {
+        uint256 receivedAt;
+        uint256 units;
+    }
+
+    PrimaryLot[] internal primaryLots;
     /// @notice My own model of `ReserveManager.totalDeployedPrincipal` (18-dec) — the mark.
     uint256 public gDeployedValue;
 
@@ -207,6 +214,7 @@ contract AuditQueueHandler is Test {
         vm.stopPrank();
         gEpoch = queue.currentEpoch();
         gIdleUnits = reserves.idleUSDC();
+        assertEq(gIdleUnits, 0, "audit fixture must start without unmodeled cash history");
         gDeployedValue = reserves.deployedPrincipal();
     }
 
@@ -358,6 +366,7 @@ contract AuditQueueHandler is Test {
             uint256 usdfrAmount = bound(amount, 1e12, max);
             vm.prank(actor);
             controller.redeem(usdfrAmount);
+            _consumePrimary(usdfrAmount / 1e12);
             gIdleUnits -= usdfrAmount / 1e12;
         }
         callCount++;
@@ -654,6 +663,7 @@ contract AuditQueueHandler is Test {
         usdc.approve(address(controller), usdcAmount);
         controller.mint(usdcAmount);
         vm.stopPrank();
+        primaryLots.push(PrimaryLot(block.timestamp, usdcAmount));
         gIdleUnits += usdcAmount;
     }
 
@@ -666,6 +676,7 @@ contract AuditQueueHandler is Test {
 
     function _deploy(uint256 usdcAmount) internal {
         reserves.recordDeployment(FACILITY_ID, facilitySink, usdcAmount);
+        _consumePrimary(usdcAmount);
         gIdleUnits -= usdcAmount;
         gDeployedValue += usdcAmount * 1e12;
     }
@@ -754,12 +765,36 @@ contract AuditQueueHandler is Test {
         }
     }
 
-    /// @notice The budget the queue is ENTITLED to, derived from this handler's own idle-stable
-    ///         ledger. Deliberately has no `deployedPrincipal` term: the reserve-instrument mark
-    ///         is a valuation, not cash, and must never fund an exit.
+    /// @notice Independent linear cash-lot model from this handler's own mint/outflow inputs.
+    /// No production eligibility, checkpoint or prefix getter drives the expected value.
+    function expectedSettlementLiquidity() public view returns (uint256) {
+        uint256 pending;
+        for (uint256 i; i < primaryLots.length; ++i) {
+            PrimaryLot memory lot = primaryLots[i];
+            if (block.timestamp < lot.receivedAt + Config.DEFAULT_REDEEM_COOLDOWN) pending += lot.units;
+        }
+        assertLe(pending, gIdleUnits, "independent unseasoned cash exceeds recorded idle");
+        return (gIdleUnits - pending) * 1e12;
+    }
+
+    function _consumePrimary(uint256 units) private {
+        // Deliberately enumerate individual lots in reverse, without production's
+        // cumulative checkpoints, binary search or logical array truncation.
+        for (uint256 i = primaryLots.length; i != 0 && units != 0;) {
+            --i;
+            PrimaryLot storage lot = primaryLots[i];
+            if (block.timestamp >= lot.receivedAt + Config.DEFAULT_REDEEM_COOLDOWN) continue;
+            uint256 take = units < lot.units ? units : lot.units;
+            lot.units -= take;
+            units -= take;
+        }
+    }
+
+    /// @notice The budget is qualified stable cash, excluding both fresh primary cash
+    /// and the reserve-instrument valuation. Servicing cash qualifies immediately.
     function expectedAvailableLiquidity() public view returns (uint256) {
         (, uint16 bps) = queue.epochParams();
-        return Math.mulDiv(gIdleUnits * 1e12, bps, Config.BPS);
+        return Math.mulDiv(expectedSettlementLiquidity(), bps, Config.BPS);
     }
 
     function _liveBudgetFromGhost() internal view returns (uint256) {

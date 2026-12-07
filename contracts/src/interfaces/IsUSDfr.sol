@@ -9,6 +9,24 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 ///         queue (ADR-0010) — the vault's instant withdraw/redeem paths are restricted
 ///         to the queue module.
 interface IsUSDfr is IERC4626 {
+    /// @notice Settlement waits until servicing resolves all reversible past-due marks.
+    error SUSDfr_UnresolvedPastDue(uint256 exposure);
+    /// @notice Reversible risk blocking new withdrawals; quotes and existing cash claims remain readable.
+
+    function unresolvedPastDueExposure() external view returns (uint256);
+
+    /// @notice Caller is not a loss burner of a controller authorized to mint this asset.
+    error SUSDfr_InvalidLossProtectionSource(address source, address controller);
+    /// @notice A previously consumed lifetime capital record may never decrease.
+    error SUSDfr_LossProtectionCounterDecreased(address source, uint256 previous, uint256 current);
+    /// @notice Actual consumed protection was excluded from the global performance-fee basis.
+
+    event LossProtectionBasisCredited(address indexed source, uint256 capital, uint256 highWaterMark);
+    /// @notice Pulls the caller's cumulative consumed-protection record, crediting only new capital.
+    /// @dev Restricted to authenticated fee-accounting/loss actors; no amount is caller supplied.
+
+    function syncProtectedCapital(address controller) external;
+
     /// @notice Emitted when the redemption queue address is set.
     event RedemptionQueueUpdated(address indexed queue);
 

@@ -5,6 +5,66 @@ pragma solidity 0.8.30;
 /// @notice Mainnet-v1 treasury for canonical USDC and deployed facility principal.
 /// @dev USD values use 18 decimals. USDC amounts use the token's native 6 decimals.
 interface IReserveManager {
+    /// @notice One-time settlement-liquidity initialization has already completed.
+    error ReserveManager_SettlementLiquidityAlreadyInitialized();
+    /// @notice An opening allowance cannot exceed the canonical recorded idle reserve.
+    error ReserveManager_InvalidSettlementOpening(uint256 opening, uint256 idle);
+    /// @notice Legacy opening allowance was independently reconciled to retained servicing cash.
+
+    event SettlementLiquidityInitialized(uint256 openingAssets, bytes32 indexed evidenceHash);
+    /// @notice A primary inflow begins its exact existing-cooldown qualification period.
+    event SettlementPrimaryRecorded(uint64 indexed at, uint256 assets);
+    /// @notice An outflow cancels newest unseasoned primary amounts without resetting older ages.
+    event SettlementPrimaryCanceled(uint256 assets);
+    /// @notice Reconstructable settlement-eligibility transition after a measured cash movement.
+    event SettlementLiquidityAdjusted(uint256 previous, uint256 current);
+    /// @notice Cash that may enlarge settlement budgets after primary inflows season through the existing cooldown.
+
+    function settlementLiquidity() external view returns (uint256);
+    /// @notice One-time legacy allowance; refuses once the preliminary monitor is enabled.
+    function initializeSettlementLiquidity(uint256 openingAssets, bytes32 evidenceHash) external;
+
+    /// @notice Pinned history terms for the monitored, execution-time-clamped legacy opening.
+    /// @dev Every value comes from the hash-bound history record and equals the release guard's immutables.
+    struct MonitoredOpening {
+        bytes32 monitorEvidence; // Permanent preliminary-monitor genesis commitment.
+        uint256 pinnedCashOutflows; // Monitor cashOutflows observed at the history pin.
+        uint256 pinnedProtectedRounding; // Monitor protectedRounding observed at the history pin.
+        uint256 qualified; // Conservative qualified-cash lower bound at the history pin.
+        uint256 selected; // Reviewed upper cap on the opening (at most `qualified`).
+        uint256 buffer; // Physical idle retained outside the opening.
+        uint256 roundingCreditCap; // Largest post-pin protected rounding credited; zero requires none.
+    }
+
+    /// @notice The legacy monitor at execution is absent, reset or not the one the history pinned.
+    error ReserveManager_MonitorMismatch();
+    /// @notice A monitor counter is below its pinned observation.
+    error ReserveManager_MonitorRegressed(uint256 pinned, uint256 current);
+    /// @notice Post-pin protected rounding exceeds the reviewed credit cap.
+    error ReserveManager_RoundingCreditExceeded(uint256 credit, uint256 cap);
+    /// @notice A monitored opening may credit at most 1e15 of protected rounding.
+    error ReserveManager_InvalidRoundingCreditCap(uint256 cap);
+    /// @notice The monitored opening must retain exactly the reviewed 50,000-USDfr buffer.
+    error ReserveManager_InvalidOpeningBuffer(uint256 buffer);
+    /// @notice A selected opening cannot exceed its independently qualified history.
+    error ReserveManager_InvalidMonitoredSelection(uint256 selected, uint256 qualified);
+    /// @notice An enabled preliminary monitor requires the clamped initialization path.
+    error ReserveManager_MonitoredOpeningRequired();
+    /// @notice The execution-time opening: min(selected, qualified - spent, idle - buffer).
+
+    event SettlementOpeningClamped(
+        uint256 selected, uint256 qualified, uint256 spentSincePin, uint256 bufferedIdle, uint256 opening
+    );
+    /// @notice Junior capital consumed by native rounding between the history pin and execution.
+    event PreReleaseRoundingCredited(uint256 pinned, uint256 current, uint256 credit);
+
+    /// @notice One-time governed legacy opening clamped at execution from the preliminary monitor.
+    /// @dev Opens min(selected, qualified - (cashOutflows - pinned), idle - buffer); never reverts on
+    ///      outflows. Records post-pin protected rounding into this reserve's loss-protection record.
+    function initializeMonitoredSettlementLiquidity(MonitoredOpening calldata terms, bytes32 evidenceHash) external;
+    /// @notice Current qualified amount and initialization state for migration and monitoring.
+    function settlementLiquidityStatus() external view returns (bool initialized, uint256 eligible);
+
     /// @notice Recognition or an opening import makes a return to legacy accounting unsafe.
     error ReserveManager_LegacyRollbackUnsafe();
 
@@ -126,6 +186,8 @@ interface IReserveManager {
     event ExitPrepaymentConsumed(uint256 indexed facilityId, uint256 consumed, uint256 outstanding);
     /// @notice A custody loss consumed the surplus backing part of an exit prepayment.
     event ExitPrepaymentAbsorbedByCustody(uint256 indexed incidentId, uint256 consumed, uint256 outstanding);
+    /// @notice Governance permanently bound the borrower-payout policy used before USDC deployment.
+    event BorrowerPayoutRegistrySet(address indexed registry);
 
     /// @notice Requested USDC value exceeds recorded idle value.
     error ReserveManager_InsufficientIdleValue(uint256 requestedValue, uint256 idleValue);
@@ -227,11 +289,23 @@ interface IReserveManager {
     error ReserveManager_NoReserveDeficit();
     /// @notice An incident close requires its recorded deficit to be resolved first.
     error ReserveManager_DeficitResolutionRequired(uint256 recordedDeficit);
+    /// @notice The borrower-payout policy was already bound and cannot be replaced.
+    error BorrowerPayout_RegistryAlreadySet(address registry);
+    /// @notice A proposed borrower-payout policy has no compatible code.
+    error BorrowerPayout_InvalidRegistry(address registry);
+    /// @notice Loan proceeds may not be directed to this address.
+    error BorrowerPayout_RecipientNotAllowed(address recipient);
 
     /// @notice Pulls exact canonical USDC from `from` into recorded idle custody.
     function depositUSDC(address from, uint256 amount) external returns (uint256 credited);
     /// @notice Releases recorded idle USDC through the controller-only redemption path.
     function releaseUSDC(address to, uint256 amount) external;
+
+    /// @notice Permanently binds the timelock-managed borrower-payout registry.
+    function setBorrowerPayoutRegistry(address registry) external;
+
+    /// @notice The permanent borrower-payout policy, or zero before the required binding.
+    function borrowerPayoutRegistry() external view returns (address);
 
     /// @notice Permissionlessly checkpoints the objective live-vs-recorded custody shortfall.
     /// @dev Observation never changes backing and never moves junior or senior capital.

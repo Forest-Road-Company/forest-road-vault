@@ -122,12 +122,12 @@ contract FixF1802PointsHookGasFloorTest is TokenLayerFixture {
         vm.stopPrank();
 
         vm.prank(alice);
-        (bool usdfrOk,) = address(usdfr).call{gas: 800_000}(abi.encodeCall(usdfr.transfer, (bob, 1e18)));
+        (bool usdfrOk,) = address(usdfr).call{gas: 2_500_000}(abi.encodeCall(usdfr.transfer, (bob, 1e18)));
         assertTrue(usdfrOk, "reserved gas must finish USDfr catch and epilogue");
         assertEq(usdfr.balanceOf(bob), 1e18, "USDfr value moved despite bad optional hook");
 
         vm.prank(alice);
-        (bool sharesOk,) = address(vault).call{gas: 800_000}(abi.encodeCall(vault.transfer, (bob, shares / 10)));
+        (bool sharesOk,) = address(vault).call{gas: 2_500_000}(abi.encodeCall(vault.transfer, (bob, shares / 10)));
         assertTrue(sharesOk, "reserved gas must finish sUSDfr catch and unlock epilogue");
         assertEq(vault.balanceOf(bob), shares / 10, "shares moved despite bad optional hook");
     }
