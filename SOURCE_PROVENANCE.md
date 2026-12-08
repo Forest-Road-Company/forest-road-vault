@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 8 December 2026 Repository Layout Sync (`README.md`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md` (`1` file) | `38fd0539635bd085192e8e8fcd09dadcf5a01192` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `0` transformations). Updates the private repository layout table in `README.md` after porting the Base stack (`base-bridge/`, `base-{rate-pusher,redeem-executor,liquidation-bot}/`), unifying the 13-profile `keeper-signer/`, adding the 3-chain shared-lockbox conservation invariant, and adding path-filtered multichain CI workflows on private `main`. Operational Base/BSC/Solana bridges, keepers, signers, and `.github/` workflows remain withheld by allowlist (`4,384` blocked paths, `0` leaks). |
+
 ## 8 December 2026 Documentation, Risk Disclosure, Threat Model & Frontend Readiness Sync
 
 | Surface | Private Source Commit | Scope & Transformation |
