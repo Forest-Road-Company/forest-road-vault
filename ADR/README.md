@@ -7,7 +7,7 @@ challengeable on technical grounds), **Accepted** (made during implementation), 
 to Forest Road for decision; not accepted; binds nothing). References to "CLAUDE.md", "the
 operating rules" and "brief Part n" point at internal governing documents that are not published.
 
-*Index refreshed 25 November 2026.*
+*Index refreshed 8 December 2026.*
 
 | ADR | Title | Status |
 |---|---|---|
@@ -52,9 +52,9 @@ operating rules" and "brief Part n" point at internal governing documents that a
 | [0040](0040-governed-borrower-payout-allowlist.md) | Timelock-controlled loan-proceeds destinations enforced at origination and funding | Accepted / Deployed on Ethereum V2 |
 | [0041](0041-morpho-quote-issuance-and-expiry.md) | Morpho quotes protect five minutes from completed issuance and expire before wallet or Safe handoff | Accepted / Deployed in production |
 | [0042](0042-class-1-state-key-convention.md) | Class 1 state key: `keccak256("FRV:state:US-XX")`, USPS code from fixed list, permanent once used | Accepted (2026-11-04) |
-| [0043](0043-morpho-blue-market-and-exit-value-oracle.md) | Morpho Blue USDC/sUSDfr market, immutable `SUSDfrExitValueOracle`, bounded liquidation bot | Accepted / Deployed (`ee9b228a` bot live 25 Nov; `FRV-NEW-02` retained Open pending external confirmation) |
-| [0044](0044-solana-curator-subscription-vault.md) | Solana curator subscription vault (reproducible devnet program, Corrovera reviewed) | Devnet preview (mainnet gated) |
-| [0045](0045-bsc-layerzero-oft-token-bridge.md) | Phase 1 Ethereum↔BSC LayerZero `SUSDfrOFT` token bridge (lockbox-backed; no BSC credit book) | Accepted / Deployed (Nov 2026) |
-| [0046](0046-aws-kms-policy-signers-for-keepers.md) | AWS KMS policy-restricted signers and fail-closed raw-key guards for off-chain keepers/bots | Accepted / Deployed (Oct–Nov 2026) |
-| [0047](0047-two-stage-lmv-upgrade-and-exit-controls.md) | Two-stage LMV governance upgrade (`ee9b228a`), INV-21 gas bounds, frozen re-audited artifact policy | Stage 1 live; Stage 2 pending (`LMV-09`/`LMV-18` Open) |
-| [0048](0048-frontend-rpc-proxy-and-blob-cas-persistence.md) | Frontend same-origin `/api/rpc` proxy, secret-leak build checks and Vercel Blob CAS persistence | Accepted / Deployed (Nov 2026) |
+| [0043](0043-morpho-blue-market-and-exit-value-oracle.md) | Morpho Blue USDC/sUSDfr market, immutable `SUSDfrExitValueOracle`, bounded liquidation bot | Accepted / Deployed (`ee9b228a` bot live 25 Nov, upgraded 6 Dec; `FRV-NEW-02` retained Open pending external confirmation) |
+| [0044](0044-solana-curator-subscription-vault.md) | Solana curator subscription vault (reproducible devnet program, Corrovera reviewed) | Devnet preview (mainnet gated; distinct from live Solana Native Stack bridge) |
+| [0045](0045-bsc-layerzero-oft-token-bridge.md) | Phase 1 Ethereum↔BSC LayerZero `SUSDfrOFT` token bridge (lockbox-backed; no BSC credit book) | Accepted / Deployed (Nov–Dec 2026; `FRV-BSC-REDEEM-01` live 7 Dec) |
+| [0046](0046-aws-kms-policy-signers-for-keepers.md) | AWS KMS policy-restricted signers and fail-closed raw-key guards for off-chain keepers/bots | Accepted / Deployed (Oct–Dec 2026; expanded to Base/BSC/Solana/YN keepers) |
+| [0047](0047-two-stage-lmv-upgrade-and-exit-controls.md) | Two-stage LMV governance upgrade (`ee9b228a`), INV-21 gas bounds, frozen re-audited artifact policy | **Executed on Ethereum mainnet** (Stage 1: 29 Nov; Stage 2: 6 Dec, closing `LMV-09`/`LMV-14`/`LMV-18`) |
+| [0048](0048-frontend-rpc-proxy-and-blob-cas-persistence.md) | Frontend same-origin `/api/rpc` proxy, secret-leak build checks and Vercel Blob CAS persistence | Accepted / Deployed (Nov–Dec 2026) |

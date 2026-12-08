@@ -35,10 +35,15 @@ components deployed on 20 November. The Stage 1 governance proposal
 `0x83a86e829acec35568c6a1040f57dc4ebcb0dbe99f49d524232fc4044948f698`) was submitted on 24 November
 (voting 25 to 27 November, earliest execution 29 November).
 
-Live protocol proxies remain on their pre-LMV implementations until Stage 2 governance executes.
-This review therefore clears the staged `ee9b228a` protocol delta; it does not claim that Stage 2
-is already active on Ethereum mainnet or close the separate off-chain liquidation-bot rollout item
-(`FRV-NEW-02`).
+At the 24 November 2026 review date, live protocol proxies remained on their pre-LMV
+implementations pending Stage 2 governance.
+
+**Subsequent execution update (6 December 2026):** Stage 1 executed on 29 November 2026
+(`0x8344...6b3e`) and Stage 2 proposal `0x9392...3c1a` executed on Ethereum mainnet on 6 December
+2026 at `05:35:59 UTC` (block `26,569,101`, `0xdd4b...00f3`), upgrading all 11 core proxies to
+`ee9b228a`, activating `ConservativeExitImpairmentSource` (`0x4385...e8CC`), and closing `LMV-09`,
+`LMV-14`, and `LMV-18` on live contracts. The separate off-chain liquidation-bot item (`FRV-NEW-02`)
+remains tracked Open in the register pending independent Corrovera confirmation.
 
 ## Scope and limits
 

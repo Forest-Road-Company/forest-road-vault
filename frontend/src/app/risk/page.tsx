@@ -54,8 +54,8 @@ const protocolRisks = [
     body: "Default recovery for the receivable-backed sectors depends on selling assigned receivables into secondary markets whose prices and depth vary.",
   },
   {
-    label: "Assessed redemption value",
-    body: "When a defaulted loan must be priced for redemptions, the queue uses a published, evidence-backed recovery assessment; without one it assumes zero recovery, the conservative default. Any assessment can change or be withdrawn before settlement. No recovery top-up is deployed or promised on mainnet; any future top-up would require separate approval and funding.",
+    label: "Assessed redemption value & past-due exit hold",
+    body: "Under LMV Stage 2 exit-integrity controls (ConservativeExitImpairmentSource, active since 6 December 2026), share-destroying sUSDfr exits and redemption-queue settlement are held while any facility has unresolved past-due exposure. Once a defaulted loan must be priced for redemptions, the queue uses a published, evidence-backed recovery assessment (AssessedImpairmentSource); without one it assumes zero recovery, the conservative default. Any assessment can change or be withdrawn before settlement. No recovery top-up is deployed or promised on mainnet; any future top-up would require separate approval and funding.",
   },
   {
     label: "Third-party lending markets (Morpho Blue, Kamino, Jupiter)",

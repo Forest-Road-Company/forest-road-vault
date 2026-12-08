@@ -1,14 +1,16 @@
 # Threat Model — Forest Road Vault
 
-**Audience:** external auditors and Forest Road. **Updated:** 25 November 2026 (Ethereum V2 live
-on mainnet since September 2026, block 26,006,832; staged LMV Stage 2 remediation candidate
-<!-- tm-check:ignore-start commit hash and external finding IDs -->`ee9b228a`<!-- tm-check:ignore-end -->
-Corrovera re-audited 24 November 2026 and awaiting Stage 1 → Stage 2 governance activation).
+**Audience:** external auditors and Forest Road. **Updated:** 8 December 2026 (Ethereum V2 live
+on mainnet since September 2026, block 26,006,832; **LMV Stage 2** <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
+Corrovera re-audited 24 November 2026 and **executed on Ethereum mainnet 6 December 2026** at block
+26,569,101, tx <!-- tm-check:ignore-start tx hash -->`0xdd4b...00f3`<!-- tm-check:ignore-end -->).
 **Companion docs:** `invariants.md` (the safety spec), `access-control-matrix.md` (roles), and the
 public [audit register](https://forestroadvault.com/docs/audit). **Posture:** this protocol
-custodies real capital against real legal claims; live Ethereum proxies currently remain on
-pre-Stage-2 implementations where <!-- tm-check:ignore-start external finding IDs -->`LMV-09` and `LMV-18`<!-- tm-check:ignore-end -->
-stay explicitly Open until Stage 2 executes (off-chain <!-- tm-check:ignore-start external finding ID -->`FRV-NEW-02`<!-- tm-check:ignore-end --> was rolled out and live-verified on 25 November 2026 and is retained Open pending independent confirmation).
+custodies real capital against real legal claims; all 11 core Ethereum proxies run audited Stage 2
+implementations with `ConservativeExitImpairmentSource` active (closing <!-- tm-check:ignore-start external finding IDs -->`LMV-09`, `LMV-14`, and `LMV-18`<!-- tm-check:ignore-end -->
+on live proxies; off-chain <!-- tm-check:ignore-start external finding ID -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
+was rolled out and live-verified on 25 November 2026, upgraded 6 December with batched scans and
+secondary RPC failover, and is retained Open pending independent confirmation).
 
 ---
 
@@ -65,6 +67,8 @@ added tomorrow reds this document rather than quietly escaping the model.
 | `RESERVE_ADMIN_ROLE` | governance | reserve valuation acts, which are deliberately authenticated because a governance write-down leaves `live > recorded` on purpose. |
 | `SETTLEMENT_KEEPER_ROLE` | keeper EOA | drives redemption-queue settlement. Capture is a LIVENESS risk only: it cannot change who is owed, and the queue is reconstructable from events. |
 | `COMPLIANCE_ADMIN_ROLE` | compliance ops | maintains the `ComplianceRegistry` allowlist. Capture blocks minting for honest users and admits unscreened ones; it moves no value directly. |
+| `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` only, undeployed until 12 Dec 2026) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
+| `TREASURY_ROLE` | Forest Road Treasury Safe (`YieldNetworkVault` only, undeployed until 12 Dec 2026) | collects realized program yield surplus above the floor collar and governs `tvlCapUsdc` / partner-vault admin bounds; cannot divert depositor principal or reserved subsidy. |
 
 ### 2.2 Modules not covered by the component sections below
 
@@ -103,9 +107,35 @@ added tomorrow reds this document rather than quietly escaping the model.
   through origination, mint/redeem, vault NAV/fees and cash/PIK servicing. Each runs in its host
   proxy context and relies on the host's role and reentrancy guard. Cross-module identity drift,
   stale accrual, partial paired delivery and callback re-entry must revert atomically.
-- `VaultFeeMath` — the extracted management-fee retention formula used by `sUSDfr`. It owns no
-  storage or authority; its risk is rounding or checkpoint-frequency dependence, covered by the
-  fee differential and long-time tests.
+- `VaultFeeMath` and `VaultStreamLib` — extracted management-fee retention and yield-streaming
+  libraries used by `sUSDfr`. They own no independent authority; their risks are rounding,
+  checkpoint-frequency dependence, or unvested-yield bounds, covered by the fee differential,
+  long-time, and Stage 2 regression tests.
+- `BridgeFundingLib`, `DefaultReliefLib`, `LossProtectionLib`, `PastDueReliefIndex`,
+  `ReleaseHistoryMonitorLib`, and `SettlementLiquidityLib` — Stage 2 (commit
+  <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->) linked libraries
+  activated on live Ethereum proxies on 6 December 2026. `BridgeFundingLib` tracks Pending
+  commitments and enforces funding-time concentration rechecks (remediating
+  <!-- tm-check:ignore-start audit id -->`LMV-14`<!-- tm-check:ignore-end --> via
+  `ClaimBridge.checkFundable`); `DefaultReliefLib` and `PastDueReliefIndex` track unresolved
+  past-due exposure and exit relief for <!-- tm-check:ignore-start audit id -->`LMV-09`<!-- tm-check:ignore-end -->;
+  `LossProtectionLib` tracks historical junior absorption credit for
+  <!-- tm-check:ignore-start audit id -->`LMV-18`<!-- tm-check:ignore-end -->;
+  `ReleaseHistoryMonitorLib` monitors reserve release continuity across Stage 1/Stage 2; and
+  `SettlementLiquidityLib` bounds redemption-queue qualified budget and cooldown reachability. All
+  execute in their host proxy contexts under host role/reentrancy guards and are link-pinned by
+  runtime hash.
+- `LMVReleaseGuard` and `LMVReleaseGuardV2` (with narrow read interfaces `ILMVGuardAssessment`,
+  `ILMVGuardCashReserve`, `ILMVGuardDefaultManager`, `ILMVGuardReserve`) — immutable stateless
+  governance-cutover assertion guards used to verify post-upgrade state invariants atomically during
+  Stage 1 / Stage 2 execution. Hold no roles and no funds.
+- Internal cross-module narrow interfaces (`IAssessedBaseSource`, `IPointsReconcile`,
+  `IQueueModulesExt`, `IReserveAccrualCheckpointer`, `ISusdfrBindingExt`, `IUSDfrPause`) — compile-time
+  ABI boundaries between Stage 2 / partner modules with no runtime state or authority.
+- `YieldNetworkVaultMath` — linked pure/view epoch-collar, floor-shortfall, and share-accounting
+  library for `YieldNetworkVault` v4.5 (partner yield wrapper, Corrovera Fix-Check #5 UNCONDITIONAL
+  GO, awaiting 12 December 2026 CREATE2 deployment with initial `tvlCapUsdc` set to 0). Owns no
+  storage or authority; host retains all role, pause, and reentrancy boundaries.
 - `BorrowerPayoutLib` (added 2026-09-22) is the borrower-payout allowlist. Principal may leave
   the reserve only for a destination where `ComplianceRegistry.isFundingRecipientAllowed` is
   true: approved by `DEFAULT_ADMIN_ROLE`, the timelock, and not jurisdiction-blocked. The
@@ -163,11 +193,11 @@ Section 4 walks the value-moving path. These contracts sit off it and are modell
   privileges; its risk is a wrong formula, not a wrong caller, so it is covered by the invariant
   tier rather than by access control.
 - `MtmAtomicExecutor` — the immutable, roleless marked-to-market margin path executor. **Live on
-  Ethereum V2** for Class 5 (Digital Assets, 4 active related-party facilities as of 25 November
-  2026), driven by two independently operated private MTM keepers and backed by fresh m-of-n
-  signed daily valuations (`maxMarkAge` 36 hours / FRV-008). Because it holds no roles and no
-  funds, its risk is operational liveness (keeper availability, attester freshness) and oracle
-  accuracy rather than contract-key compromise.
+  Ethereum V2** for Class 5 (Digital Assets, 3 active related-party facilities as of 8 December
+  2026 following Facility #1's full repayment on 7 December), driven by two independently operated
+  private MTM keepers and backed by fresh m-of-n signed daily valuations (`maxMarkAge` 36 hours /
+  FRV-008). Because it holds no roles and no funds, its risk is operational liveness (keeper
+  availability, attester freshness) and oracle accuracy rather than contract-key compromise.
 - `PointsModule` — off-value-path incentive accounting. Cannot move capital.
 - `GroveToken` — the governance token. Its risk is governance capture, covered by the timelock rows
   above and by ADR-0026.
@@ -234,11 +264,12 @@ Section 4 walks the value-moving path. These contracts sit off it and are modell
   sends one transaction at a time, and passes seized sUSDfr to the Treasury Safe at once. Nothing is
   sent while the oracle reverts or reads zero, and watch mode never signs. Send mode requires the
   deployed oracle pinned and refuses a wallet USDC has blacklisted. **Operational update
-  (25 November 2026):** the audited <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
+  (25 November 2026; upgraded 6 December 2026):** the audited <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
   bot image (cold-block state-override gas estimation and per-marked-leg gas scaling, addressing
   <!-- tm-check:ignore-start off-chain audit finding IDs -->`FRV-NEW-02`<!-- tm-check:ignore-end -->)
   was rolled out and live-verified on Railway (startup guard, live RPC state-override, SEND/KMS,
-  journal continuity and singleton check passed; retained Open in the external register pending
+  journal continuity and singleton check passed) and upgraded on 6 December with batched scans and
+  distinct-origin secondary RPC failover (retained Open in the external register pending
   independent Corrovera confirmation and live liquidation execution). Residuals: compromise of KMS signing access takes
   the signer's funded USDC and ETH; the signer's approval to Morpho Blue is bounded to the market's
   liquidation path; a mispriced oracle would mislead it as it would any liquidator; and after a
@@ -539,27 +570,29 @@ release source. `--allow-failure` is only an LCOV-emission mechanism; ordinary d
 profiles own correctness and every coverage-only failure must still be reviewed explicitly.
 
 Ethereum V2 (deployed September 2026, block 26,006,832) is live on Ethereum mainnet with 15 active
-facilities (`USDfr` supply 11.2m on 25 November 2026), an active Morpho Blue USDC/sUSDfr market,
-Uniswap v4 pools, and a live Ethereum↔BSC LayerZero token bridge. Corrovera Security completed
-independent external reviews of V1/V2, the Solana devnet curator vault (20 September 2026), and the
-November 2026 LMV release candidates (full-system review 21 November, delta audit 23 November, and
-delta re-audit **PASS** on candidate <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
-on 24 November alongside 66/66 green hosted CI security gates).
+performing facilities (16 originated; pilot Facility #1 repaid in full 7 December 2026), an active
+Morpho Blue USDC/sUSDfr market, Uniswap v4 pools, and live Ethereum↔BSC, Ethereum↔Base, and
+Ethereum↔Solana LayerZero V2 token bridges and rate feeds (website multi-chain switches remain
+default OFF pending final web sign-off). Corrovera Security completed independent external reviews
+of V1/V2, the Solana devnet curator vault (20 September 2026), the November 2026 LMV release
+candidates (full-system review 21 November, delta audit 23 November, and delta re-audit **PASS** on
+candidate <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
+on 24 November alongside 66/66 green hosted CI security gates), and the Core Ethereum Keeper
+Upgrade Wave (Fix-Check #3 GO_FOR_MERGE, 6 December 2026).
 
-**Staged LMV Upgrade Posture (25 November 2026):** All Stage 1 preliminary release-monitor
-components and all 38 newly compiled Stage 2 contracts and libraries from <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
-are deployed on Ethereum mainnet and verified exact-match on Sourcify. Stage 1 governance
-proposal <!-- tm-check:ignore-start proposal id -->`0xd14e...2ce1`<!-- tm-check:ignore-end --> was
-voted FOR on 25 November 2026 (earliest queue 27 November, earliest execution 29 November).
-Pre-Stage-2 off-chain keepers (including the audited <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
-liquidation bot for <!-- tm-check:ignore-start audit id -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
-and the 142-contract activity keeper), fail-closed web exit-freeze and cold-relief gas headroom on
-the web interface, and Stage 2 `PointsModule` allowlisting on the points backend were rolled out
-and live-verified on 25 November 2026. Until Stage 2 executes, live proxies remain on their
-pre-Stage-2 implementations, <!-- tm-check:ignore-start audit ids -->`LMV-09` and `LMV-18`<!-- tm-check:ignore-end -->
-remain explicitly Open (with <!-- tm-check:ignore-start audit id -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
-retained Open pending independent confirmation), and broad protocol production release remains
-gated on governance completion.
+**Post-Stage-2 Upgrade Posture (8 December 2026):** Both Stage 1 (29 November 2026, tx
+<!-- tm-check:ignore-start tx hash -->`0x8344...6b3e`<!-- tm-check:ignore-end -->) and Stage 2
+(6 December 2026, block 26,569,101, tx <!-- tm-check:ignore-start tx hash -->`0xdd4b...00f3`<!-- tm-check:ignore-end -->)
+have **executed on Ethereum mainnet**, upgrading all 11 core UUPS proxies to Corrovera re-audited
+<!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->, activating
+`ConservativeExitImpairmentSource`, and closing <!-- tm-check:ignore-start audit ids -->`LMV-09`, `LMV-14`, and `LMV-18`<!-- tm-check:ignore-end -->
+on live proxies. Off-chain keepers (including the Core Ethereum Keeper Upgrade Wave rolled out
+6 December, Base/BSC/Solana cross-chain keepers live in send mode, and `yn-checkpoint-keeper` live
+in watch mode with provisioned AWS KMS signer) are healthy across all 20 production Railway
+services. Off-chain <!-- tm-check:ignore-start audit id -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
+remains explicitly Open pending independent confirmation, and three post-Stage-2 Ethereum
+governance proposals (US 30/360 accrual, ReserveManager/sUSDfr v4.5 prep, and YieldNetworkVault
+v4.5 protocol-exemption) are queued for execution on 12 December 2026.
 
 The round-4 ADR-0031 review found no High issue and confirmed the holder-harming exit
 defect closed. Forest Road accepted the remaining protocol-under-collection tradeoff.

@@ -1,9 +1,10 @@
 # Access-Control Matrix — Forest Road Vault
 
 > **LIVE MAINNET PRINCIPALS (Ethereum V2, chain 1, deployed block 26,006,832, September 2026;
-> verified 25 November 2026).** This matrix describes roles abstractly; these are the live
-> Ethereum V2 principals actually holding them, so a reader can check the matrix directly against
-> chain state. Full live contract list: `https://forestroadvault.com/docs/addresses`.
+> LMV Stage 2 executed 6 December 2026 at block 26,569,101; verified 8 December 2026).** This matrix
+> describes roles abstractly; these are the live Ethereum V2 principals actually holding them, so a
+> reader can check the matrix directly against chain state. Full live contract list:
+> `https://forestroadvault.com/docs/addresses`.
 >
 > | Principal | Address | Holds |
 > |---|---|---|

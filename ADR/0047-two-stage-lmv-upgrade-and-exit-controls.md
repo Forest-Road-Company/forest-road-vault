@@ -1,11 +1,13 @@
 # ADR-0047: Two-stage LMV upgrade governance (`ee9b228a`) and exit-integrity controls
 
-**Status:** Audited candidate deployed (`ee9b228a`, Corrovera delta re-audit `PASS` & 66/66 CI
-green on 24 November 2026); Stage 1 proposal `0xd14e...2ce1` voted **FOR** on 25 November 2026
-(earliest queue 27 Nov, earliest execution 29 Nov); Stage 2 pending Stage 1 completion (`LMV-09`
-and `LMV-18` remain **Open** on live proxies until Stage 2 executes).
+**Status:** **Executed on Ethereum mainnet.** Audited candidate `ee9b228a` (Corrovera delta re-audit
+`PASS` & 66/66 CI green on 24 November 2026): Stage 1 proposal `0xd14e...2ce1` executed 29 November
+2026 (block `26,523,513`, `0x8344...6b3e`), and Stage 2 proposal `0x9392...3c1a` executed 6 December
+2026 at `05:35:59 UTC` (block `26,569,101`, `0xdd4b...00f3`), upgrading all 11 core UUPS proxies,
+activating `ConservativeExitImpairmentSource` (`0x4385...e8CC`), and closing `LMV-09`, `LMV-14`,
+and `LMV-18` on live Ethereum proxies.
 
-**Date:** 2026-11-24 (recorded 2026-11-25)
+**Date:** 2026-11-24 (recorded 2026-11-25; execution status updated 2026-12-08)
 
 ## Context
 

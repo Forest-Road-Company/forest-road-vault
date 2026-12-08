@@ -1,10 +1,14 @@
 # Recovery assessments and redemption top-ups
 
-> **Ethereum V2 status (updated 25 November 2026; ADR-0030):** `AssessedImpairmentSource` is
-> deployed and active on Ethereum V2 (`0x171e4Fc4CC6F39fc6f9813FF93992db573ec00EB`), wrapping the
-> revision-aware `DefaultManager`. `RecoveryTopUpDistributor` remains optional source-only tooling:
-> it is not deployed, wired, advertised, or promised on Ethereum mainnet. Historical Sepolia
-> deployments deployed both tools for testing and do not represent mainnet topology.
+> **Ethereum V2 status (updated 8 December 2026; ADR-0030 & ADR-0047):** Since **LMV Stage 2**
+> executed on Ethereum mainnet on 6 December 2026 (block `26,569,101`, `0xdd4b...00f3`),
+> `sUSDfr.impairmentSource()` points to immutable `ConservativeExitImpairmentSource`
+> (`0x43854EE26D293D9f5E4B01045ED4C2013964e8CC`), which holds share-destroying exits whenever
+> unresolved past-due exposure is non-zero and wraps `AssessedImpairmentSource`
+> (`0x171e4Fc4CC6F39fc6f9813FF93992db573ec00EB`) over revision-aware `DefaultManager`.
+> `RecoveryTopUpDistributor` remains optional source-only tooling: it is not deployed, wired,
+> advertised, or promised on Ethereum mainnet. Historical Sepolia deployments deployed both tools
+> for testing and do not represent mainnet topology.
 
 ## What the queue price means
 

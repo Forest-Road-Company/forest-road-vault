@@ -1,42 +1,56 @@
 # Live Deployment Status
 
-**Updated 7 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 8 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
 timelocked **LMV Stage 2 governance proposal `0x9392…3c1a` executed on Ethereum mainnet**, upgrading
 all 11 core UUPS proxies to audited commit `ee9b228a`, activating `ConservativeExitImpairmentSource`
-(`0x4385…e8CC`), and **closing `LMV-09` and `LMV-18` on live proxies** (`sUSDfr` share price
-`$1.049204` and `$8,042,032.80` vault assets at block `26,569,114`, zero exchange-rate discontinuity).
-The same morning, `FRV-BASE-02` Part 2 executed on Base (`3,000,000` compose gas, Base block
-`66,725,330`), `FRV-SOL-01` was queued on Ethereum (unlocks 8 December 2026, `05:36 UTC`), and later
-on 6 December the Corrovera-cleared Core Ethereum Keeper Upgrade Wave (`GO_FOR_MERGE`, `0 C / 0 H /
-0 M`) rolled out live with distinct-origin secondary RPC failover active across the core Ethereum
-keepers. On **7 December 2026 (`06:11-06:12 UTC`)**, timelocked proposals **`FRV-BASE-02` Part 1**
-(`300,000` ETH-to-Base rate-feed gas, block `26,576,462`) and **`FRV-BSC-REDEEM-01`** (unpausing
-`BscRedeemComposer` and granting `EXECUTOR_ROLE`, block `26,576,465`) executed on Ethereum mainnet,
-and all three BSC off-chain keepers are now live in active send mode. Detailed loan-book, queue, collateral and
-Morpho figures below reflect the finalized snapshot at block 26,530,474 (20:25 UTC, 30 November
-2026): `11,198,150 USDfr` supply, USD 37.88 million Gross Collateral & Reserves (`343.22%` of
-loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr market live with `50,009.87 USDC` lent
-and `7,763.27 USDC` available liquidity. All Base, BSC, and Solana website switches remain held OFF
-pending final multi-chain web sign-off. The [transparency dashboard](/transparency) shows protocol
-figures live, and the [deployed-addresses page](/docs/addresses) lists every contract.
+(`0x4385…e8CC`), and **closing `LMV-09`, `LMV-14`, and `LMV-18` on live proxies** (`sUSDfr` share
+price `$1.049204` and `$8,042,032.80` vault assets at block `26,569,114`, zero exchange-rate
+discontinuity). The same morning, `FRV-BASE-02` Part 2 executed on Base (`3,000,000` compose gas,
+Base block `66,725,330`), and later on 6 December the Corrovera-cleared Core Ethereum Keeper Upgrade
+Wave (`GO_FOR_MERGE`, `0 C / 0 H / 0 M`) rolled out live with distinct-origin secondary RPC failover
+active across the core Ethereum keepers. On **7 December 2026**, timelocked proposals
+**`FRV-BASE-02` Part 1** (`300,000` ETH-to-Base rate-feed gas, block `26,576,462`) and
+**`FRV-BSC-REDEEM-01`** (unpausing `BscRedeemComposer` and granting `EXECUTOR_ROLE`, block
+`26,576,465`) executed on Ethereum mainnet, all three BSC off-chain keepers entered active send
+mode, and Digital Assets pilot **Facility #1 (`20 USDfr`) was repaid in full** (bringing the book to
+**15 active performing facilities** out of 16 originated). On **8 December 2026**, **`FRV-SOL-01`**
+executed on Ethereum (block `26,583,510`, `05:37 UTC`) and **Solana Squads `#3`** executed at slot
+`478,881,445` (`05:55 UTC`), unpausing `susdfr_oft` and all four Ethereum Solana composers,
+completing 5-day Squads v4 Vault authority handoff, and launching all four Solana keepers in active
+send mode with verified LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`).
+Three post-Stage-2 Ethereum governance proposals are queued for execution on **12 December 2026**:
+`FRV-30360-01` (US 30/360 accrual), `FRV-YN-STEP0-01` (`ReserveManager`/`sUSDfr` v4.5 preparation),
+and `FRV-YN-EXEMPT-01` (`YieldNetworkVault` v4.5 protocol-exemption ahead of CREATE2 deployment,
+with `yn-checkpoint-keeper` live in watch mode and its AWS KMS signer provisioned and funded).
+On 8 December, live `sUSDfr` share price stood at `$1.050157` (`$8,050,249.04` vault assets,
+`15.96%` indicative net APY); detailed collateral, queue, and Morpho breakdown figures below reflect
+the finalized snapshot at block 26,530,474 (20:25 UTC, 30 November 2026, updated for Facility #1's
+full repayment on 7 December): `11,198,150 USDfr` supply, USD 37.88 million Gross Collateral &
+Reserves (`343.22%` of loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr market live with
+`50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. All Base, BSC, Solana, and `/yn`
+website switches remain held OFF pending final web sign-off and 12 December execution. The
+[transparency dashboard](/transparency) shows protocol figures live, and the
+[deployed-addresses page](/docs/addresses) lists every contract.
 
 Minting USDfr and redeeming it directly for USDC require a KYC-verified address. Holding,
 transferring and staking are open to any wallet that is not sanctions- or jurisdiction-blocked.
 
 ## The loan book
 
-Sixteen active facilities hold USD 11.04 million (`11,037,070 USDfr`) of principal and accrued
-interest (`10,833,442 USDfr` current principal). All are performing, every payment due so far has
-been made (including the first quarterly Renewables payment date on 30 September), and past-due
-exposure is zero.
+Fifteen active facilities (16 originated; Digital Assets pilot Facility #1 of `20 USDfr` was repaid
+in full on 7 December 2026) hold USD 11.04 million (`11,037,050 USDfr` at the 30 November snapshot
+net of Facility #1's repayment) of principal and accrued interest (`10,833,422 USDfr` current
+principal). All active facilities are performing, every payment due so far has been made (including
+the first quarterly Renewables payment date on 30 September and Facility #1's full payoff on 7
+December), and past-due exposure is zero.
 
 | Sector | Facilities | Current principal (USDfr) | Outstanding with accrued interest | Rate | Loan-to-value | Next payment | Maturity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Renewables | 12: five USD 1m tranches to one borrower (each booked as a cash leg and a PIK leg, with 30 Sep PIK interest capitalized), one USD 176,577 mixed cash+PIK facility (9.00% cash / 7.75% PIK), and one USD 500,000 mixed cash+PIK facility (related party, 6.00% cash / 9.00% PIK, funded 30 Nov) | 5,683,422 | 5,828,635 | 16.60% blended fixed (16.75% on USD 5.18m; 15.00% on USD 0.50m) | 55% on USD 5.18m; 4.25% on USD 0.50m | 31 Dec 2026 (30 Sep paid), then every 92 days (first cash interest on mixed facility 16 due 30 Jan 2027) | 30 Nov 2028 (USD 0.50m) and 29 May 2029 (USD 5.18m) |
-| Digital Assets (related party) | 4: USD 20, USD 2.4m, USD 2.0m and USD 0.75m cash-pay facilities | 5,150,020 | 5,208,435 | 12.5% fixed | 31.58%: collateral valued at USD 16.49m on 30 Nov (01:58 UTC) | 20 Dec 2026 (USD 20 facility); 24 Jan, 26 Jan and 2 Feb 2027 (USD 5.15m tranches), then every 90 days | 21 Sep to 4 Nov 2027 |
+| Digital Assets (related party) | 3 active (4 originated; USD 20 pilot Facility #1 repaid in full 7 Dec): USD 2.4m, USD 2.0m and USD 0.75m cash-pay facilities | 5,150,000 | 5,208,415 | 12.5% fixed | 31.58%: collateral valued at USD 16.49m on 30 Nov (01:58 UTC) | 24 Jan, 26 Jan and 2 Feb 2027 (USD 5.15m tranches), then every 90 days | 26 Oct to 4 Nov 2027 |
 
 The global per-borrower limit is 15%, measured against the larger of the book and a USD 100 million
 bootstrap floor (allowing up to USD 15 million per borrower by default). Governance proposal
@@ -86,13 +100,13 @@ simple. The leverage works the same way on losses: a credit loss beyond the prot
 below falls on sUSDfr holders alone.
 
 The rate reflects interest as it is earned, before cash arrives. On 30 September the Renewables
-cash legs paid 7,948.59 USDC of interest for the period since funding, and the next coupons are
-due on 20 December 2026 (USD 20 Digital Assets facility), 31 December 2026 (Renewables), 24 January,
-26 January and 2 February 2027 (the USD 5.15 million Digital Assets tranches), and 30 January 2027
-(first cash interest on Renewables facility 16). Of total current principal, 21.4% sits in pure PIK
-legs and 27.7% includes the two mixed cash+PIK facilities (USD 176,577 at 9.00% cash / 7.75% PIK
-and USD 500,000 at 6.00% cash / 9.00% PIK, whose PIK portions are added to principal rather than
-paid in cash).
+cash legs paid 7,948.59 USDC of interest for the period since funding, Digital Assets pilot Facility
+#1 repaid in full on 7 December 2026, and the next coupons are due on 31 December 2026 (Renewables),
+24 January, 26 January and 2 February 2027 (the USD 5.15 million Digital Assets tranches), and 30
+January 2027 (first cash interest on Renewables facility 16). Of total current principal, 21.4% sits
+in pure PIK legs and 27.7% includes the two mixed cash+PIK facilities (USD 176,577 at 9.00% cash /
+7.75% PIK and USD 500,000 at 6.00% cash / 9.00% PIK, whose PIK portions are added to principal rather
+than paid in cash).
 
 ## Loss protection
 
@@ -129,7 +143,7 @@ already completed).
 
 The cap is a share of idle cash, so it shrinks as cash goes out. With no new deposits or
 repayments, about 129,000 USDC could be paid out in the first 60 days. Beyond that, exits wait
-for new cash: deposits, coupons (starting 20 and 31 December 2026 and late January / early
+for new cash: deposits, coupons (starting 31 December 2026 and late January / early
 February 2027) and principal, with final Renewables maturity in May 2029. Direct USDfr-to-USDC
 redemption by verified holders is instant but draws on the same idle reserve.
 
@@ -151,10 +165,11 @@ and `7,763.27 USDC` available liquidity on 30 November 2026).
 On **6 December 2026 at 05:35:59 UTC** (Ethereum block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
 timelocked **LMV Stage 2 governance upgraded all 11 core Ethereum mainnet proxies** to audited
-commit `ee9b228a` (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`), **closing `LMV-09` and `LMV-18` on
-live contracts** well ahead of the earliest possible payment due dates (20 December 2026 / 31
-December 2026) and past-due dates (10 January 2027 / 21 January 2027). Neither finding caused any
-loss prior to remediation, and every payment due so far has been made.
+commit `ee9b228a` (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`), **closing `LMV-09`, `LMV-14`, and
+`LMV-18` on live contracts** well ahead of the earliest possible payment due date (31 December 2026
+for Renewables, following Facility #1's full payoff on 7 December 2026) and past-due date (21
+January 2027). Neither finding caused any loss prior to remediation, and every payment due so far
+has been made.
 
 **Upgrade status (6 December 2026).** Both LMV-09 and LMV-18, together with the contract findings
 from Corrovera Security's November reviews, were remediated in audited commit `ee9b228a`, which
@@ -192,8 +207,9 @@ liquidation transaction is executed while no position is liquidatable).
 
 | Finding | Relevant only if | Earliest on today's book | Status |
 | --- | --- | --- | --- |
-| LMV-09 | A borrower misses a payment and the loan is marked past due | 21 January 2027 (10 January for the USD 20 facility; 14 February+ for the USD 5.15m Digital Assets tranches) | **Remediated on live proxies (6 Dec 2026).** Fixed in audited `ee9b228a`; Stage 1 executed 29 Nov ([`0x8344…6b3e`](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)) and Stage 2 executed 6 Dec ([`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3), block `26,569,101`). |
-| LMV-18 | A facility defaults and a loss is realized | No payment can be missed before 20 December 2026 (31 December for Renewables), and no facility has defaulted or taken a loss | **Remediated on live proxies (6 Dec 2026).** Fixed in audited `ee9b228a` and activated in Stage 2 ([`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3), block `26,569,101`). |
+| LMV-09 | A borrower misses a payment and the loan is marked past due | 21 January 2027 (Renewables; 14 February+ for the USD 5.15m Digital Assets tranches) | **Remediated on live proxies (6 Dec 2026).** Fixed in audited `ee9b228a`; Stage 1 executed 29 Nov ([`0x8344…6b3e`](https://etherscan.io/tx/0x8344b5c3c541ea7b97a29b2518f69e080cb7739fd26690984f1a90c044a16b3e)) and Stage 2 executed 6 Dec ([`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3), block `26,569,101`). |
+| LMV-14 | A Pending facility is funded after cancellations or parameter cuts raise its concentration share | New Pending facility funding | **Remediated on live proxies (6 Dec 2026).** Funding-time concentration recheck (`BridgeFundingLib.checkFunding`) fixed in audited `ee9b228a` and activated in Stage 2 ([`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3), block `26,569,101`). |
+| LMV-18 | A facility defaults and a loss is realized | No payment can be missed before 31 December 2026 (Renewables), and no facility has defaulted or taken a loss | **Remediated on live proxies (6 Dec 2026).** Fixed in audited `ee9b228a` and activated in Stage 2 ([`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3), block `26,569,101`). |
 
 A governance upgrade takes at least five days from proposal: a one-day delay, a two-day vote and a
 two-day Timelock. Other open, accepted and deferred findings, with their exact conditions, are in
@@ -203,7 +219,8 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
-| 7 Dec | **`FRV-BASE-02` Part 1** (`300,000` ETH-to-Base rate-feed gas, block `26,576,462`, [`0x30c0…75e6`](https://etherscan.io/tx/0x30c0e4d4ea2536e26885ba0bca9e7015b43abb2bffaaa0fe42f79df4237e75e6)) and **`FRV-BSC-REDEEM-01`** (unpausing `BscRedeemComposer` `0x3bbe…530C` and granting `EXECUTOR_ROLE`, block `26,576,465`, [`0x7633…88d3`](https://etherscan.io/tx/0x763336a523a835389b75a44e6091f37f5716baa236fcee060c8ab1c4d73a88d3)) executed on Ethereum mainnet, and the BSC redemption executor transitioned to active send mode alongside the BSC rate pusher and liquidation bot. Base, BSC, and Solana website switches remain OFF pending final web sign-off. |
+| 8 Dec | **Solana Native Bridge live on-chain:** `FRV-SOL-01` executed on Ethereum (`05:37 UTC`, block `26,583,510`, [`0xbd02…c96c`](https://etherscan.io/tx/0xbd027df313ff2952aa592ff73380e4a98f5900894f974cfccbb88c744e74c96c)) and **Solana Squads `#3`** executed at slot `478,881,445` (`05:55 UTC`), unpausing `susdfr_oft` and all four Ethereum Solana composers, completing 5-day Squads v4 Vault authority handoff (`4GTK…zk4P7`), and launching all four Solana keepers in active send mode with verified LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`). `yn-checkpoint-keeper` AWS KMS signer provisioned, funded, and wired live in watch mode ahead of 12 December `YieldNetworkVault` v4.5 launch. Base, BSC, Solana, and `/yn` website switches remain OFF pending final web sign-off. |
+| 7 Dec | **`FRV-BASE-02` Part 1** (`300,000` ETH-to-Base rate-feed gas, block `26,576,462`, [`0x30c0…75e6`](https://etherscan.io/tx/0x30c0e4d4ea2536e26885ba0bca9e7015b43abb2bffaaa0fe42f79df4237e75e6)) and **`FRV-BSC-REDEEM-01`** (unpausing `BscRedeemComposer` `0x3bbe…530C` and granting `EXECUTOR_ROLE`, block `26,576,465`, [`0x7633…88d3`](https://etherscan.io/tx/0x763336a523a835389b75a44e6091f37f5716baa236fcee060c8ab1c4d73a88d3)) executed on Ethereum mainnet, and the BSC redemption executor transitioned to active send mode alongside the BSC rate pusher and liquidation bot. Digital Assets pilot **Facility #1 (`20 USDfr`) repaid in full**, leaving 15 active performing facilities. Three post-Stage-2 proposals (`FRV-30360-01` US 30/360 accrual, `FRV-YN-STEP0-01` v4.5 ReserveManager/sUSDfr prep, and `FRV-YN-EXEMPT-01` `YieldNetworkVault` protocol-exemption) entered governance for execution on 12 December 2026. |
 | 6 Dec | **LMV Stage 2 (`0x9392…3c1a`) executed on Ethereum mainnet** at `05:35:59 UTC` (block `26,569,101`, [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)), upgrading all 11 core UUPS proxies to `ee9b228a`, activating `ConservativeExitImpairmentSource` (`0x4385…e8CC`), and closing `LMV-09` & `LMV-18` on live proxies. `FRV-BASE-02` Part 2 executed on Base ([`0xb91c…c43c`](https://basescan.org/tx/0xb91c79aada7a6ab1fb5cc51cb1d44d9401d1ae15d069c6424f9cbb896f19c43c), raising compose gas to `3,000,000`), and `FRV-SOL-01` was queued on Ethereum ([`0x3e01…f48b`](https://etherscan.io/tx/0x3e01b58a4d4f3458fb631009099ac8dc369ababb39da27abdc2911d0f311f48b), unlocks 8 Dec `05:36 UTC`). Frontend dependency advisory pins deployed to `forestroadvault.com` (`e07e96b4`), and the Corrovera-cleared Core Ethereum Keeper Upgrade Wave (`GO_FOR_MERGE`, `0 C / 0 H / 0 M`) rolled out live with distinct-origin secondary RPC failover active across the core Ethereum keepers. |
 | 5 Dec | `forestroadvault.com` deployed the Stage 2 `ConservativeExitImpairmentSource` (`0x4385…e8CC`) `/api/rpc` allowlist update (`7563bee7`) ahead of Stage 2 cutover. |
 | 4 Dec | `FRV-BASE-02` Part 1 ([`0x811d…793d`](https://etherscan.io/tx/0x811dfd7ecf9dc322328093eeb8cbcf370e2cab6597161a0bd1cedc6bf42f793d)) and `FRV-BSC-REDEEM-01` ([`0x0aef…0ec3`](https://etherscan.io/tx/0x0aefbf7b533928166727daefa39bd456c485458c4327289ecd7e7fce24a00ec3)) queued on Ethereum mainnet (earliest execution 6 Dec `21:31–21:32 UTC`). |

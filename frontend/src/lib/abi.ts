@@ -144,9 +144,9 @@ export const VAULT_ABI = [
   ...ERC20_ABI,
 ] as const;
 
-/** Stage 2 (ee9b228a) sUSDfr freeze view: non-zero freezes sUSDfr exits and RedemptionQueue
- *  settlement. Kept separate from VAULT_ABI until Stage 2 merges to contracts/src on main; callers
- *  read with allowFailure: true so pre-Stage-2 proxies degrade cleanly. */
+/** Stage 2 (ee9b228a, executed live on Ethereum mainnet 6 Dec 2026) sUSDfr freeze view: non-zero
+ *  freezes sUSDfr exits and RedemptionQueue settlement. Kept separate from VAULT_ABI so callers
+ *  reading pre-Stage-2 deployments/tests with allowFailure: true degrade cleanly. */
 export const VAULT_STAGE2_ABI = [
   {type: "function", name: "unresolvedPastDueExposure", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
 ] as const;

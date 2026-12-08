@@ -12,24 +12,24 @@ real-world payments.
 > **Regulatory notice (Directive 6):** Nothing in this repository is a securities-law
 > representation or an offer to sell any instrument; token characterization is a matter for counsel.
 
-## Current deployment status (7 December 2026)
+## Current deployment status (8 December 2026)
 
 **Ethereum V2 is live on mainnet** (deployed block `26,006,832`, September 2026; **LMV Stage 2
 executed 6 December 2026** at block `26,569,101`) with continuous cash and PIK interest accrual
 active from genesis and bootstrap administration surrendered to timelocked governance.
 
-| Surface | Status (7 December 2026) |
+| Surface | Status (8 December 2026) |
 | --- | --- |
-| **Ethereum V2 core** | Live on mainnet: 16 active performing facilities (`11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans, `500,001 USDfr` curator first-loss, `10,000 USDfr` sGROVE coverage, `0.00%` net default rate at block `26,530,474`, including Renewables Facility #16 mixed cash+PIK funded 30 Nov; live vault share price `$1.049204` / `$8.04mm` staked assets at block `26,569,114` on 6 Dec). |
+| **Ethereum V2 core** | Live on mainnet: 15 active performing facilities (16 originated; Digital Assets Facility #1 `20 USDfr` repaid in full 7 Dec; live `sUSDfr` share price `$1.050157`, `$8.05mm` staked assets, `15.96%` indicative net APY on 8 Dec; detailed snapshot: `11,198,150 USDfr` supply, `$37.88mm` Gross Collateral & Reserves / `343.22%` of loans, `500,001 USDfr` curator first-loss, `10,000 USDfr` sGROVE coverage, `0.00%` net default rate). |
 | **Morpho Blue market** | Live USDC/sUSDfr market (`https://forestroadvault.com/markets`, lending/borrowing/Treasury switches ON; `50,009.87 USDC` lent, `7,763.27 USDC` available liquidity on 30 Nov). |
 | **Uniswap v4 & Pendle** | Live `USDfr/USDC` and `sUSDfr/USDC` Uniswap v4 pools plus Pendle SY wrappers (`SY-sUSDfr`, `SY-USDfr`). |
 | **Base Mainnet stack** | `FRV-BASE-01` executed 29 Nov (`0x54f5...c94d`), `FRV-BASE-02` Part 2 (`3.0M` compose gas) executed 6 Dec (`0xb91c...c43c`, Base block `66,725,330`), and `FRV-BASE-02` Part 1 (`300k` ETH-to-Base rate gas) executed 7 Dec (`0x30c0...75e6`, Ethereum block `26,576,462`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), Morpho Blue 86% market (`0xfd1b...826e`), and all 3 Base keepers are live on chain. All Base frontend switches remain OFF pending final web sign-off. |
-| **BNB Smart Chain** | Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`) live since 9 Nov 2026 (`ADR-0045`), and `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) executed 7 Dec (`0x7633...88d3`, Ethereum block `26,576,465`), unpausing `BscRedeemComposer` (`0x3bbe...530C`) with all 3 BSC keepers live in send mode; BSC Curve/Morpho contracts are live on chain while all BSC frontend switches remain OFF pending final web sign-off. The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |
-| **Solana Mainnet (Day-0 paused) & curator vault** | **Two distinct surfaces:** (1) Solana Native Stack Day-0 paused bridge programs (`susdfr_rate_receiver` `3aGd4sDx...`, paused `susdfr_oft` `9sdSA6pd...`, SPL `sUSDfr` mint `9NEJopis...` on 5-day Squads v4 Vault `4GTKuxTk...zk4P7`, plus 4 paused Sourcify-verified ETH contracts) deployed 2 Dec with timelocked proposal `FRV-SOL-01` queued 6 Dec (`0x3e01...f48b`, earliest execute 8 Dec `05:36 UTC`; all switches OFF); (2) the separate Solana curator subscription vault (`3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh`, ELF SHA-256 `c3f365f8...`) remains devnet-only. |
-| **LMV Stage 2 upgrade (`ee9b228a`)** | **LIVE ON ETHEREUM MAINNET (6 December 2026, `05:35:59 UTC`, block `26,569,101`, tx `0xdd4b...00f3`).** All 11 core UUPS proxies upgraded to audited `ee9b228a` runtimes (Corrovera delta re-audit `PASS` & hosted CI `66/66` green, 24 Nov; Sourcify `exact_match`) with `ConservativeExitImpairmentSource` (`0x4385...e8CC`) active as `sUSDfr.impairmentSource()`, **closing `LMV-09` and `LMV-18` on live Ethereum mainnet proxies**. Post-Stage-2 US 30/360 accrual candidate passed Corrovera fix-check (`0 C / 0 H / 0 M / 0 L`, 1 Dec) and awaits scheduled rollout. |
-| **Off-chain keepers** | Core Ethereum keeper upgrade wave (Multicall3 pinned reads, fail-closed distinct-origin secondary RPC failover, self-clearing transient MTM risk-scan latch) cleared Corrovera Fix-Check #3 `GO_FOR_MERGE` (`0 C / 0 H / 0 M`) and rolled out live on 6 Dec with distinct-origin secondary RPC failover active across the core Ethereum keepers. |
+| **BNB Smart Chain** | Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`) live since 9 Nov 2026 (`ADR-0045`), and `FRV-BSC-REDEEM-01` (`0xa3c6...21b4`) executed 7 Dec (`0x7633...88d3`, Ethereum block `26,576,465`), unpausing `BscRedeemComposer` (`0x3bbe...530C`) with all 3 BSC keepers + `bsc-watch` live; BSC Curve/Morpho contracts are live on chain while all BSC frontend switches remain OFF pending final web sign-off. The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |
+| **Solana Mainnet (Native Bridge LIVE) & curator vault** | **Two distinct surfaces:** (1) **Solana Native Stack LIVE ON-CHAIN (8 December 2026):** `FRV-SOL-01` executed on Ethereum (`05:37 UTC`, block `26,583,510`, tx `0xbd02...4c96c`) and Solana Squads `#3` executed at slot `478,881,445` (`05:55 UTC`), unpausing `susdfr_oft` (`9sdSA6pd...`) and all 4 Ethereum composers (`SolanaRateSender`, `SolanaCctpDepositComposer`, `SolanaCctpBuyComposer`, `SolanaRedeemComposer`), completing 5-day Squads v4 Vault (`4GTKuxTk...zk4P7`) authority handoff, and launching all 4 Solana keepers in active send mode with live LayerZero V2 ETH-to-Solana rate delivery (`RateState` fresh at `$1.050142`); all Solana frontend switches remain OFF pending final web sign-off. (2) The separate Solana curator subscription vault (`3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh`, ELF SHA-256 `c3f365f8...`) remains devnet-only. |
+| **LMV Stage 2 (`ee9b228a`) & Dec 12 governance pipeline** | **LMV Stage 2 LIVE ON ETHEREUM MAINNET (6 December 2026, `05:35:59 UTC`, block `26,569,101`, tx `0xdd4b...00f3`).** All 11 core UUPS proxies upgraded to audited `ee9b228a` runtimes (Corrovera delta re-audit `PASS` & hosted CI `66/66` green, 24 Nov; Sourcify `exact_match`) with `ConservativeExitImpairmentSource` (`0x4385...e8CC`) active as `sUSDfr.impairmentSource()`, **closing `LMV-09`, `LMV-14`, and `LMV-18` on live Ethereum mainnet proxies**. Three post-Stage-2 timelocked proposals are queued for execution on **12 December 2026**: `FRV-30360-01` (US 30/360 accrual, Corrovera fix-check `0 C / 0 H / 0 M / 0 L`), `FRV-YN-STEP0-01` (`ReserveManager`/`sUSDfr` v4.5 preparation), and `FRV-YN-EXEMPT-01` (`YieldNetworkVault` v4.5 protocol-exemption ahead of CREATE2 deployment). |
+| **Off-chain keepers** | All 20 Railway production services healthy (`200 /healthz`): core Ethereum keeper upgrade wave (Multicall3 pinned reads, fail-closed distinct-origin secondary RPC failover, self-clearing transient MTM risk-scan latch; Corrovera Fix-Check #3 `GO_FOR_MERGE`, `0 C / 0 H / 0 M`) live since 6 Dec, plus 3 Base keepers, 4 BSC services, 4 Solana keepers live in send mode, and `yn-checkpoint-keeper` live in watch mode with its AWS KMS signer provisioned and funded ahead of 12 Dec. |
 | **Addresses & live ops** | Live addresses: `contracts/deployments/1-production-v2.json` and `https://forestroadvault.com/docs/addresses`. Operations manual (private repo): `docs/operations/OPERATIONS_MANUAL.md`. |
-| **Website** | Production deploys from `main` via Vercel Git integration (`https://forestroadvault.com`), bound to `VERCEL_GIT_COMMIT_SHA` via `/api/revision` and routing browser JSON-RPC through `/api/rpc` (including Stage 2 `ConservativeExitImpairmentSource` allowlist and patched dependency pins). Base, BSC, and Solana frontend switches remain default OFF pending final multi-chain web sign-off. |
+| **Website** | Production deploys from `main` via Vercel Git integration (`https://forestroadvault.com`), bound to `VERCEL_GIT_COMMIT_SHA` via `/api/revision` and routing browser JSON-RPC through `/api/rpc` (including Stage 2 `ConservativeExitImpairmentSource` allowlist and patched dependency pins). Base, BSC, Solana, and `/yn` frontend switches remain default OFF pending final web sign-off and 12 Dec YN deployment. |
 
 The configured **USD 100 million value is a bootstrap concentration floor, not a deposit cap**.
 While the real credit book is smaller, it supplies the reference size for borrower, state and
@@ -84,10 +84,13 @@ loan facts cannot fail. Material open items and retained limits include:
 ## Repository layout (private repository)
 
 ```text
-contracts/                 Ethereum Solidity contracts, Foundry tests, scripts and deployment manifests
+contracts/                 Ethereum Solidity contracts (core, bridges, partners), Foundry tests, scripts and deployment manifests
 frontend/                  Next.js application, /api/rpc proxy, Blob stores and public docs
 ADR/                       Architecture Decision Records (0001-0048)
 docs/                      Security specs, runbooks, operations manual (private) and remediation archives
+base-bridge/               Base LayerZero OFT, CCTP composers, Curve/Morpho integration and keepers
+bsc-bridge/                BNB Smart Chain LayerZero OFT, composers, Curve/Morpho integration and keepers
+solana/native-stack/       Solana Native Stack Anchor programs (susdfr_oft, susdfr_rate_receiver) and keepers
 solana/curator-vault/      Solana curator-vault Anchor program, tests and devnet evidence
 config/                    Privilege topology and funding-recipient allowlist
 tools/                     Build, release, threat-model, origination and public-export tooling
@@ -97,6 +100,7 @@ mtm-feed/                  Private MTM bundle feed
 valuation-renewer/         Class 5 daily valuation renewal policy & Lambda signer
 liquidation-bot/           Morpho USDC/sUSDfr liquidation bot (AWS KMS signer)
 activity-keeper/           On-chain activity watcher, Telegram alerts & PIK payoff CLI
+yn-checkpoint-keeper/      YieldNetworkVault epoch checkpoint keeper (AWS KMS signer)
 keeper-receivers/          Alert/heartbeat/pause webhook receiver (Postgres-backed)
 frv007-executor/           FRV-007 historical proposal executor
 governance-executor/       FRV-008 historical proposal executor

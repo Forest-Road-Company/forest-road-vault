@@ -1,8 +1,11 @@
 # Recovery assessments and redemption top-ups
 
-> Ethereum V2 includes `AssessedImpairmentSource`, whose zero-recovery base is
-> `DefaultManager`, but does not deploy or wire `RecoveryTopUpDistributor`. With no active
-> governance assessment, queue pricing is exactly the conservative zero-recovery result.
+> Since LMV Stage 2 executed on 6 December 2026 (block `26,569,101`), `sUSDfr` uses
+> `ConservativeExitImpairmentSource` (`0x4385…e8CC`) wrapping `AssessedImpairmentSource`
+> (`0x171e…00EB`, whose zero-recovery base is `DefaultManager`). Share-destroying exits are held
+> whenever unresolved past-due exposure is non-zero; Ethereum V2 does not deploy or wire
+> `RecoveryTopUpDistributor`. With no active governance assessment, queue pricing is the
+> conservative zero-recovery result.
 
 ## Why an exit can be marked down
 

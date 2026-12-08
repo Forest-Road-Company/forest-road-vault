@@ -1,6 +1,7 @@
 # Formal methods — proved properties and limits
 
-**Status:** current engineering assessment and release-gate specification (updated 25 November 2026).
+**Status:** current engineering assessment and release-gate specification (updated 8 December 2026;
+audited LMV Stage 2 candidate `ee9b228a` executed live on Ethereum mainnet 6 December 2026).
 
 CLAUDE.md §1.5 names the loss cascade and backing invariant as candidates for symbolic
 or SMT-based checking. Both now have Halmos artifacts and both run in CI. This document

@@ -107,7 +107,7 @@ export function HeroLiveStats() {
       value: backing !== undefined ? `$${fmtAmount(backing, 18, 0)}` : "–",
     },
     {
-      label: "facilities",
+      label: "facilities originated",
       value: facilities !== undefined ? facilities.toString() : "–",
     },
   ];
