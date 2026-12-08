@@ -88,10 +88,21 @@ contracts/                 Ethereum Solidity contracts (core, bridges, partners)
 frontend/                  Next.js application, /api/rpc proxy, Blob stores and public docs
 ADR/                       Architecture Decision Records (0001-0048)
 docs/                      Security specs, runbooks, operations manual (private) and remediation archives
-base-bridge/               Base LayerZero OFT, CCTP composers, Curve/Morpho integration and keepers
-bsc-bridge/                BNB Smart Chain LayerZero OFT, composers, Curve/Morpho integration and keepers
-solana/native-stack/       Solana Native Stack Anchor programs (susdfr_oft, susdfr_rate_receiver) and keepers
+base-bridge/               Base LayerZero OFT, CCTP composers, Curve/Morpho integration and Foundry suites
+base-rate-pusher/          Base Ethereum-to-Base LayerZero rate pusher keeper (AWS KMS signer)
+base-redeem-executor/      Base redemption & CCTP relayer keeper (AWS KMS signer)
+base-liquidation-bot/      Base Morpho Blue USDC/sUSDfr liquidation bot (AWS KMS signer)
+bsc-bridge/                BNB Smart Chain LayerZero OFT, composers, Curve/Morpho integration and multi-chain lockbox invariants
+bsc-rate-pusher/           BSC Ethereum-to-BSC LayerZero rate pusher keeper (AWS KMS signer)
+bsc-redeem-executor/       BSC redemption executor keeper (AWS KMS signer)
+bsc-liquidation-bot/       BSC Morpho Blue USDT/sUSDfr liquidation bot (AWS KMS signer)
+bsc-watch/                 BSC out-of-band health & pager watchdog (no key, no RPC)
+solana-bridge-eth/         Ethereum-side Solana LayerZero/CCTP composers, rate sender and Foundry suites
+solana/bridge/             Solana Native Bridge Anchor programs (susdfr_oft, susdfr_rate_receiver) and LiteSVM tests
+solana/keepers/            Solana keepers (rate pusher, redeem executor, CCTP relayer, liquidator)
+solana/keeper-signer/      Solana AWS KMS Ed25519 policy signer
 solana/curator-vault/      Solana curator-vault Anchor program, tests and devnet evidence
+keeper-signer/             Ethereum/BSC/Base AWS KMS ECDSA policy signer (13 profiles)
 config/                    Privilege topology and funding-recipient allowlist
 tools/                     Build, release, threat-model, origination and public-export tooling
 queue-keeper/              RedemptionQueue settlement keeper (AWS KMS signer)
