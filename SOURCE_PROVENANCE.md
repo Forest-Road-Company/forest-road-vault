@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 8 December 2026 Documentation, Risk Disclosure, Threat Model & Frontend Readiness Sync
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `SECURITY.md`, `ADR/{README.md,0047-two-stage-lmv-upgrade-and-exit-controls.md}`, `docs/{access-control-matrix,formal-methods-amenability,invariants,recovery-assessments-and-redemption-topups,threat-model}.md`, `frontend/README.md`, `frontend/src/app/{docs/addresses/page.tsx,docs/audit/page.tsx,docs/audit/[slug]/page.tsx,risk/page.tsx}`, `frontend/src/components/{app/YieldNetworkVaultSurface.tsx,site/HeroLiveStats.tsx}`, `frontend/src/content/{audits.ts,docs/status.md,docs/invariants.md,docs/security.md,docs/recovery.md,docs/overview.md,docs/how-to.md,docs/roles-and-governance.md,docs/audits/2026-11-21-lmv-full-system-corrovera.md,docs/audits/2026-11-24-lmv-protocol-delta-reaudit-corrovera.md}`, `frontend/src/lib/abi.ts` (`27` files) | `2f7f7b6489b252ecf7e6ac063e9a6cd9b5848ed8` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `0` transformations). Synchronizes public documentation, risk disclosures, and specs through 8 December 2026 (LMV Stage 2 executed 6 Dec closing `LMV-09`/`LMV-14`/`LMV-18`, Base `FRV-BASE-02` & BSC `FRV-BSC-REDEEM-01` executed 7 Dec, Facility #1 repaid 7 Dec, Solana `FRV-SOL-01` & Squads #3 live 8 Dec, `ConservativeExitImpairmentSource` disclosures on `/docs/addresses` and `/risk`, `docs/threat-model.md` verified `0` stale / `0` unmodelled roles / `0` unmodelled contracts, and safe UI polish on `/yn` and hero stats). Operational keepers (`keeper-signer/`, `yn-checkpoint-keeper/`), `docs/operations/`, and private deployment manifests remain withheld. |
+
 ## 7 December 2026 Access Control Matrix Sync
 
 | Surface | Private Source Commit | Scope & Transformation |

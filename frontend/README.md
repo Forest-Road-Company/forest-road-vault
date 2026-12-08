@@ -29,6 +29,8 @@ bootstrap concentration floor for credit exposure, not a deposit cap.
 - `/transparency` — Live on-chain solvency, loan book, loss cascade, redemption queue and
   historical charts (`/api/transparency/history`)
 - `/docs/*` — Public protocol documentation, deployed addresses and dated audit register
+- `/yn` — Partner `YieldNetworkVault` v4.5 surface (default OFF in production behind
+  `NEXT_PUBLIC_YN_VAULT_ENABLED`, strict EIP-55 address checks, and committed SHA-256 manifest pin)
 - `/liquidity`, `/liquidity/susdfr`, `/liquidity/susdfr-v2` — Internal (`noindex`) Treasury
   Uniswap execution and verification surfaces
 
@@ -107,8 +109,9 @@ and run `scripts/check-bundle-rpc-secrets.mjs` to ensure zero upstream RPC crede
 client bundles:
 
 - **Same-origin RPC proxy:** Browser JSON-RPC traffic routes through `/api/rpc` using server-only
-  `RPC_PROXY_UPSTREAM_URL` (with `NEXT_PUBLIC_RPC_URL=/api/rpc` in production). Verify no
-  credentials are embedded with `node scripts/check-bundle-rpc-secrets.mjs --expect-proxy`.
+  `RPC_PROXY_UPSTREAM_URL` and optional distinct-origin `RPC_PROXY_FALLBACK_URL` (with
+  `NEXT_PUBLIC_RPC_URL=/api/rpc` in production). Verify no credentials are embedded with
+  `node scripts/check-bundle-rpc-secrets.mjs --expect-proxy`.
 - **Persistence & caching:** Private Vercel Blob (`BLOB_READ_WRITE_TOKEN`) backs server-side
   transparency history, Morpho/Pendle points snapshots, leaderboard caches (with CAS locking) and
   curator rate-limit gates.

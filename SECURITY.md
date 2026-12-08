@@ -1,21 +1,24 @@
 # Security Policy
 
-> **Live Ethereum mainnet deployment (V2, chain 1, deployed block 26,006,832, September 2026).**
+> **Live Ethereum mainnet deployment (V2, chain 1, deployed block 26,006,832, September 2026;
+> LMV Stage 2 executed 6 December 2026 at block 26,569,101).**
 > Forest Road Vault V2 is live on Ethereum mainnet and holds real capital across active borrower
-> facilities, a live Morpho Blue USDC/sUSDfr market, Uniswap v4 liquidity pools, and an
-> Ethereum↔BNB Smart Chain LayerZero `SUSDfrOFT` token bridge. Primary USDfr minting and direct
-> USDC redemption are KYC-gated; holding, transferring, staking (`sUSDfr`), swaps and Morpho
-> lending/borrowing are open to non-blocked addresses. Treat every defect affecting deployed
-> contracts, bridges, keepers or the web interface as live.
+> facilities, a live Morpho Blue USDC/sUSDfr market, Uniswap v4 liquidity pools, and live
+> Ethereum↔BNB Smart Chain, Ethereum↔Base, and Ethereum↔Solana LayerZero V2 `SUSDfrOFT` token
+> bridges and rate feeds (website multi-chain switches remain default OFF pending final web
+> sign-off). Primary USDfr minting and direct USDC redemption are KYC-gated; holding, transferring,
+> staking (`sUSDfr`), swaps and Morpho lending/borrowing are open to non-blocked addresses. Treat
+> every defect affecting deployed contracts, bridges, keepers or the web interface as live.
 >
-> **Known open findings & staged upgrade (25 November 2026):** Live Ethereum V2 proxies have not
-> yet executed the Stage 2 LMV upgrade, so **`LMV-09`** and **`LMV-18`** remain **Open** on live
-> proxies (fixed and Corrovera re-audited in commit `ee9b228a`; Stage 1 preliminary release-monitor
-> proposal `0xd14e...2ce1` was voted **FOR** on 25 November with earliest Timelock execution
-> 29 November, and Stage 2 follows after Stage 1). Off-chain liquidation-bot update
+> **Upgrade & open-finding status (8 December 2026):** **LMV Stage 1** (29 November 2026,
+> `0x8344...6b3e`) and **LMV Stage 2** (6 December 2026, block `26,569,101`, `0xdd4b...00f3`) have
+> **executed on Ethereum mainnet**, upgrading all 11 core UUPS proxies to Corrovera re-audited
+> commit `ee9b228a`, activating `ConservativeExitImpairmentSource` (`0x4385...e8CC`), and
+> **closing `LMV-09`, `LMV-14`, and `LMV-18` on live proxies**. Off-chain liquidation-bot update
 > **`FRV-NEW-02`** (`ee9b228a` with `HV-01` and `JO-08`) was rolled out and live-verified on
-> 25 November 2026 and is retained **Open** in the register pending independent Corrovera
-> confirmation. See [Live Deployment Status](https://forestroadvault.com/docs/status) and the
+> 25 November 2026, upgraded 6 December with batched scans and RPC failover, and is retained
+> **Open** in the register pending independent Corrovera confirmation. See
+> [Live Deployment Status](https://forestroadvault.com/docs/status) and the
 > [Audit Register](https://forestroadvault.com/docs/audit) before reporting.
 
 ## Reporting a vulnerability
@@ -45,11 +48,11 @@ There is no bug bounty at this stage.
 
 | Category | Scope |
 |---|---|
-| **In scope (Live Ethereum V2)** | Core protocol contracts (`USDfr`, `sUSDfr`, `MintRedeemController`, `ReserveManager`, `RedemptionQueue`, `ClaimBridge`, `WaterfallEngine`, `DefaultManager`, `CollateralRegistry`, `AttestationOracle`, `ComplianceRegistry`, `CuratorModule`, `GROVE`, `sGROVE`, `FRGovernor`, `Timelock`, `PointsModule`, `AssessedImpairmentSource`, `MtmAtomicExecutor`, `SUSDfrExitValueOracle`) verified on Etherscan/Sourcify and published at [Deployed Addresses](https://forestroadvault.com/docs/addresses). |
-| **In scope (Cross-chain & preview)** | Live Ethereum↔BSC LayerZero `SUSDfrOFTAdapter` / `SUSDfrOFT` token bridge; Solana curator subscription vault program (devnet preview `3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh` — not yet on Solana mainnet). |
+| **In scope (Live Ethereum V2)** | Core protocol contracts (`USDfr`, `sUSDfr`, `MintRedeemController`, `ReserveManager`, `RedemptionQueue`, `ClaimBridge`, `WaterfallEngine`, `DefaultManager`, `CollateralRegistry`, `AttestationOracle`, `ComplianceRegistry`, `CuratorModule`, `GROVE`, `sGROVE`, `FRGovernor`, `Timelock`, `PointsModule`, `AssessedImpairmentSource`, `ConservativeExitImpairmentSource`, `MtmAtomicExecutor`, `SUSDfrExitValueOracle`) verified on Etherscan/Sourcify and published at [Deployed Addresses](https://forestroadvault.com/docs/addresses). |
+| **In scope (Cross-chain & preview)** | Live Ethereum↔BSC, Ethereum↔Base, and Ethereum↔Solana LayerZero V2 `SUSDfrOFTAdapter` / `SUSDfrOFT` token bridges, composers, and rate feeds (website routes remain default OFF pending web sign-off); Solana curator subscription vault program (devnet preview `3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh` — not yet on Solana mainnet). |
 | **In scope (Web interface & APIs)** | `frontend/` (`https://forestroadvault.com`) where a defect could mislead a user about on-chain state, leak credentials, bypass RPC/rate protections or construct a harmful transaction. |
-| **In scope (Withheld off-chain services)** | Deployment scripts, settlement/MTM/valuation/activity keepers, Morpho liquidation bot and operational tooling are withheld from the public repository. If you believe you have found a defect affecting them, please still report it. |
-| **Not live on mainnet** | The separate BNB Smart Chain credit protocol (`bsc/`), the Solana curator vault mainnet deployment, and any parked/disabled routes are not live on mainnet. |
+| **In scope (Withheld off-chain services)** | Deployment scripts, settlement/MTM/valuation/activity/bridge/checkpoint keepers, Morpho liquidation bots and operational tooling are withheld from the public repository. If you believe you have found a defect affecting them, please still report it. |
+| **Not live on mainnet** | The separate BNB Smart Chain credit protocol (`bsc/`), the Solana curator vault mainnet deployment, `YieldNetworkVault` v4.5 (awaiting 12 December 2026 governance & CREATE2 deployment), and any parked/disabled routes are not live on mainnet. |
 
 Historical Sepolia testnet deployments retain bootstrap admin privileges, use a mock stablecoin
 and run with open concentration limits; findings that depend solely on testnet configuration are
@@ -66,8 +69,9 @@ degrade the service for other users.
 ## Known and published
 
 Before reporting, check the [audit register](https://forestroadvault.com/docs/audit) and
-[live status page](https://forestroadvault.com/docs/status): open, accepted and deferred findings
-(including `LMV-09`, `LMV-18`, `FRV-NEW-02` and accepted economic/governance tradeoffs) are
-published there with their exact conditions and triggers. Independent confirmation of a published
-finding is still welcome — particularly evidence that one is reachable under weaker conditions or
-has greater impact than recorded.
+[live status page](https://forestroadvault.com/docs/status): remediated findings (including
+`LMV-09`, `LMV-14`, and `LMV-18`, closed on live Ethereum proxies on 6 December 2026) and open,
+accepted, and deferred findings (including `FRV-NEW-02` and accepted economic/governance tradeoffs)
+are published there with their exact conditions and triggers. Independent confirmation of a
+published finding is still welcome — particularly evidence that one is reachable under weaker
+conditions or has greater impact than recorded.

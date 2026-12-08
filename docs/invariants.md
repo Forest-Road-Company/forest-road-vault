@@ -1,12 +1,12 @@
 # Invariant Specification — Forest Road Vault
 
-**Audience:** external auditors and reviewers. **Status (updated 25 November 2026):** the properties
+**Audience:** external auditors and reviewers. **Status (updated 8 December 2026):** the properties
 below are the normative **Ethereum V2** safety specification (live on Ethereum mainnet since
-September 2026, block `26,006,832`, with staged LMV Stage 2 remediation candidate `ee9b228a`
-pending governance activation). Their named Foundry suites must pass at the configured heavy
-profile before release (`heavy`: 10k fuzz runs; invariant runs ≥ 512, depth ≥ 256). This document
-is the protocol's **safety spec** — it maps each property to (a) the mechanism that enforces it
-on-chain and (b) the named test(s) that prove it.
+September 2026, block `26,006,832`, with **LMV Stage 2 (`ee9b228a`) executed on Ethereum mainnet
+6 December 2026** at block `26,569,101`, `0xdd4b...00f3`). Their named Foundry suites must pass at
+the configured heavy profile before release (`heavy`: 10k fuzz runs; invariant runs ≥ 512,
+depth ≥ 256). This document is the protocol's **safety spec** — it maps each property to (a) the
+mechanism that enforces it on-chain and (b) the named test(s) that prove it.
 
 Run: `FOUNDRY_PROFILE=heavy forge test` (from `contracts/`). Release evidence and exact
 counts are recorded on the [audit register](https://forestroadvault.com/docs/audit).
@@ -108,11 +108,12 @@ queued reverts rather than consuming the epoch (audit R2 A1 — anti-DoS).
 `invariant_queue_neverFillsForZeroAssets`, `invariant_queue_entryFloorAndStrictFifo`,
 `invariant_exchangeRate_neverFallsFromQueueOps`.
 
-> **Staged LMV Stage 2 (`ee9b228a`):** The pending Stage 2 upgrade (Corrovera re-audited 24
-> November 2026; Stage 1 live, Stage 2 pending governance execution) remediates `LMV-09` and
-> `LMV-18`, enforces INV-21 (per-hook gas forwarding bounds and `RedemptionQueue` cooldown
-> lookahead in `_canReachSettlementFloor`), and remains **Open** on live pre-Stage-2 proxies until
-> Stage 2 executes.
+> **LMV Stage 2 (`ee9b228a`) — LIVE ON ETHEREUM MAINNET (6 December 2026):** Stage 1 executed
+> 29 November 2026 (`0x8344...6b3e`) and Stage 2 executed 6 December 2026 (`0xdd4b...00f3`, block
+> `26,569,101`), upgrading all 11 core UUPS proxies to Corrovera re-audited commit `ee9b228a`,
+> activating `ConservativeExitImpairmentSource` (`0x4385...e8CC`), closing `LMV-09`, `LMV-14`, and
+> `LMV-18` on live proxies, and enforcing INV-21 (per-hook gas forwarding bounds and
+> `RedemptionQueue` cooldown lookahead in `_canReachSettlementFloor`).
 
 ## 6. Concentration limits
 

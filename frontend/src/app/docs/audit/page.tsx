@@ -236,14 +236,13 @@ export default function AuditRegisterPage() {
             attacker-reachable contract defect. The failed analysis and its
             correction remain in the ledger rather than being erased. No
             attacker-reachable High or Critical is currently confirmed.
-            LMV-09 remains
-            Medium/Open with High technical
-            impact but very-low practical likelihood. Its
-            fork proof requires roughly USD 6m of real capital across
+            LMV-09 was previously rated Medium/Open (High technical
+            impact, very-low practical likelihood) on pre-Stage-2 proxies: its
+            fork proof required roughly USD 6m of real capital across
             transactions, pre-aged and precisely aligned queue positions, an
             existing recovery-bearing stake, a marked-credit window and two
-            keeper batches. The parties cannot know which loans will cure, and
-            the attacker is an identifiable KYC participant exposed to
+            keeper batches. The parties could not know which loans would cure, and
+            the attacker was an identifiable KYC participant exposed to
             monitoring and blacklisting. The proof nevertheless caused a
             material permanent loss to an unrelated queued depositor and stayed
             gross-positive across the tested credit outcomes on pre-Stage-2
@@ -251,9 +250,10 @@ export default function AuditRegisterPage() {
             re-audit on 24 November 2026; Stage 1 executed on 29 November in tx
             0x8344…6b3e, and Stage 2 proposal 0x9392…3c1a executed on Ethereum
             mainnet on 6 December 2026 at 05:35:59 UTC (block 26,569,101, tx
-            0xdd4b…00f3), upgrading all 11 core proxies and closing both LMV-09
-            and LMV-18 (consumed junior protection inflating performance-fee
-            profit during realizeLoss) on live contracts. FRV-NEW-02
+            0xdd4b…00f3), upgrading all 11 core proxies and closing LMV-09,
+            LMV-14 (funding-time concentration recheck), and LMV-18 (consumed
+            junior protection inflating performance-fee profit during
+            realizeLoss) on live contracts. FRV-NEW-02
             (the ee9b228a liquidation-bot rollout, deployed and live-verified on
             25 November 2026 with startup guard and live RPC stateOverride checks,
             and upgraded on 6 December with batched scans and RPC failover

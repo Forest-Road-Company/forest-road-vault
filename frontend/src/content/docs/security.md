@@ -91,19 +91,20 @@ launched on Ethereum mainnet in October 2026 after its pre-launch gates closed; 
 [Borrow & lend](/markets) and [Live deployment status](/docs/status)), and the September fork
 campaign paused at Round 130.
 
-The separate **Medium / Open** economic finding LMV-09 has High technical impact but very-low
-practical likelihood. During a marked-credit window, an ordinary KYC holder can amplify settlement of an
-unrelated non-cancellable request; the fork stayed gross-positive across every tested cure
-combination and severe-loss control while the queued depositor suffered material permanent loss.
-Practical execution requires roughly USD 6m of real or term-borrowed capital across transactions,
-pre-aged and precisely aligned queue positions, an existing recovery-bearing stake, two keeper
-batches, and margins exposed to financing and gas. Neither party knows which loans will cure, and
-the attacker is an identifiable KYC participant exposed to monitoring and blacklisting. Those
-combined prerequisites drive the Medium rating; they do not refute the technical evidence. The
-[Audit Register](/docs/audit) carries the measurements and current disposition. The fix was
-verified in audited commit `ee9b228a` (Corrovera re-audit `PASS`, 24 November 2026) and activated
-on live Ethereum mainnet proxies via Stage 2 governance on 6 December 2026 (block `26,569,101`, tx
-`0xdd4b…00f3`; see [Live Deployment Status](/docs/status)).
+The separate economic finding LMV-09 (previously rated **Medium / Open** on pre-Stage-2 proxies,
+with High technical impact and very-low practical likelihood) showed that during a marked-credit
+window, an ordinary KYC holder could amplify settlement of an unrelated non-cancellable request;
+the fork stayed gross-positive across every tested cure combination and severe-loss control while
+the queued depositor suffered material permanent loss. Practical execution required roughly USD 6m
+of real or term-borrowed capital across transactions, pre-aged and precisely aligned queue
+positions, an existing recovery-bearing stake, two keeper batches, and margins exposed to financing
+and gas. Neither party knew which loans would cure, and the attacker was an identifiable KYC
+participant exposed to monitoring and blacklisting. Those combined prerequisites drove the Medium
+rating; they did not refute the technical evidence. The [Audit Register](/docs/audit) carries the
+measurements and current disposition. The fix was verified in audited commit `ee9b228a` (Corrovera
+re-audit `PASS`, 24 November 2026) and activated on live Ethereum mainnet proxies via Stage 2
+governance on 6 December 2026 (block `26,569,101`, tx `0xdd4b…00f3`; see
+[Live Deployment Status](/docs/status)).
 
 Round 34 also confirmed **Medium / Open LMV-11**. Under a conditional multi-class sequence, a
 global prepayment ledger can let a later realized credit loss consume junior capital previously
@@ -708,19 +709,21 @@ record.
 
 The Solana curator vault is a separate product surface. Its canonical artifact is active and
 verified on devnet; no Solana mainnet deployment of the curator vault has occurred (distinct from
-the paused Solana Day-0 native bridge; see Live deployment status). Its audit history must not be
-read as assurance for the Ethereum contracts, or vice versa.
+the live Solana Native Stack LayerZero V2 bridge activated on 8 December 2026; see
+[Live deployment status](/docs/status)). Its audit history must not be read as assurance for the
+Ethereum contracts, or vice versa.
 
 ## Accepted and operational residuals
 
 No new Critical, High or Medium contract defect was confirmed by the 20 September
 deployed-Ethereum review. Subsequent post-launch testing initially classified LMV-17 as High/Open,
 then withdrew it after its control was shown to bypass the intended loss waterfall and G3 remedy.
-It also confirmed LMV-09's mechanism and High
-technical impact; its owner-adjusted current disposition is Medium / Open because practical
-likelihood is very low. It also confirmed Medium/Open LMV-11's conditional cross-curator
-attribution defect, Medium/Open LMV-14's authorized Pending-denominator concentration bypass and
-Medium/Open LMV-18's charge on consumed junior protection.
+It also confirmed LMV-09's mechanism and High technical impact (rated Medium on pre-Stage-2 proxies
+due to very-low practical likelihood, and **remediated on live proxies via Stage 2 on 6 December
+2026**), Medium/Open LMV-11's conditional cross-curator attribution defect, LMV-14's authorized
+Pending-denominator concentration bypass (**remediated on live proxies via Stage 2 on 6 December
+2026**), and LMV-18's charge on consumed junior protection (**remediated on live proxies via Stage
+2 on 6 December 2026**).
 The following limits remain relevant:
 
 - The accepted G3 procedure requires the controller, sUSDfr vault and redemption queue to be
@@ -733,13 +736,14 @@ The following limits remain relevant:
   block `26,569,101`, tx `0xdd4b…00f3`, `ConservativeExitImpairmentSource` `0x4385…e8CC`).
 - LMV-11 can shift a later realized credit loss between curator classes after an unrelated
   reversible mark generated global prepaid absorption. The proof did not reduce depositor value or
-  aggregate junior capital, but the class-specific loss promise remains open pending remediation
-  and independent retesting.
-- LMV-14 can leave a Pending facility fundable after cancellation of unrelated commitments moves
-  it above its concentration limit, or after governance reduces that limit while it remains
-  Pending. It requires authorized operations and valid attestations; the governance path also
-  requires an approved policy change. Funding should revalidate the current limit before capital
-  leaves the reserve.
+  aggregate junior capital, but the class-specific loss promise remains tracked in the register
+  pending independent retesting.
+- LMV-14 could previously leave a Pending facility fundable after cancellation of unrelated
+  commitments moved it above its concentration limit, or after governance reduced that limit while
+  it remained Pending. Its fix in `ee9b228a` (`BridgeFundingLib.checkFunding` ->
+  `CollateralRegistry.checkFundingConcentration`) passed Corrovera re-audit (`PASS`, 24 November
+  2026) and was activated on live Ethereum mainnet proxies on 6 December 2026 (Stage 2 execution,
+  block `26,569,101`, tx `0xdd4b…00f3`).
 - LMV-16 can transfer value out of Forest Road-operated external liquidity around a severe,
   authorized credit-state change. It does not take depositor funds, but the external position
   should be protected as part of the operating procedure for material credit-state changes.
@@ -749,8 +753,9 @@ The following limits remain relevant:
   execution, block `26,569,101`, tx `0xdd4b…00f3`).
 - FRV-NEW-02 (Corrovera 21 November 2026 full-system review, Medium / Open): the audited `ee9b228a`
   liquidation bot (`HV-01` + `JO-08`) was rolled out and live-verified on 25 November 2026 (startup
-  guard, live RPC `stateOverride`, SEND/KMS/journal/singleton verified); retained Open in the
-  register pending independent Corrovera confirmation and live liquidation execution. See
+  guard, live RPC `stateOverride`, SEND/KMS/journal/singleton verified) and upgraded 6 December
+  with batched scans and distinct-origin secondary RPC failover; retained Open in the register
+  pending independent Corrovera confirmation and live liquidation execution. See
   [Live deployment status](/docs/status).
 - If curator capital, sGROVE coverage and senior assets are all exhausted, a close can leave a
   remainder smaller than one USDC base unit. Value-sensitive operations fail closed. A funded

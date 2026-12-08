@@ -34,6 +34,7 @@ const LIVE_MAINNET_INTEGRATIONS = {
   pendleSySusdfr: "0xa6E23d9A6F7F4FB5EC305b50b29418dD119Eb692",
   pendleSyUsdfr: "0xef10D4eD86E12B57f1fA178D3AB7BFd5cC2F97DF",
   bscOftLockbox: "0x9022D706D15273865DbF3deAa34d0DdC465524aB",
+  conservativeExitImpairmentSource: "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC",
 } as const;
 
 const CROSS_CHAIN_DEPLOYMENTS: readonly {
@@ -44,25 +45,25 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
 }[] = [
   {
     name: "BNB Smart Chain (Chain 56)",
-    status: "Phase 1 OFT live · Phase 2 / market staged",
+    status: "Contracts & keepers live on-chain · website switches off",
     description:
-      "Bridged sUSDfr OFT, Curve pool, Morpho Blue market oracle and rate feed on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. FRV-BSC-REDEEM-01 is queued for 6 Dec and website routes remain off pending final web sign-off.",
+      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue market oracle on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. FRV-BSC-REDEEM-01 executed 7 Dec (unpausing BscRedeemComposer with all BSC keepers live in send mode); website routes remain off pending final web sign-off.",
     entries: [
       {label: "sUSDfr OFT (BSC)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://bscscan.com"},
       {label: "BscDepositComposer (ETH)", address: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1", explorerBase: "https://etherscan.io"},
       {label: "BscBuyComposer (ETH)", address: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7", explorerBase: "https://etherscan.io"},
-      {label: "BscRedeemComposer (ETH, staged)", address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C", explorerBase: "https://etherscan.io"},
+      {label: "BscRedeemComposer (ETH, live)", address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C", explorerBase: "https://etherscan.io"},
       {label: "Curve sUSDfr/USDT pool (BSC)", address: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec", explorerBase: "https://bscscan.com"},
       {label: "Curve rate adapter (BSC)", address: "0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29", explorerBase: "https://bscscan.com"},
-      {label: "Morpho oracle (BSC, staged)", address: "0x1A3150863f5D95630847b540D276987496BbB645", explorerBase: "https://bscscan.com"},
-      {label: "Rate feed (BSC, staged)", address: "0x5E89ccd6002c2782498156A34f090a033f12b869", explorerBase: "https://bscscan.com"},
+      {label: "Morpho oracle (BSC, live)", address: "0x1A3150863f5D95630847b540D276987496BbB645", explorerBase: "https://bscscan.com"},
+      {label: "Rate feed (BSC, live)", address: "0x5E89ccd6002c2782498156A34f090a033f12b869", explorerBase: "https://bscscan.com"},
     ],
   },
   {
     name: "Base (Chain 8453)",
-    status: "Contracts & markets live on-chain · website switches off",
+    status: "Contracts & keepers live on-chain · website switches off",
     description:
-      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue 86% market oracle on Base, paired with Ethereum CCTP deposit, buy, and redemption composers. FRV-BASE-02 Part 2 (3.0M compose gas) executed 6 Dec; Part 1 (300k rate gas) is queued for 6 Dec and website routes remain off pending final web sign-off.",
+      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue 86% market oracle on Base, paired with Ethereum CCTP deposit, buy, and redemption composers. FRV-BASE-02 Part 2 (3.0M compose gas) executed 6 Dec and Part 1 (300k rate gas) executed 7 Dec with all three Base keepers live; website routes remain off pending final web sign-off.",
     entries: [
       {label: "sUSDfr OFT (Base)", address: "0xf98B646c34964d8E0571B7b60b486973ACeE0f63", explorerBase: "https://basescan.org"},
       {label: "BaseCctpDepositComposer (ETH)", address: "0x128F22B3B25D167e6a4712BCAA275d9A62C074F1", explorerBase: "https://etherscan.io"},
@@ -75,21 +76,21 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
     ],
   },
   {
-    name: "Solana Mainnet (Day-0 Native Bridge)",
-    status: "Deployed paused · awaiting FRV-SOL-01",
+    name: "Solana Mainnet (Native Bridge)",
+    status: "Bridge & keepers live on-chain · website switches off",
     description:
-      "Native SPL sUSDfr mint, LayerZero V2 OFT and rate-receiver programs (upgrade authority and 5-day timelock held by Squads v4 Vault), and four paused Ethereum composers deployed ahead of timelocked governance FRV-SOL-01.",
+      "Native SPL sUSDfr mint, LayerZero V2 OFT and rate-receiver programs (upgrade authority and 5-day timelock held by Squads v4 Vault), and four Ethereum composers. FRV-SOL-01 and Solana Squads #3 executed 8 Dec 2026, unpausing susdfr_oft and all four Ethereum composers with live LayerZero V2 rate pushes and all four Solana keepers active; website routes remain off pending final web sign-off.",
     entries: [
       {label: "SPL sUSDfr mint (Solana)", address: "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu", explorerBase: "https://solscan.io", pathPrefix: "token"},
-      {label: "susdfr_oft program (Solana, paused)", address: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "susdfr_oft program (Solana, live)", address: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "OFT Store PDA (Solana)", address: "4TCvSmkXD5Y4vc3TuY8ut52ckWTnb968aoeDzhpu8Pz6", explorerBase: "https://solscan.io", pathPrefix: "account"},
-      {label: "susdfr_rate_receiver program (Solana)", address: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj", explorerBase: "https://solscan.io", pathPrefix: "account"},
+      {label: "susdfr_rate_receiver program (Solana, live)", address: "3aGd4sDxWHLomEUhZwjN1fpEcaM4XqhtwBqmb7W63gSj", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "RateState PDA (Solana)", address: "6Go5nHReVJbKzkuu2XbxQvSa5BvonaAxqgjMXQqf6fMP", explorerBase: "https://solscan.io", pathPrefix: "account"},
       {label: "5-day Squads v4 Vault (Solana)", address: "4GTKuxTkBEedqaNzL6uvfKJtgmFgmsyyD8SJpySzk4P7", explorerBase: "https://solscan.io", pathPrefix: "account"},
-      {label: "SolanaRateSender (ETH, paused)", address: "0x47037b3e051f1b2162e79cDE52ab83B877Ed0347", explorerBase: "https://etherscan.io"},
-      {label: "SolanaCctpDepositComposer (ETH, paused)", address: "0xca76b0d8B90e7EA867e41A9921e4Dd98F69E74CC", explorerBase: "https://etherscan.io"},
-      {label: "SolanaCctpBuyComposer (ETH, paused)", address: "0x4b028316499E4Af5a668759183cc652812f9B266", explorerBase: "https://etherscan.io"},
-      {label: "SolanaRedeemComposer (ETH, paused)", address: "0x3e8119c9f9Dce49B6098210a188C51B034867b0F", explorerBase: "https://etherscan.io"},
+      {label: "SolanaRateSender (ETH, live)", address: "0x47037b3e051f1b2162e79cDE52ab83B877Ed0347", explorerBase: "https://etherscan.io"},
+      {label: "SolanaCctpDepositComposer (ETH, live)", address: "0xca76b0d8B90e7EA867e41A9921e4Dd98F69E74CC", explorerBase: "https://etherscan.io"},
+      {label: "SolanaCctpBuyComposer (ETH, live)", address: "0x4b028316499E4Af5a668759183cc652812f9B266", explorerBase: "https://etherscan.io"},
+      {label: "SolanaRedeemComposer (ETH, live)", address: "0x3e8119c9f9Dce49B6098210a188C51B034867b0F", explorerBase: "https://etherscan.io"},
     ],
   },
 ];
@@ -130,7 +131,7 @@ const ROLE: Record<ContractName, string> = {
   DefaultManager:
     "Marks loans past due, declares defaults, runs liquidations and the loss cascade, and computes the impairment that prices vault exits during a default.",
   AssessedImpairmentSource:
-    "Carries the professional recovery assessment used to value an impaired loan.",
+    "Carries any timelocked professional recovery assessment used to value an impaired loan. Since LMV Stage 2 (6 December 2026), ConservativeExitImpairmentSource wraps it as the active sUSDfr impairment source.",
   MtmAtomicExecutor:
     "Protects digital-asset loans: relays a signed collateral valuation and, in the same transaction, applies the liquidation, margin call or cure the on-chain rules require. Anyone can call it; it holds no authority of its own.",
   CuratorModule:
@@ -264,6 +265,21 @@ export default function AddressesPage() {
                   </span>
                 </li>
               ))}
+              {IS_MAINNET && section.title === "Loans" ? (
+                <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
+                  <span className="text-[13.5px] font-medium text-ink">
+                    ConservativeExitImpairmentSource
+                  </span>
+                  <span className="text-[13px] leading-relaxed text-ink-muted">
+                    Active Stage 2 sUSDfr exit-pricing source (activated 6 December 2026). Holds
+                    share-destroying exits whenever unresolved past-due exposure is non-zero and
+                    enforces conservative impairment pricing.
+                  </span>
+                  <span className="min-w-0">
+                    <AddressLink address={LIVE_MAINNET_INTEGRATIONS.conservativeExitImpairmentSource} />
+                  </span>
+                </li>
+              ) : null}
             </ul>
           </section>
           );

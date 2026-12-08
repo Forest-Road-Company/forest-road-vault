@@ -47,7 +47,7 @@ hence the timelock + (prod) no-EOA rule.
 | CuratorModule | `setCuratorApproved`, `setFirstLossTarget`, **`liftDefaultFreeze`** (audit R4-EC2) |
 | AttestationOracle | `setThreshold` (floored ≥2 for high-value kinds), `revoke` |
 | RedemptionQueue | `setEpochDuration`, `setEpochLiquidityBps`, `setRedeemCooldown`, `setMinRedemptionValue` |
-| AssessedImpairmentSource *(deployed in Ethereum V2)* | Publish/clear a time-limited, revision-bound professional senior-impairment assessment; change its zero-recovery base source (which clears the assessment) |
+| AssessedImpairmentSource *(wrapped by ConservativeExitImpairmentSource since Stage 2, 6 Dec 2026)* | Publish/clear a time-limited, revision-bound professional senior-impairment assessment; change its zero-recovery base source (which clears the assessment). Since 6 December 2026, `sUSDfr.impairmentSource()` points to immutable `ConservativeExitImpairmentSource` (`0x4385…e8CC`), which enforces the unresolved past-due exit hold. |
 | WaterfallEngine | `setProtocolFee`, `setOriginationFee`, `setFeeRecipient`, `setDefaultManager` |
 | DefaultManager | `setRemedyRef`, `setCureWindow`, `setGraceWindow`, `setBackstop` |
 | SGrove | `setUnbondingPeriod`, **`setRewardsDuration`** (audit R4-EC1) |

@@ -92,10 +92,12 @@ protection. The displayed queue value is therefore an estimate at the current bl
 guaranteed settlement quote. For performance fees, the assessment separately snapshots the
 junior-capital credit standing at publication so a later capacity write cannot be treated as yield.
 
-The professional-assessment wrapper is deployed in Ethereum V2. Unless governance
-publishes a current revision-bound assessment, it returns the zero-recovery result. The
-recovery top-up distributor is not deployed or wired in V2; no top-up or airdrop
-is promised, automatic, or included in the redemption preview.
+The professional-assessment wrapper (`AssessedImpairmentSource`) is deployed in Ethereum V2 and,
+since LMV Stage 2 execution on 6 December 2026, sits behind `ConservativeExitImpairmentSource`
+(`0x4385…e8CC`), which holds share-destroying exits while unresolved past-due exposure is non-zero.
+Unless governance publishes a current revision-bound assessment, queue pricing returns the
+zero-recovery result. The recovery top-up distributor is not deployed or wired in V2; no top-up or
+airdrop is promised, automatic, or included in the redemption preview.
 
 Ethereum V2 is live and lending. See [Live deployment status](/docs/status) for the current
 loan book, what has run on mainnet, and the operating limits that apply, and the

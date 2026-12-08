@@ -1623,7 +1623,7 @@ export function YieldNetworkVaultSurface() {
             <div className="flex h-6 items-center justify-between gap-2">
               <span className="running-head whitespace-nowrap">YN Active TVL</span>
             </div>
-            <p className="mt-2.5 flex items-baseline gap-1.5 whitespace-nowrap tnum text-[22px] font-semibold leading-tight tracking-tight text-ink">
+            <p className="mt-2.5 flex flex-wrap items-baseline gap-1.5 tnum text-[20px] xl:text-[22px] font-semibold leading-tight tracking-tight text-ink">
               {activeTvlUsdc !== undefined ? `$${fmtFixedTrunc(activeTvlUsdc, 6, 2)}` : "–"}
             </p>
           </div>

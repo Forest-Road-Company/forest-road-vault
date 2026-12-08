@@ -111,9 +111,11 @@ Know before you request:
 
 - **A request cannot be cancelled or withdrawn.**
 - **It settles at the price when it fills, not when you request it.** Your shares stay exposed
-  to the book until then. If a loan is in default, the fill price reflects a conservative
-  impairment mark, which assumes zero recovery unless a professional recovery assessment has
-  been published. See [Default recovery & exit pricing](/docs/recovery).
+  to the book until then. Under Stage 2 exit-integrity rules (live since 6 December 2026 via
+  `ConservativeExitImpairmentSource`), queue settlement holds while any facility has unresolved
+  past-due exposure; once defaulted, the fill price reflects a conservative impairment mark that
+  assumes zero recovery unless a professional recovery assessment has been published. See
+  [Default recovery & exit pricing](/docs/recovery).
 - The card lists your recent requests. To find an older one, enter its request ID in
   **Find any request by ID** under **Your queue positions**.
 

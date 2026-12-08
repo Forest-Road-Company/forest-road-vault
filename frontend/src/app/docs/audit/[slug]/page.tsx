@@ -98,12 +98,11 @@ export default async function AuditReportPage({
             </>
           )}{" "}
           It reviews the source at the baseline below, which is not necessarily identical to
-          the code deployed on any network. Forest Road Vault is live on Ethereum mainnet; BNB
-          Chain Phase 1 OFT is live while Phase 2 and market surfaces remain staged behind
-          governance and launch gates; Base OFT, rate feed, Curve pool, and Morpho market are
-          live on-chain while website switches remain off pending post-Stage-2 activation;
-          Solana Day-0 native bridge contracts are deployed paused ahead of timelocked governance
-          FRV-SOL-01; and the Solana curator vault remains on devnet. See{" "}
+          the code deployed on any network. Forest Road Vault V2 (including LMV Stage 2, executed
+          6 December 2026) is live on Ethereum mainnet; BNB Chain, Base, and Solana LayerZero V2
+          bridges, rate feeds, and keepers are live on-chain while multi-chain website switches
+          remain off pending final web sign-off; and the separate Solana curator vault remains on
+          devnet. See{" "}
           <Link href="/docs/status" className="u-link text-accent">
             Live deployment status
           </Link>{" "}
