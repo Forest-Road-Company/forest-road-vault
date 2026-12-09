@@ -22,6 +22,8 @@ import {
 } from "@/lib/morphoPoints.server";
 import {loadPendleLeaderboard, type PendleLeaderboardAnswer} from "@/lib/pendlePoints.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
+import {ynVaultAddress, ynVaultBuildEnabled} from "@/lib/yieldNetworkVault";
+import {loadYnVaultLeaderboard, type YnLeaderboard} from "@/lib/ynPoints.server";
 
 /**
  * The public points leaderboard (Forest Road direction, 11 October 2026): every wallet ranked by its
@@ -144,6 +146,7 @@ export type LeaderboardDeps = {
   protocolDeploymentBlock: bigint;
   now: () => number;
   morpho: (arrivedAt: number) => Promise<MorphoLeaderboard>;
+  yn?: (arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint}) => Promise<YnLeaderboard>;
   pendle: (signal?: AbortSignal) => Promise<PendleLeaderboardAnswer>;
   forestRoad: readonly Address[];
   venues: readonly LeaderboardVenue[];
@@ -153,11 +156,12 @@ export type LeaderboardDeps = {
 export type LeaderboardRow = {
   rank: number;
   wallet: Address;
-  /** Raw points, 1e18 to a point: the sum of the three parts. */
+  /** Raw points, 1e18 to a point: the sum of on-chain, Pendle, Morpho, and Yield Network parts. */
   points: string;
   onchain: string;
   pendle: string;
   morpho: string;
+  yn: string;
 };
 
 export type LeaderboardWire =
@@ -165,11 +169,12 @@ export type LeaderboardWire =
   | {
       ok: true;
       enabled: true;
-      /** The finalized block every on-chain and Morpho figure is read at. */
+      /** The finalized block every on-chain, Morpho, and Yield Network figure is read at. */
       asOfBlock: string;
       asOfTimestamp: string;
       pendle: {enabled: false} | {enabled: true; asOfBlock: string; asOfTimestamp: number};
       morpho: {enabled: boolean; withheld: number};
+      yn: {enabled: boolean};
       /** Every ranked wallet, though `rows` carries at most LEADERBOARD_MAX_ROWS of them. */
       ranked: number;
       rankedPoints: string;
@@ -830,6 +835,8 @@ function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
 export function rankLeaderboard(input: {
   onchain: Onchain;
   morpho: Map<string, bigint>;
+  yn?: Map<string, bigint>;
+  ynBlocked?: ReadonlySet<string>;
   pendle: Map<string, bigint>;
   forestRoad: readonly Address[];
   venues: readonly LeaderboardVenue[];
@@ -844,25 +851,33 @@ export function rankLeaderboard(input: {
   const own = new Set(input.forestRoad.map((address) => address.toLowerCase()));
   const venueOf = new Map(input.venues.map((venue) => [venue.address.toLowerCase(), venue]));
   const venuePoints = new Map<string, bigint>();
+  const ynMap = input.yn ?? new Map<string, bigint>();
+  const ynBlocked = input.ynBlocked ?? new Set<string>();
+  const blockedCounted = new Set<string>();
   let ownWallets = 0;
   let ownPoints = 0n;
-  let jurisdictionBlocked = 0;
   let belowFloor = 0;
-  const candidates = new Set([...input.onchain.points.keys(), ...input.pendle.keys(), ...input.morpho.keys()]);
-  const rows: {wallet: string; points: bigint; onchain: bigint; pendle: bigint; morpho: bigint}[] = [];
+  const candidates = new Set([
+    ...input.onchain.points.keys(),
+    ...input.pendle.keys(),
+    ...input.morpho.keys(),
+    ...ynMap.keys(),
+  ]);
+  const rows: {wallet: string; points: bigint; onchain: bigint; pendle: bigint; morpho: bigint; yn: bigint}[] = [];
   for (const wallet of candidates) {
     const onchain = input.onchain.points.get(wallet) ?? 0n;
     const pendle = input.pendle.get(wallet) ?? 0n;
     const morpho = input.morpho.get(wallet) ?? 0n;
-    const points = onchain + pendle + morpho;
+    const yn = ynMap.get(wallet) ?? 0n;
+    const points = onchain + pendle + morpho + yn;
     if (points === 0n) continue;
     const venue = venueOf.get(wallet);
     if (venue) {
       venuePoints.set(venue.key, (venuePoints.get(venue.key) ?? 0n) + points);
       continue;
     }
-    if (input.onchain.blocked.has(wallet)) {
-      jurisdictionBlocked += 1;
+    if (input.onchain.blocked.has(wallet) || ynBlocked.has(wallet)) {
+      blockedCounted.add(wallet);
       continue;
     }
     if (own.has(wallet)) {
@@ -874,8 +889,12 @@ export function rankLeaderboard(input: {
       belowFloor += 1;
       continue;
     }
-    rows.push({wallet, points, onchain, pendle, morpho});
+    rows.push({wallet, points, onchain, pendle, morpho, yn});
   }
+  for (const wallet of ynBlocked) {
+    if (!venueOf.has(wallet)) blockedCounted.add(wallet);
+  }
+  const jurisdictionBlocked = blockedCounted.size;
   rows.sort((a, b) => (a.points === b.points ? (a.wallet < b.wallet ? -1 : 1) : a.points > b.points ? -1 : 1));
   const ranked: LeaderboardRow[] = [];
   let rankedPoints = 0n;
@@ -890,6 +909,7 @@ export function rankLeaderboard(input: {
       onchain: row.onchain.toString(),
       pendle: row.pendle.toString(),
       morpho: row.morpho.toString(),
+      yn: row.yn.toString(),
     });
   });
   return {
@@ -928,6 +948,33 @@ export function forestRoadWallets(env: Record<string, string | undefined> = proc
   });
 }
 
+/**
+ * Pooled venue contracts excluded from user rankings, dynamically including the configured mainnet
+ * YieldNetworkVault contract so pre-exemption dust can never rank the wrapper contract as a user.
+ */
+export function leaderboardVenues(
+  env: Record<string, string | undefined> = process.env,
+  mainnet = IS_MAINNET,
+): readonly LeaderboardVenue[] {
+  if (!mainnet) return POINTS_VENUES;
+  const vault = ynVaultAddress(env.NEXT_PUBLIC_YN_VAULT_ADDRESS ?? "");
+  if (!vault || POINTS_VENUES.some((v) => v.address.toLowerCase() === vault.toLowerCase())) {
+    return POINTS_VENUES;
+  }
+  const ynActive = ynVaultBuildEnabled(env.NEXT_PUBLIC_YN_VAULT_ENABLED ?? "");
+  return [
+    ...POINTS_VENUES,
+    {
+      key: "yield-network-vault",
+      label: "Yield Network Vault",
+      address: vault,
+      note: ynActive
+        ? "sUSDfr held through the Yield Network partner vault. Each depositor is credited with Yield Network points in the table."
+        : "sUSDfr held through the Yield Network partner vault; pooled wrapper custody is never ranked as an individual participant.",
+    },
+  ];
+}
+
 function defaultDeps(): LeaderboardDeps | null {
   if (!IS_MAINNET) return null;
   const {USDfr, sUSDfr, PointsModule, CuratorModule, ComplianceRegistry} = CONTRACTS;
@@ -945,9 +992,10 @@ function defaultDeps(): LeaderboardDeps | null {
     protocolDeploymentBlock: PROTOCOL_DEPLOYMENT_BLOCK,
     now: () => Date.now(),
     morpho: (arrivedAt) => loadMorphoCollateralLeaderboard(undefined, arrivedAt),
+    yn: (arrivedAt, targetBlock) => loadYnVaultLeaderboard(undefined, arrivedAt, targetBlock),
     pendle: (signal) => loadPendleLeaderboard(undefined, signal),
     forestRoad,
-    venues: POINTS_VENUES,
+    venues: leaderboardVenues(),
     snapshotStore: blobDiscoverySnapshotStore(),
   };
 }
@@ -955,9 +1003,9 @@ function defaultDeps(): LeaderboardDeps | null {
 /**
  * The leaderboard at the newest finalized block. The Morpho snapshot, when the market is configured,
  * fixes that block (it may be a little newer than this request's own finalized read), and every
- * on-chain read is taken there. Pendle points come from the points site as of its newest stored
- * block, which the answer reports separately. Any part that cannot be shown whole fails the answer:
- * no rank is published from a partial view.
+ * on-chain and Yield Network read is taken there. Pendle points come from the points site as of its
+ * newest stored block, which the answer reports separately. Any part that cannot be shown whole fails
+ * the answer: no rank is published from a partial view.
  */
 export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedAt?: number): Promise<LeaderboardWire> {
   const deps = injected ?? defaultDeps();
@@ -981,12 +1029,23 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
     if (asOf.number < deps.protocolDeploymentBlock) {
       throw new LeaderboardNotReadyError("leaderboard: the protocol's deployment block is not finalized yet");
     }
+    const beforeYn = deps.now();
+    // Preserve an already-expired arrival deadline for queued requests (L25), while crediting
+    // cold Morpho scan time spent inside this request so YN gets its own chunk budget.
+    const ynArrivedAt = beforeMorpho > deadline ? started : started + Math.min(morphoElapsed, REQUEST_BUDGET_MS);
+    const yn: YnLeaderboard = deps.yn ? await deps.yn(ynArrivedAt, asOf) : {enabled: false};
+    if (yn.enabled && (yn.asOfBlock !== asOf.number || yn.asOfTimestamp !== asOf.timestamp)) {
+      throw new LeaderboardIntegrityError("leaderboard: Yield Network snapshot block does not match leaderboard block");
+    }
+    const ynElapsed = Math.max(0, deps.now() - beforeYn);
     const {supportsBscCredits} = await checkWiring(deps, asOf.number);
     // Preserve an already-expired arrival deadline for queued requests (L25), while crediting
-    // cold Morpho scan time spent inside this request so discovery gets its own budget (both stay
+    // cold Morpho/YN scan time spent inside this request so discovery gets its own budget (all stay
     // well inside maxDuration = 120).
     const discoverDeadline =
-      beforeMorpho > deadline ? deadline : deadline + Math.min(morphoElapsed, REQUEST_BUDGET_MS);
+      beforeMorpho > deadline
+        ? deadline
+        : deadline + Math.min(morphoElapsed, REQUEST_BUDGET_MS) + Math.min(ynElapsed, REQUEST_BUDGET_MS);
     const d = await discoverTo(deps, asOf.number, discoverDeadline);
     let onchain: Onchain;
     try {
@@ -1009,6 +1068,8 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
     const board = rankLeaderboard({
       onchain,
       morpho: morpho.enabled ? morpho.points : new Map(),
+      yn: yn.enabled ? yn.points : new Map(),
+      ynBlocked: yn.enabled ? yn.blocked : undefined,
       pendle: pendle.enabled ? pendle.points : new Map(),
       forestRoad: deps.forestRoad,
       venues: deps.venues,
@@ -1023,6 +1084,7 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
         ? {enabled: true, asOfBlock: pendle.asOfBlock.toString(), asOfTimestamp: pendle.asOfTimestamp}
         : {enabled: false},
       morpho: {enabled: morpho.enabled, withheld: morpho.enabled ? morpho.withheld : 0},
+      yn: {enabled: yn.enabled},
       ranked: board.ranked.length,
       rankedPoints: board.rankedPoints.toString(),
       truncated: board.ranked.length > rows.length,

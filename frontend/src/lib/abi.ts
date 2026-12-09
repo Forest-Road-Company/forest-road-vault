@@ -672,3 +672,77 @@ export const REGISTRY_ABI = [
     ],
   },
 ] as const;
+
+/** YieldNetworkVault events and views used for lossless active-share points replay and verification. */
+export const YN_POINTS_ABI = [
+  {
+    type: "event",
+    name: "Deposited",
+    anonymous: false,
+    inputs: [
+      {name: "depositor", type: "address", indexed: true},
+      {name: "usdcIn", type: "uint256", indexed: false},
+      {name: "usdfrMinted", type: "uint256", indexed: false},
+      {name: "sharesOut", type: "uint256", indexed: false},
+    ],
+  },
+  {
+    type: "event",
+    name: "WithdrawalRequested",
+    anonymous: false,
+    inputs: [
+      {name: "owner", type: "address", indexed: true},
+      {name: "queueRequestId", type: "uint256", indexed: true},
+      {name: "shares", type: "uint256", indexed: false},
+    ],
+  },
+  {
+    type: "event",
+    name: "DustWithdrawnAsSUSDfr",
+    anonymous: false,
+    inputs: [
+      {name: "owner", type: "address", indexed: true},
+      {name: "sharesOut", type: "uint256", indexed: false},
+      {name: "surplusSharesSkimmed", type: "uint256", indexed: false},
+    ],
+  },
+  {
+    type: "event",
+    name: "SurplusSharesRetained",
+    anonymous: false,
+    inputs: [
+      {name: "account", type: "address", indexed: true},
+      {name: "surplusUsdfr18", type: "uint256", indexed: false},
+      {name: "surplusShares", type: "uint256", indexed: false},
+      {name: "settlementRate", type: "uint256", indexed: false},
+    ],
+  },
+  {type: "function", name: "usdc", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "usdfr", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "susdfr", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "controller", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "queue", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "compliance", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "reserves", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
+  {type: "function", name: "totalActiveShares", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {
+    type: "function",
+    name: "users",
+    stateMutability: "view",
+    inputs: [{name: "account", type: "address"}],
+    outputs: [
+      {name: "activeShares", type: "uint256"},
+      {name: "activePrincipal18", type: "uint256"},
+      {name: "depositedBasis18", type: "uint256"},
+      {name: "floorFactorPaid", type: "uint256"},
+      {name: "yieldIndexPaid", type: "int256"},
+      {name: "cumReq18", type: "uint256"},
+      {name: "cumActSigned18", type: "int256"},
+      {name: "claimedShortfall18", type: "uint256"},
+      {name: "settledSurplus18", type: "uint256"},
+      {name: "owedUsdcSnapshot", type: "uint256"},
+      {name: "countedUnsettled", type: "bool"},
+      {name: "programSettled", type: "bool"},
+    ],
+  },
+] as const;

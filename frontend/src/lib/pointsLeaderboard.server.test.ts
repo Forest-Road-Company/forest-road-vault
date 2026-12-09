@@ -14,6 +14,7 @@ import {
   ANSWER_STALE_IF_ERROR_MS,
   answerTooLarge,
   LEADERBOARD_TOPICS,
+  leaderboardVenues,
   MAX_SPLITS_PER_RANGE,
   servePointsLeaderboard,
   LeaderboardIntegrityError,
@@ -345,6 +346,30 @@ describe("loadPointsLeaderboard", () => {
     await expect(loadPointsLeaderboard(down)).rejects.toBeInstanceOf(PendlePointsUnavailableError);
   });
 
+  it("includes Yield Network vault points aligned to asOfBlock and excludes blocked/Forest Road wallets identically", async () => {
+    const ynDep = async (_arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint}) => ({
+      enabled: true as const,
+      asOfBlock: targetBlock.number,
+      asOfTimestamp: targetBlock.timestamp,
+      points: new Map<string, bigint>([
+        [DAVE, 400n * E18], // pushes DAVE from 20 -> 420 (#1 overall!)
+        [FR, 50n * E18], // summed into Forest Road line, not ranked
+      ]),
+    });
+    const board = enabled(await loadPointsLeaderboard(deps({yn: ynDep})));
+    expect(board.yn).toEqual({enabled: true});
+    expect(board.rows[0]).toMatchObject({
+      rank: 1,
+      wallet: getAddress(DAVE),
+      points: String(420n * E18),
+      onchain: "0",
+      pendle: "0",
+      morpho: String(20n * E18),
+      yn: String(400n * E18),
+    });
+    expect(board.forestRoad).toEqual({wallets: 1, points: String(1_050n * E18)});
+  });
+
   it("proves the discovery complete: a holder whose event the provider left out fails the answer", async () => {
     // Every event that names ALICE (her mint and a later transfer in) is missing from the answers.
     chain.logs.forEach((log, index) => {
@@ -648,5 +673,95 @@ describe("review fixes", () => {
         }),
       ),
     ).rejects.toThrow(/do not account for the PointsModule's totals/);
+  });
+
+  it("merges Yield Network vault points into rankings and credits cold Morpho elapsed time to the YN budget", async () => {
+    const YN_ONLY = wallet(0x9a01);
+    let clock = 1_000_000;
+    let seenYnArrivedAt: number | undefined;
+    let seenYnTargetBlock: bigint | undefined;
+
+    const board = enabled(
+      await loadPointsLeaderboard(
+        deps({
+          now: () => clock,
+          morpho: async () => {
+            clock += 15_000;
+            return {
+              enabled: true,
+              asOfBlock: chain.finalized,
+              asOfTimestamp: timeOf(chain.finalized),
+              points: new Map(),
+              withheld: 0,
+            };
+          },
+          yn: async (arrivedAt, targetBlock) => {
+            seenYnArrivedAt = arrivedAt;
+            seenYnTargetBlock = targetBlock?.number;
+            return {
+              enabled: true,
+              asOfBlock: targetBlock!.number,
+              asOfTimestamp: targetBlock!.timestamp,
+              points: new Map([[YN_ONLY.toLowerCase(), 777n * E18]]),
+            };
+          },
+        }),
+        1_000_000,
+      ),
+    );
+
+    expect(board.yn).toEqual({enabled: true});
+    expect(seenYnTargetBlock).toBe(chain.finalized);
+    expect(seenYnArrivedAt).toBe(1_015_000);
+    expect(board.rows.find((row) => row.wallet === getAddress(YN_ONLY))).toMatchObject({
+      points: String(777n * E18),
+      onchain: "0",
+      pendle: "0",
+      morpho: "0",
+      yn: String(777n * E18),
+    });
+  });
+
+  it("excludes mainnet YieldNetworkVault via leaderboardVenues, counts pure-YN blocked wallets, and rejects mismatched YN asOfBlock", async () => {
+    const YN_ADDR = getAddress("0xfA44Cfc6A92794855c8212E3C4f173cA7d39B6d7");
+    const YN_BLOCKED = wallet(0x9b01);
+    const venuesOff = leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, true);
+    expect(venuesOff.find((v) => v.key === "yield-network-vault")?.note).toContain("pooled wrapper custody");
+    const venues = leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, true);
+    expect(venues.some((v) => v.key === "yield-network-vault" && v.address === YN_ADDR)).toBe(true);
+    expect(venues.find((v) => v.key === "yield-network-vault")?.note).toContain("credited with Yield Network points");
+    expect(leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, false)).toEqual(POINTS_VENUES);
+
+    const ranked = rankLeaderboard({
+      onchain: {
+        points: new Map([[YN_ADDR.toLowerCase(), 50n * E18]]),
+        blocked: new Set([BLOCKED.toLowerCase()]),
+      },
+      morpho: new Map(),
+      yn: new Map(),
+      ynBlocked: new Set([YN_BLOCKED.toLowerCase(), BLOCKED.toLowerCase()]),
+      pendle: new Map(),
+      forestRoad: [],
+      venues,
+    });
+    // Pre-exemption dust on YieldNetworkVault goes to venues, NEVER ranked as a user.
+    expect(ranked.ranked).toHaveLength(0);
+    expect(ranked.venues.find((v) => v.key === "yield-network-vault")?.points).toBe(50n * E18);
+    // Pure-YN blocked wallet is counted in jurisdictionBlocked without double-counting shared blocked wallets.
+    expect(ranked.jurisdictionBlocked).toBe(2);
+
+    // Mismatched YN asOfBlock fails closed with LeaderboardIntegrityError.
+    await expect(
+      loadPointsLeaderboard(
+        deps({
+          yn: async (_arrivedAt, targetBlock) => ({
+            enabled: true,
+            asOfBlock: targetBlock!.number - 1n,
+            asOfTimestamp: targetBlock!.timestamp,
+            points: new Map(),
+          }),
+        }),
+      ),
+    ).rejects.toThrow(/Yield Network snapshot block does not match/);
   });
 });

@@ -97,10 +97,17 @@ function accrue(p: Position, epochs: readonly RateEpoch[], now: bigint): void {
   p.lastAccrual = now;
 }
 
-/** PointsModule._track: checkpoint, then blend the maturity start by amount. */
+/** PointsModule._track: checkpoint, then blend the maturity start by amount with Stage 2 retainedStart cap. */
 export function track(p: Position, amount: bigint, epochs: readonly RateEpoch[], now: bigint): void {
   accrue(p, epochs, now);
-  p.maturityStart = p.balance === 0n ? now : (p.balance * p.maturityStart + amount * now) / (p.balance + amount);
+  if (p.balance === 0n) {
+    p.maturityStart = now;
+  } else {
+    // Stage 2 PointsModule._track: only age that affects the capped multiplier carries into newly added capital.
+    const retainedStart =
+      now > MATURITY_RAMP && p.maturityStart < now - MATURITY_RAMP ? now - MATURITY_RAMP : p.maturityStart;
+    p.maturityStart = (p.balance * retainedStart + amount * now) / (p.balance + amount);
+  }
   p.balance += amount;
 }
 

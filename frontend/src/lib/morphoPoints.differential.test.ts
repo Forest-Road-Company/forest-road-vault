@@ -83,8 +83,15 @@ class SolidityModel {
     const p = this.position(owner);
     this.accrue(p);
     const now = this.now & U64;
-    p.maturityStart =
-      p.balance === 0n ? now : (chk(chk(p.balance * p.maturityStart) + chk(amount * now)) / chk(p.balance + amount)) & U64;
+    if (p.balance === 0n) {
+      p.maturityStart = now;
+    } else {
+      let retainedStart = p.maturityStart;
+      if (now > RAMP && retainedStart < now - RAMP) {
+        retainedStart = now - RAMP;
+      }
+      p.maturityStart = (chk(chk(p.balance * retainedStart) + chk(amount * now)) / chk(p.balance + amount)) & U64;
+    }
     p.balance = chk(p.balance + amount);
   }
 

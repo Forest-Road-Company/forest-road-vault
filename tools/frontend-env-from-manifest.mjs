@@ -99,6 +99,8 @@ const BSC_CURVE_MAINNET_MANIFEST_SHA256 = "022e15fb02b0bbb32b2f2315f16782a713ad3
 const YN_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "1-yield-network-vault-mainnet.json");
 const YN_APPROVED_MANIFEST_SHA256 = null;
 let pendingMultichainLiveChecks = null;
+let parsedYnFromBlock = null;
+let parsedYnManifestBlock = null;
 
 // CRV-FC-01 / CRV-FC2-12: validate canonical multichain boolean syntax on EVERY build profile (including Sepolia/31337).
 const MULTICHAIN_BOOL_FLAGS = [
@@ -907,6 +909,13 @@ if (verifyBuildEnv && buildChainId === 1) {
   let ynLiveCheck = null;
   const rawYnVaultAddr = process.env.NEXT_PUBLIC_YN_VAULT_ADDRESS;
   const rawYnSylvaAddr = process.env.NEXT_PUBLIC_YN_SYLVA_ADDRESS;
+  const rawYnFromBlock = process.env.YN_VAULT_FROM_BLOCK;
+  if (rawYnFromBlock !== undefined && rawYnFromBlock !== "") {
+    if (rawYnFromBlock !== rawYnFromBlock.trim() || !/^[1-9][0-9]*$/.test(rawYnFromBlock)) {
+      throw new Error("YN_VAULT_FROM_BLOCK must be a positive decimal block number with no leading/trailing whitespace");
+    }
+    parsedYnFromBlock = BigInt(rawYnFromBlock);
+  }
   const hasYnConfig = Boolean(
     flags.NEXT_PUBLIC_YN_VAULT_ENABLED ||
       (rawYnVaultAddr !== undefined && rawYnVaultAddr !== "") ||
@@ -963,12 +972,32 @@ if (verifyBuildEnv && buildChainId === 1) {
     if (rawYnSylvaAddr && (!ynManifest.sylva || ynManifest.sylva !== rawYnSylvaAddr)) {
       throw new Error("NEXT_PUBLIC_YN_SYLVA_ADDRESS does not match the pinned 1-yield-network-vault-mainnet.json manifest");
     }
+    if (ynManifest.deployedAtBlock !== undefined && ynManifest.deployedAtBlock !== null) {
+      const validManifestBlock =
+        (typeof ynManifest.deployedAtBlock === "number" &&
+          Number.isSafeInteger(ynManifest.deployedAtBlock) &&
+          ynManifest.deployedAtBlock > 0) ||
+        (typeof ynManifest.deployedAtBlock === "string" && /^[1-9][0-9]*$/.test(ynManifest.deployedAtBlock));
+      if (!validManifestBlock) {
+        throw new Error(
+          "1-yield-network-vault-mainnet.json has an invalid deployedAtBlock (expected positive integer or decimal string)",
+        );
+      }
+      parsedYnManifestBlock = BigInt(ynManifest.deployedAtBlock);
+      if (parsedYnFromBlock !== null && parsedYnManifestBlock !== parsedYnFromBlock) {
+        throw new Error(
+          `YN_VAULT_FROM_BLOCK (${parsedYnFromBlock}) does not match deployedAtBlock (${ynManifest.deployedAtBlock}) in 1-yield-network-vault-mainnet.json`,
+        );
+      }
+    }
     checkedExtra.push("NEXT_PUBLIC_YN_VAULT_ADDRESS");
     if (rawYnSylvaAddr) checkedExtra.push("NEXT_PUBLIC_YN_SYLVA_ADDRESS");
+    if (parsedYnFromBlock !== null) checkedExtra.push("YN_VAULT_FROM_BLOCK");
     if (flags.NEXT_PUBLIC_YN_VAULT_ENABLED) {
       ynLiveCheck = {
         vault: rawYnVaultAddr,
         expectedCodeHash: ynManifest.vaultCodeHash,
+        fromBlock: parsedYnFromBlock ?? parsedYnManifestBlock,
       };
     }
   }
@@ -1176,6 +1205,27 @@ async function verifyYnVaultMainnetRpc(ethRpcUrl, ynCheck, deployment) {
   if (ynCheck.expectedCodeHash && keccak256(code).toLowerCase() !== ynCheck.expectedCodeHash.toLowerCase()) {
     throw new Error(`YieldNetworkVault runtime bytecode hash at ${ynCheck.vault} does not match pinned manifest`);
   }
+  if (ynCheck.fromBlock !== null && ynCheck.fromBlock !== undefined) {
+    const archiveUrl = process.env.ETHEREUM_ARCHIVE_RPC_URL?.trim() || ethRpcUrl;
+    const beforeHex = `0x${(ynCheck.fromBlock - 1n).toString(16)}`;
+    const atHex = `0x${ynCheck.fromBlock.toString(16)}`;
+    const [codeBefore, codeAt] = await Promise.all([
+      rpcCall(archiveUrl, "eth_getCode", [ynCheck.vault, beforeHex]),
+      rpcCall(archiveUrl, "eth_getCode", [ynCheck.vault, atHex]),
+    ]);
+    const isHexData = (c) => typeof c === "string" && /^0x[0-9a-fA-F]*$/.test(c);
+    const hasCode = (c) => isHexData(c) && !/^0x0*$/i.test(c);
+    if (!isHexData(codeBefore) || !isHexData(codeAt)) {
+      throw new Error(
+        `ETHEREUM_ARCHIVE_RPC_URL returned malformed eth_getCode response while verifying YN_VAULT_FROM_BLOCK (${ynCheck.fromBlock})`,
+      );
+    }
+    if (hasCode(codeBefore) || !hasCode(codeAt)) {
+      throw new Error(
+        `YN_VAULT_FROM_BLOCK (${ynCheck.fromBlock}) is not the exact creation block of YieldNetworkVault (${ynCheck.vault})`,
+      );
+    }
+  }
   const decodeWordAddr = (raw) =>
     typeof raw === "string" && /^0x0{24}[0-9a-fA-F]{40}$/.test(raw) ? `0x${raw.slice(26).toLowerCase()}` : null;
   const expectedBindings = [
@@ -1243,6 +1293,15 @@ async function verifyYnVaultMainnetRpc(ethRpcUrl, ynCheck, deployment) {
     if (typeof trackedRaw !== "string" || !/^0x0{128}$/.test(trackedRaw)) {
       throw new Error(
         `Live PointsModule.trackedBalances(${ynCheck.vault}) is non-zero; run PointsModule.reconcile(${ynCheck.vault}) before mainnet activation`,
+      );
+    }
+    const pointsRaw = await rpcCall(ethRpcUrl, "eth_call", [
+      {to: pointsModule, data: `${toFunctionSelector("pointsOfWallet(address)")}${paddedVault}`},
+      "latest",
+    ]);
+    if (typeof pointsRaw !== "string" || !/^0x0{64}$/.test(pointsRaw)) {
+      throw new Error(
+        `Live PointsModule.pointsOfWallet(${ynCheck.vault}) is non-zero; run PointsModule.retireProtocolCustodyPoints(${ynCheck.vault}) before mainnet activation`,
       );
     }
   }
@@ -1718,6 +1777,16 @@ if (mainnet) {
 if (verifyBuildEnv) {
   if (!mainnet) {
     throw new Error("A mainnet frontend build must use a chain-1 production manifest");
+  }
+  if (parsedYnFromBlock !== null && parsedYnFromBlock < BigInt(deployment.deployedAtBlock)) {
+    throw new Error(
+      `YN_VAULT_FROM_BLOCK (${parsedYnFromBlock}) precedes protocol deployment block (${deployment.deployedAtBlock})`,
+    );
+  }
+  if (parsedYnManifestBlock !== null && parsedYnManifestBlock < BigInt(deployment.deployedAtBlock)) {
+    throw new Error(
+      `1-yield-network-vault-mainnet.json deployedAtBlock (${parsedYnManifestBlock}) precedes protocol deployment block (${deployment.deployedAtBlock})`,
+    );
   }
   let mainnetRpcUrl;
   let archiveRpcUrl;

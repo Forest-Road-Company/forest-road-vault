@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 9 December 2026 Yield Network Vault Off-Chain Points Mirror Sync (`frontend/`, `tools/frontend-env-from-manifest.mjs`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` (`29` changed/new files), `tools/frontend-env-from-manifest.mjs` (`1` file) | `577eb5c9f46f3cf8952c2550e7ba94c78142d455` | Exact allowlisted sync (`--scope frontend`, `UNDECIDED: 0`, `Secret scan: clean`, `570` allowlisted blobs scanned, `0` transformations). Synchronizes the Yield Network Vault (`YieldNetworkVault`) off-chain participation points mirror (`/api/points/yn`, `ynPoints.ts`, `ynPoints.server.ts`, Stage 2 `PointsModule._track` 365-day `retainedStart` cap parity in `morphoPoints.ts`, private Vercel Blob CAS with 16 dedicated tests, leaderboard & `/points` attribution, `YnVaultPointsCard`, `/yn` disclosures, and `YN_VAULT_FROM_BLOCK` / manifest build guards; gated OFF until launch). Private contracts/mobile/keepers/ops remain withheld (`4,284` blocked paths, `0` leaks). |
+
 ## 9 December 2026 Website, Docs & Disclosure Precision Sync (`frontend/`)
 
 | Surface | Private Source Commit | Scope & Transformation |

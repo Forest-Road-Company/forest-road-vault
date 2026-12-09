@@ -137,6 +137,18 @@ describe("the PointsModule share formula", () => {
     expect(p.maturityStart).toBe((3n * SHARE * 1_000n + SHARE * 1_003n) / (4n * SHARE));
   });
 
+  it("caps retainedStart at MATURITY_RAMP on top-ups past 365 days (Stage 2 PointsModule._track parity)", () => {
+    const epochs = [{start: 0n, ratePerUnitDay: WAD}];
+    const p = emptyPosition();
+    const t0 = 1_000n;
+    const tTopUp = t0 + 2n * MATURITY_RAMP;
+    track(p, 100n * SHARE, epochs, t0);
+    track(p, 100n * SHARE, epochs, tTopUp);
+    const expectedRetained = tTopUp - MATURITY_RAMP;
+    expect(p.maturityStart).toBe((expectedRetained + tTopUp) / 2n);
+    expect(tTopUp - p.maturityStart).toBe(MATURITY_RAMP / 2n);
+  });
+
   it("keeps the maturity start on a partial withdrawal, and clamps an over-withdrawal", () => {
     const epochs = [{start: 0n, ratePerUnitDay: WAD}];
     const p = emptyPosition();

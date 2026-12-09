@@ -249,6 +249,33 @@ export function evaluateRpcProxyBuild(
     }
   }
 
+  // Validate optional YN_VAULT_FROM_BLOCK whenever set on mainnet (including pre-staged envs)
+  // so a malformed or pre-protocol block number fails at build time rather than 502-ing at runtime.
+  const rawYnFromBlock = env.YN_VAULT_FROM_BLOCK;
+  if (rawYnFromBlock !== undefined && rawYnFromBlock !== "") {
+    if (rawYnFromBlock !== rawYnFromBlock.trim() || !/^[1-9][0-9]*$/.test(rawYnFromBlock)) {
+      return {
+        enforced,
+        problem:
+          "YN_VAULT_FROM_BLOCK must be a positive decimal block number with no whitespace when set.",
+      };
+    }
+    const rawDeployBlock = env.NEXT_PUBLIC_PROTOCOL_DEPLOYMENT_BLOCK?.trim();
+    if (!rawDeployBlock || !/^[1-9][0-9]*$/.test(rawDeployBlock)) {
+      return {
+        enforced,
+        problem:
+          "NEXT_PUBLIC_PROTOCOL_DEPLOYMENT_BLOCK must be a positive decimal block number when YN_VAULT_FROM_BLOCK is set.",
+      };
+    }
+    if (BigInt(rawYnFromBlock) < BigInt(rawDeployBlock)) {
+      return {
+        enforced,
+        problem: "YN_VAULT_FROM_BLOCK precedes NEXT_PUBLIC_PROTOCOL_DEPLOYMENT_BLOCK.",
+      };
+    }
+  }
+
   return {enforced, problem: null};
 }
 
