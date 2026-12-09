@@ -226,6 +226,29 @@ describe("PointsLeaderboard", () => {
     expect(note.closest("ul")).toBeNull();
   });
 
+  it("renders Yield Network column and bar segment only when yn is enabled", async () => {
+    const {unmount} = renderBoard(
+      board({
+        yn: {enabled: true},
+        rows: [
+          {rank: 1, wallet: wallet(0xb0b), points: String(450n * E18), onchain: String(100n * E18), pendle: String(250n * E18), morpho: "0", yn: String(100n * E18)},
+        ],
+        ranked: 1,
+        rankedPoints: String(450n * E18),
+      }),
+    );
+    await screen.findByText("1 wallet ranked");
+    expect(screen.getByRole("columnheader", {name: "Yield Network"})).toBeInTheDocument();
+    expect(screen.getByText(/Yield Network vault points are computed by Forest Road/)).toBeInTheDocument();
+    const bars = screen.getAllByTestId("leaderboard-bar");
+    expect(bars[0].querySelector<HTMLElement>(".is-yn")?.style.width).toBe("22.22%");
+    unmount();
+
+    renderBoard(board({yn: {enabled: false}}));
+    await screen.findByText("3 wallets ranked");
+    expect(screen.queryByRole("columnheader", {name: "Yield Network"})).not.toBeInTheDocument();
+  });
+
   it("names only the sources the answer includes", async () => {
     renderBoard(board({pendle: {enabled: false}, morpho: {enabled: false, withheld: 0}}));
     await screen.findByText("3 wallets ranked");

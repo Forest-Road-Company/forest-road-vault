@@ -6,7 +6,15 @@ import {EXPLORER_BASE_URL} from "@/config/contracts";
 import {fmtAmount, shortAddress} from "@/lib/format";
 import {useNowSeconds} from "@/components/app/useNowSeconds";
 
-type Row = {rank: number; wallet: `0x${string}`; points: string; onchain: string; pendle: string; morpho: string};
+type Row = {
+  rank: number;
+  wallet: `0x${string}`;
+  points: string;
+  onchain: string;
+  pendle: string;
+  morpho: string;
+  yn?: string;
+};
 
 /** What /api/points/leaderboard answers (lib/pointsLeaderboard.server.ts builds and checks it). */
 export type LeaderboardResponse =
@@ -18,6 +26,7 @@ export type LeaderboardResponse =
       asOfTimestamp: string;
       pendle: {enabled: false} | {enabled: true; asOfBlock: string; asOfTimestamp: number};
       morpho: {enabled: boolean; withheld: number};
+      yn?: {enabled: boolean};
       ranked: number;
       rankedPoints: string;
       truncated: boolean;
@@ -124,9 +133,10 @@ function WalletLink({wallet, explorerBaseUrl}: {wallet: string; explorerBaseUrl:
 
 /**
  * The public points leaderboard: every wallet ranked by its on-chain points plus the points Forest
- * Road computes for sUSDfr and USDfr held through Pendle and Morpho. Forest Road's own wallets and the
- * venue contracts that hold tokens for many people are reported below the table, never ranked. Hidden
- * on a testnet build, where the server answers that it is off.
+ * Road computes for sUSDfr and USDfr held through Pendle, Morpho, and the Yield Network partner
+ * vault. Forest Road's own wallets and the venue contracts that hold tokens for many people are
+ * reported below the table, never ranked. Hidden on a testnet build, where the server answers that
+ * it is off.
  */
 export function PointsLeaderboard({
   endpoint = "/api/points/leaderboard",
@@ -202,9 +212,15 @@ export function PointsLeaderboard({
   const mine = myIndex >= 0 ? data.rows[myIndex] : undefined;
   const visible = data.rows.slice(0, shown);
   const venues = data.venues.filter((venue) => venue.points !== "0");
-  const sources = ["on-chain", data.pendle.enabled ? "Pendle" : null, data.morpho.enabled ? "Morpho" : null].filter(Boolean);
+  const sources = [
+    "on-chain",
+    data.pendle.enabled ? "Pendle" : null,
+    data.morpho.enabled ? "Morpho" : null,
+    data.yn?.enabled ? "Yield Network" : null,
+  ].filter(Boolean);
   const showPendle = data.pendle.enabled;
   const showMorpho = data.morpho.enabled;
+  const showYn = Boolean(data.yn?.enabled);
   const withheld = data.morpho.withheld;
   // The response is integrity-checked in descending order by the server. Keeping this
   // scale anchored to its first row makes every visible bar directly comparable.
@@ -224,6 +240,7 @@ export function PointsLeaderboard({
           <span><i className="is-onchain" /> On-chain</span>
           {showPendle ? <span><i className="is-pendle" /> Pendle</span> : null}
           {showMorpho ? <span><i className="is-morpho" /> Morpho</span> : null}
+          {showYn ? <span><i className="is-yn" /> Yield Network</span> : null}
         </div>
       ) : null}
       {showPendle ? null : (
@@ -275,15 +292,17 @@ export function PointsLeaderboard({
               <tr className="text-left text-ink-faint">
                 <th scope="col" className="py-1.5 pr-3 font-medium">Rank</th>
                 <th scope="col" className="py-1.5 pr-3 font-medium">Wallet</th>
-                <th scope="col" className="py-1.5 pr-3 text-right font-medium">Points</th>
-                <th scope="col" className="hidden py-1.5 pr-3 text-right font-medium md:table-cell">On-chain</th>
-                {showPendle ? <th scope="col" className="hidden py-1.5 pr-3 text-right font-medium md:table-cell">Pendle</th> : null}
-                {showMorpho ? <th scope="col" className="hidden py-1.5 text-right font-medium md:table-cell">Morpho</th> : null}
+                <th scope="col" className="py-1.5 text-right font-medium md:pr-3">Points</th>
+                <th scope="col" className={`hidden py-1.5 ${showPendle || showMorpho || showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>On-chain</th>
+                {showPendle ? <th scope="col" className={`hidden py-1.5 ${showMorpho || showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Pendle</th> : null}
+                {showMorpho ? <th scope="col" className={`hidden py-1.5 ${showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Morpho</th> : null}
+                {showYn ? <th scope="col" className="hidden py-1.5 text-right font-medium whitespace-nowrap md:table-cell">Yield Network</th> : null}
               </tr>
             </thead>
             <tbody>
               {visible.map((row) => {
                 const isMe = row.wallet.toLowerCase() === me;
+                const rowYn = row.yn ?? "0";
                 return (
                   <tr
                     key={row.wallet}
@@ -310,16 +329,20 @@ export function PointsLeaderboard({
                           <i className="is-onchain" style={{width: `${compositionWidth(row.onchain, row.points)}%`}} />
                           {showPendle ? <i className="is-pendle" style={{width: `${compositionWidth(row.pendle, row.points)}%`}} /> : null}
                           {showMorpho ? <i className="is-morpho" style={{width: `${compositionWidth(row.morpho, row.points)}%`}} /> : null}
+                          {showYn ? <i className="is-yn" style={{width: `${compositionWidth(rowYn, row.points)}%`}} /> : null}
                         </span>
                       </span>
                     </td>
-                    <td className="py-1.5 pr-3 text-right font-mono text-ink">{pts(row.points)}</td>
-                    <td className="hidden py-1.5 pr-3 text-right font-mono text-ink-muted md:table-cell">{pts(row.onchain)}</td>
+                    <td className="py-1.5 text-right font-mono text-ink md:pr-3">{pts(row.points)}</td>
+                    <td className={`hidden py-1.5 ${showPendle || showMorpho || showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.onchain)}</td>
                     {showPendle ? (
-                      <td className="hidden py-1.5 pr-3 text-right font-mono text-ink-muted md:table-cell">{pts(row.pendle)}</td>
+                      <td className={`hidden py-1.5 ${showMorpho || showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.pendle)}</td>
                     ) : null}
                     {showMorpho ? (
-                      <td className="hidden py-1.5 text-right font-mono text-ink-muted md:table-cell">{pts(row.morpho)}</td>
+                      <td className={`hidden py-1.5 ${showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.morpho)}</td>
+                    ) : null}
+                    {showYn ? (
+                      <td className="hidden py-1.5 text-right font-mono text-ink-muted md:table-cell">{pts(rowYn)}</td>
                     ) : null}
                   </tr>
                 );
@@ -382,6 +405,9 @@ export function PointsLeaderboard({
         {data.morpho.enabled
           ? " Morpho points are computed by Forest Road from Morpho Blue’s events at the same block."
           : " Morpho points are not included in this answer."}
+        {showYn
+          ? " Yield Network vault points are computed by Forest Road from YieldNetworkVault’s events at the same block under the same sUSDfr share formula."
+          : ""}
         {data.pendle.enabled
           ? ` Pendle points are computed by the Forest Road points site from the markets’ events, as of block ${data.pendle.asOfBlock} (${utc(data.pendle.asOfTimestamp)}).`
           : " Pendle points are not included in this answer."}{" "}

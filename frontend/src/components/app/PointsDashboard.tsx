@@ -2,11 +2,12 @@
 
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {useAccount, useReadContracts} from "wagmi";
-import {CONTRACTS, NETWORK_NAME} from "@/config/contracts";
+import {CONTRACTS, IS_MAINNET, NETWORK_NAME} from "@/config/contracts";
 import {POINTS_ABI, SHARE_DECIMALS} from "@/lib/abi";
 import {fmtAmount} from "@/lib/format";
 import {VERTICALS} from "@/lib/verticals";
 import {EXPECTED_CHAIN} from "@/lib/wagmi";
+import {ynVaultAddress, ynVaultBuildEnabled} from "@/lib/yieldNetworkVault";
 import {ConnectControl} from "@/components/app/ConnectControl";
 import {NetworkBanner} from "@/components/app/NetworkBanner";
 import {PendlePointsCard} from "@/components/app/PendlePointsCard";
@@ -261,6 +262,170 @@ export function MorphoCollateralCard({
   );
 }
 
+type YnPointsResponse =
+  | {ok: true; enabled: false}
+  | {
+      ok: true;
+      enabled: true;
+      activeShares: string;
+      points: string;
+      asOfBlock: string;
+      excluded?: "protocol-exempt" | "jurisdiction-blocked";
+    };
+
+class YnCatchingUpError extends Error {
+  constructor(readonly retryMs: number) {
+    super("Yield Network vault points catching up");
+  }
+}
+
+class YnUnavailableError extends Error {
+  constructor() {
+    super("Yield Network vault points unavailable");
+  }
+}
+
+/**
+ * sUSDfr held inside YieldNetworkVault is custodied by a protocol-exempt wrapper contract so the
+ * contract itself never accrues pooled points on-chain. The server replays YieldNetworkVault's
+ * active-share events through the same PointsModule share formula and reconciles every depositor's
+ * activeShares and totalActiveShares before answering. Hidden until the YN vault is enabled.
+ */
+export function YnVaultPointsCard({wallet}: {wallet: `0x${string}`}) {
+  const {data, error, isError} = useQuery({
+    queryKey: ["yn-vault-points", wallet],
+    queryFn: async ({signal}): Promise<YnPointsResponse> => {
+      const response = await fetch(`/api/points/yn?wallet=${wallet}`, {signal});
+      if (response.status === 503) {
+        throw new YnCatchingUpError(parseRetryAfterMs(response));
+      }
+      if (!response.ok) throw new YnUnavailableError();
+      const raw = (await response.json()) as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new YnUnavailableError();
+      const body = raw as Record<string, unknown>;
+      if (body.ok !== true || typeof body.enabled !== "boolean") throw new YnUnavailableError();
+      if (body.enabled) {
+        if (
+          body.excluded !== undefined &&
+          body.excluded !== "protocol-exempt" &&
+          body.excluded !== "jurisdiction-blocked"
+        ) {
+          throw new YnUnavailableError();
+        }
+        if (typeof body.asOfBlock !== "string" || !/^(0|[1-9][0-9]*)$/.test(body.asOfBlock)) {
+          throw new YnUnavailableError();
+        }
+        if (
+          !body.excluded &&
+          (typeof body.points !== "string" ||
+            !/^(0|[1-9][0-9]*)$/.test(body.points) ||
+            typeof body.activeShares !== "string" ||
+            !/^(0|[1-9][0-9]*)$/.test(body.activeShares))
+        ) {
+          throw new YnUnavailableError();
+        }
+      }
+      return body as YnPointsResponse;
+    },
+    ...POINTS_API_POLL,
+    refetchOnWindowFocus: false,
+    retry: (failureCount, queryError) =>
+      failureCount < 1 &&
+      !(queryError instanceof YnCatchingUpError) &&
+      !(queryError instanceof YnUnavailableError),
+    refetchInterval: (query) => {
+      if (query.state.status === "error" && query.state.error instanceof YnCatchingUpError) {
+        return query.state.error.retryMs;
+      }
+      return POINTS_API_POLL.refetchInterval;
+    },
+  });
+
+  if (data && !data.enabled) return null;
+  if (!isError && !data) return null;
+
+  return (
+    <div className="panel mt-5 p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h3 className="font-display text-[15px] font-semibold tracking-tight text-ink">
+          sUSDfr held in Yield Network Vault
+        </h3>
+        <span className="font-mono text-[11px] text-accent">{maturityRangeLabel(10_000)}</span>
+      </div>
+      {!data?.enabled ? (
+        <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+          {error instanceof YnCatchingUpError
+            ? "Yield Network vault points are catching up with the chain and will appear shortly. No zero balance has been assumed."
+            : "Yield Network vault points are temporarily unavailable. No zero balance has been assumed."}
+        </p>
+      ) : (
+        <>
+          {isError ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-ink-faint" role="status">
+              {data.excluded
+                ? `The latest refresh failed; this status still stands as of block ${data.asOfBlock}.`
+                : `The latest refresh failed; this balance still stands as of block ${data.asOfBlock}.`}
+            </p>
+          ) : null}
+          {data.excluded === "protocol-exempt" ? (
+            <>
+              <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+                This address is a protocol address, so its Yield Network vault position does not accrue points.
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          ) : data.excluded === "jurisdiction-blocked" ? (
+            <>
+              <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+                This address is jurisdiction-blocked, so none of its Yield Network vault position earns points while that status stands.
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="display mt-4 [overflow-wrap:anywhere] text-[clamp(1.5rem,7vw,2rem)] leading-none text-ink">
+                {fmtAmount(BigInt(data.points), 18, 4)}
+              </p>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                points computed from Yield Network vault events
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  Active shares:{" "}
+                  <span className="text-ink-muted">{fmtAmount(BigInt(data.activeShares), SHARE_DECIMALS, 4)} sUSDfr</span>
+                </p>
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          )}
+        </>
+      )}
+      <p className="mt-3 max-w-[80ch] text-[13px] leading-relaxed text-ink-faint">
+        sUSDfr held inside the Yield Network partner vault is custodied by a protocol-exempt wrapper
+        contract, so the on-chain ledger above does not accrue points to the vault contract itself.
+        This card shows the points your active Yield Network sUSDfr shares earn under the same
+        1×→2× formula as sUSDfr held directly in a wallet, computed by Forest Road from
+        YieldNetworkVault&apos;s own events and reconciled against the contract&apos;s live share balances.
+        Shares stop accruing once queued for withdrawal, while previously accrued points remain.
+        They are shown separately from the on-chain total above and included in the public leaderboard.
+        Whether an address is a protocol address or jurisdiction-blocked is read at the block
+        shown and applies to its whole Yield Network history: while that status stands the card shows no
+        points, and if it changes, the full history counts under the new status.
+      </p>
+    </div>
+  );
+}
+
 export function PointsDashboard() {
   const {address, isConnected, chainId} = useAccount();
   const points = CONTRACTS.PointsModule;
@@ -467,6 +632,9 @@ export function PointsDashboard() {
                   : undefined
               }
             />
+          ) : null}
+          {address && IS_MAINNET && ynVaultBuildEnabled() && ynVaultAddress() ? (
+            <YnVaultPointsCard wallet={address} />
           ) : null}
           {address ? <PendlePointsCard wallet={address} /> : null}
 

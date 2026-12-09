@@ -26,11 +26,21 @@ vi.mock("@/lib/pendlePoints.server", () => {
   }
   return {PendlePointsUnavailableError};
 });
+vi.mock("@/lib/ynPoints.server", () => {
+  class YnPointsIntegrityError extends Error {
+    override name = "YnPointsIntegrityError";
+  }
+  class YnPointsNotReadyError extends Error {
+    override name = "YnPointsNotReadyError";
+  }
+  return {YnPointsIntegrityError, YnPointsNotReadyError};
+});
 
 import {GET, maxDuration} from "./route";
 import {LeaderboardIntegrityError, LeaderboardNotReadyError} from "@/lib/pointsLeaderboard.server";
 import {MorphoPointsNotReadyError} from "@/lib/morphoPoints.server";
 import {PendlePointsUnavailableError} from "@/lib/pendlePoints.server";
+import {YnPointsIntegrityError, YnPointsNotReadyError} from "@/lib/ynPoints.server";
 
 const call = (query = "") => GET(new Request(`https://forestroadvault.com/api/points/leaderboard${query}`));
 
@@ -98,6 +108,7 @@ describe("GET /api/points/leaderboard", () => {
   it.each([
     ["the leaderboard is still indexing", new LeaderboardNotReadyError("leaderboard: still indexing participants")],
     ["the Morpho snapshot is catching up", new MorphoPointsNotReadyError("points: rebuilding history after an integrity failure")],
+    ["the Yield Network snapshot is catching up", new YnPointsNotReadyError("yn points: catching up on vault history")],
   ])("answers 503, uncached, while %s", async (_, error) => {
     serve.mockRejectedValue(error);
     const response = await call();
@@ -109,6 +120,7 @@ describe("GET /api/points/leaderboard", () => {
 
   it.each([
     ["an integrity failure", new LeaderboardIntegrityError("leaderboard: the discovered wallets do not account for the PointsModule's totals"), /do not account/],
+    ["a Yield Network integrity failure", new YnPointsIntegrityError("yn points: replayed totalActiveShares disagrees"), /totalActiveShares/],
     ["the points site being down", new PendlePointsUnavailableError("pendle points: the points site did not answer"), /did not answer/],
   ])("answers 502, uncached, on %s, and logs the loader's own static message", async (_, error, message) => {
     serve.mockRejectedValue(error);

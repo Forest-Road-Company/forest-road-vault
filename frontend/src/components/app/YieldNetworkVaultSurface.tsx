@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {createPublicClient, custom, formatUnits, parseAbi, zeroAddress, type Abi} from "viem";
 import {
@@ -2146,8 +2147,13 @@ export function YieldNetworkVaultSurface() {
                       variable target; uncapped, unfloored, and not guaranteed).
                     </li>
                     <li>
-                      Wrapped YN positions are non-transferable, do not earn EOA PointsModule points, and credit losses
-                      remain subject to the 3-layer cascade (Curator → sGROVE → sUSDfr).
+                      Wrapped YN positions are non-transferable; active sUSDfr shares accrue Forest Road participation
+                      points off-chain via vault events (shown on the{" "}
+                      <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                        Points page
+                      </Link>
+                      ) rather than directly on the on-chain PointsModule, and credit losses remain subject to the
+                      3-layer cascade (Curator → sGROVE → sUSDfr).
                     </li>
                     <li>Withdrawals enter canonical RedemptionQueue (irrevocable, 21-day min FIFO cooldown).</li>
                   </ol>
@@ -2799,8 +2805,15 @@ export function YieldNetworkVaultSurface() {
           After Day 90, returns revert strictly to standard variable sUSDfr net performance (~12% net variable target;
           variable, uncapped, unfloored, and not guaranteed). Withdrawals are irrevocable and subject to canonical
           21-day minimum FIFO RedemptionQueue cooldown, epoch idle-liquidity caps, past-due/custody exit freezes, and
-          conservative redemption NAV (ADR-0022). Nothing on this interface characterizes USDfr, sUSDfr, or the Yield
-          Network vault under securities law; legal and KYC perimeter determinations remain counsel&apos;s.
+          conservative redemption NAV (ADR-0022). Active sUSDfr shares held in the Yield Network vault accrue Forest
+          Road participation points under the same 1×→2× 365-day schedule as direct sUSDfr, attributed off-chain to
+          each depositor from vault events on the{" "}
+          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+            Points page
+          </Link>{" "}
+          (points are not a token and carry no promise of value or
+          conversion). Nothing on this interface characterizes USDfr, sUSDfr, or the Yield Network vault under
+          securities law; legal and KYC perimeter determinations remain counsel&apos;s.
         </p>
       </div>
     </div>

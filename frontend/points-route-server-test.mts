@@ -36,8 +36,8 @@ const skip = built ? false : "no production build at .next/BUILD_ID: run `npm ru
 const CANONICAL = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
 /** The same hex with every letter's case flipped: a mixed-case spelling whose checksum is wrong. */
 const WRONG_CHECKSUM = "0x5AaEB6053f3e94c9B9a09F33669435e7eF1bEaED";
-/** Both wallet routes follow the same canonical-URL rules (MORPHO-17), so both are pinned here. */
-const ROUTES = ["/api/points/morpho", "/api/points/pendle"] as const;
+/** All three wallet points routes follow the same canonical-URL rules (MORPHO-17), so all are pinned here. */
+const ROUTES = ["/api/points/morpho", "/api/points/pendle", "/api/points/yn"] as const;
 const canonicalPath = (route: string) => `${route}?wallet=${CANONICAL}`;
 const CANONICAL_PATH = canonicalPath(ROUTES[0]);
 const DISABLED = {ok: true, enabled: false};
@@ -107,6 +107,8 @@ before(async () => {
         MORPHO_SUSDFR_MARKET_ID: "",
         MORPHO_SUSDFR_MARKET_FROM_BLOCK: "",
         MORPHO_SUSDFR_ORACLE: "",
+        NEXT_PUBLIC_YN_VAULT_ENABLED: "",
+        NEXT_PUBLIC_YN_VAULT_ADDRESS: "",
         // next.config.ts refuses VERCEL=1 without a commit SHA; a pulled .env file must not set it.
         VERCEL: "",
       },

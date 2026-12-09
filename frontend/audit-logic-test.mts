@@ -1282,6 +1282,32 @@ check("logs: zero chunk size is rejected", rejectedBadChunk);
         validBuildGuard.stdout.includes("matches its independent approvals"),
       validBuildGuard.stderr,
     );
+    const validYnFromBlock = runBuildGuard({
+      YN_VAULT_FROM_BLOCK: String(manifest.deployedAtBlock + 100),
+    });
+    check(
+      "mainnet build: a valid pre-staged YN_VAULT_FROM_BLOCK passes without TDZ error",
+      validYnFromBlock.status === 0,
+      validYnFromBlock.stderr,
+    );
+    const preDeployYnFromBlock = runBuildGuard({
+      YN_VAULT_FROM_BLOCK: String(manifest.deployedAtBlock - 1),
+    });
+    check(
+      "mainnet build: YN_VAULT_FROM_BLOCK preceding protocol deployment block is rejected",
+      preDeployYnFromBlock.status !== 0 &&
+        preDeployYnFromBlock.stderr.includes("precedes protocol deployment block"),
+      preDeployYnFromBlock.stderr,
+    );
+    const badYnFromBlock = runBuildGuard({
+      YN_VAULT_FROM_BLOCK: ` ${manifest.deployedAtBlock + 100} `,
+    });
+    check(
+      "mainnet build: whitespace-padded YN_VAULT_FROM_BLOCK is rejected",
+      badYnFromBlock.status !== 0 &&
+        badYnFromBlock.stderr.includes("positive decimal block number"),
+      badYnFromBlock.stderr,
+    );
     const substitutedBuildAddress = runBuildGuard({
       NEXT_PUBLIC_USDFR_ADDRESS: addr(999),
     });

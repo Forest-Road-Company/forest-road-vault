@@ -6,13 +6,14 @@ import {
   LeaderboardNotReadyError,
   servePointsLeaderboard,
 } from "@/lib/pointsLeaderboard.server";
+import {YnPointsIntegrityError, YnPointsNotReadyError} from "@/lib/ynPoints.server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 /**
- * As /api/points/morpho: the participant discovery and the Morpho snapshot each start no chunk more
- * than 20 seconds after the request arrived, apart from the first of each scan, and the rest is a few
- * batched reads and one 20-second upstream request made alongside them.
+ * As /api/points/morpho: the participant discovery, Morpho snapshot, and Yield Network snapshot
+ * each start no chunk more than 20 seconds after the request arrived, apart from the first of each
+ * scan, and the rest is a few batched reads and one 20-second upstream request made alongside them.
  */
 export const maxDuration = 120;
 
@@ -23,6 +24,8 @@ function describe(error: unknown): string {
     error instanceof LeaderboardNotReadyError ||
     error instanceof MorphoPointsIntegrityError ||
     error instanceof MorphoPointsNotReadyError ||
+    error instanceof YnPointsIntegrityError ||
+    error instanceof YnPointsNotReadyError ||
     error instanceof PendlePointsUnavailableError;
   const detail = known ? `: ${(error as Error).message}` : "";
   return `${error instanceof Error ? error.name : "UnknownError"}${detail}`;
@@ -76,7 +79,10 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error(`points.leaderboard failed: ${describe(error)}`);
-    const catchingUp = error instanceof LeaderboardNotReadyError || error instanceof MorphoPointsNotReadyError;
+    const catchingUp =
+      error instanceof LeaderboardNotReadyError ||
+      error instanceof MorphoPointsNotReadyError ||
+      error instanceof YnPointsNotReadyError;
     return Response.json(
       {
         ok: false,

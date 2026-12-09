@@ -35,6 +35,7 @@ import {
   VAULT_POINTS_ABI,
   WATERFALL_ABI,
   WATERFALL_HISTORY_ABI,
+  YN_POINTS_ABI,
 } from "./src/lib/abi.ts";
 
 type AbiParameter = {
@@ -192,6 +193,11 @@ checkAbi(
   "CollateralRegistry",
   REGISTRY_ABI,
   artifactAbi("CollateralRegistry", "CollateralRegistry"),
+);
+checkAbi(
+  "YieldNetworkVault points mirror",
+  YN_POINTS_ABI,
+  artifactAbi("YieldNetworkVault", "YieldNetworkVault"),
 );
 
 const writeFlow = source("./src/components/app/useWriteFlow.ts");
