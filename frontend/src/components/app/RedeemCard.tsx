@@ -220,6 +220,18 @@ function EthereumRedeemCard({
   const {data: isSettling, refetch: refetchIsSettling} = useReadContract({
     address: queue, abi: QUEUE_ABI, functionName: "isSettling", query: {enabled: active, ...QUEUE_POLL},
   });
+  const {data: settlementBudgetRemaining, refetch: refetchSettlementBudget} = useReadContract({
+    address: queue,
+    abi: QUEUE_ABI,
+    functionName: "settlementBudgetRemaining",
+    query: {enabled: active && isSettling === true, ...QUEUE_POLL},
+  });
+  const {data: availableLiquidity, refetch: refetchAvailableLiquidity} = useReadContract({
+    address: queue,
+    abi: QUEUE_ABI,
+    functionName: "availableLiquidity",
+    query: {enabled: active && mode === "queue", ...QUEUE_POLL},
+  });
   const {data: totalRequests, refetch: refetchTotalRequests} = useReadContract({
     address: queue, abi: QUEUE_ABI, functionName: "totalRequests", query: {enabled: active, ...QUEUE_POLL},
   });
@@ -364,6 +376,8 @@ function EthereumRedeemCard({
     queueLogRefetchRef.current = () => {
       void refetchEpochEndsAt();
       void refetchIsSettling();
+      void refetchSettlementBudget();
+      void refetchAvailableLiquidity();
       void refetchTotalRequests();
       void refetchRedeemCooldown();
       void refetchScanned();
@@ -371,11 +385,13 @@ function EthereumRedeemCard({
     };
   }, [
     lookupId,
+    refetchAvailableLiquidity,
     refetchEpochEndsAt,
     refetchIsSettling,
     refetchLookedUpRequest,
     refetchRedeemCooldown,
     refetchScanned,
+    refetchSettlementBudget,
     refetchTotalRequests,
   ]);
   const onQueueLogs = useCallback(() => {
@@ -607,6 +623,24 @@ function EthereumRedeemCard({
             )}
             {isSettling && unresolvedPastDueExposure === 0n && reserveLossExitsLocked === false ? <span className="ml-2 text-warn">settling now</span> : null}
           </p>
+          {isSettling === true && unresolvedPastDueExposure === 0n && reserveLossExitsLocked === false ? (
+            <p>
+              Remaining epoch budget:{" "}
+              <span className="text-ink-muted">
+                {settlementBudgetRemaining !== undefined
+                  ? `${fmtAmount(settlementBudgetRemaining, 18, 2)} USDfr`
+                  : "–"}
+              </span>
+              {availableLiquidity !== undefined ? (
+                <>
+                  {" "}· Current epoch liquidity cap:{" "}
+                  <span className="text-ink-muted">
+                    {fmtAmount(availableLiquidity, 18, 2)} USDfr
+                  </span>
+                </>
+              ) : null}
+            </p>
+          ) : null}
           <p>
             The heartbeat is not your exit date. FIFO order and available liquidity may extend
             the wait after your cooldown completes.
@@ -680,7 +714,7 @@ function EthereumRedeemCard({
               {fmtAmount(instantQuote.usdcOut, 6, 6)} {STABLE_SYMBOL}
             </span>{" "}
             for {fmtAmount(instantQuote.usdfrIn, 18, 6)} USDfr
-            {instantSubPar ? " (pro-rata below 1:1 par)" : " (1:1 par)"}
+            {instantSubPar ? " (undrawn floor below 1:1 par)" : " (1:1 par)"}
           </p>
         ) : instantQuote !== null ? (
           <p role="status" className="mt-2 font-mono text-[11px] text-warn">
@@ -710,9 +744,12 @@ function EthereumRedeemCard({
           />
           <span>
             <strong className="font-semibold text-warn">Sub-par redemption quote.</strong>{" "}
-            Recognized backing is below 1:1, so this redemption settles pro-rata at{" "}
-            {fmtAmount(instantQuote.usdcOut, 6, 6)} {STABLE_SYMBOL} (slippage-protected minimum). I
-            understand and want to submit at this quoted output.
+            Recognized backing is below 1:1. The preview quotes an undrawn conservative lower
+            bound of {fmtAmount(instantQuote.usdcOut, 6, 6)} {STABLE_SYMBOL} (submitted as your
+            slippage-protected <span className="font-mono">minUsdcOut</span>); actual settlement
+            may pay more — up to 1:1 par — if available junior protection is drawn on-chain,
+            subject to eligibility and idle liquidity. I understand and want to submit with this
+            minimum output.
           </span>
         </label>
       ) : null}

@@ -36,7 +36,7 @@ const facts = [
   {
     value: "5× → 10×",
     label: "points multiple",
-    note: "the curator source multiple, maturing over 365 days; bounded and governance-tunable",
+    note: "curator source multiple (governance-tunable within bounds), scaling over the fixed 365-day maturity ramp; pauses during a class-loss freeze until reconciled",
   },
   {
     value: "3 months",
@@ -57,7 +57,7 @@ const role = [
   },
   {
     title: "It cannot leave from under a live book",
-    body: "Withdrawals are capped at the headroom above live exposure and freeze while any default in the class is unresolved or any custody incident is open. The rules are on chain and the same for every curator, including Forest Road.",
+    body: "Withdrawals are capped at each class's on-chain headroom above requiredFirstLoss = max(min(exposure, firstLossTarget), declared defaulted + past-due exposure) (failing closed if the credit book is unreadable) and freeze while any class default freeze or reserve custody incident is open. Resolving a borrower workout does not automatically clear a class default freeze: each freeze increment requires a separate timelocked governance liftDefaultFreeze call. The rules are on chain and the same for every curator, including Forest Road.",
   },
   {
     title: "Forest Road is the anchor curator",
@@ -80,7 +80,7 @@ const steps = [
   },
   {
     label: "Subscription",
-    body: "Ethereum-native curators post USDfr into the CuratorModule, which is live, from this page once governance has approved their wallet for a class. Solana-native curators will subscribe on this page through a dedicated vault program (currently in devnet preview) that records principal, commitment and notice on chain and pays under the agreement; Corrovera completed an external review and two re-verifications on 20 September 2026, and specialist Solana review, counsel, and mainnet multisig gates remain required before taking any mainnet deposit.",
+    body: "Ethereum-native curators post USDfr into the CuratorModule, which is live, from this page once governance has approved their wallet for a class. Solana-native curators will subscribe on this page through a dedicated vault program (currently in devnet preview — not mainnet) that records principal, commitment and notice on chain and pays under the agreement; revoking wallet approval blocks new deposits only, while existing committed principal remains subject to treasury draws, separate coupon holds, and undrawn-principal and vault-cash withdrawal limits. Corrovera completed an external review and two re-verifications on 20 September 2026, and specialist Solana review, counsel, and mainnet multisig gates remain required before taking any mainnet deposit.",
   },
 ];
 
@@ -143,23 +143,31 @@ export default function CuratorsPage() {
           <div className="flex-1">
             <p className="max-w-[64ch] text-[14.5px] leading-relaxed text-ink-muted">
               Points track sustained participation. sUSDfr stakers already receive the
-              protocol&apos;s variable yield, so their points start at the 1× base and mature to
+              protocol&apos;s variable yield, so their points use a fixed 1× base weight maturing to
               2×. USDfr holders forgo that yield and earn 3× to 6× in lieu of it. Curator
               first-loss capital, which absorbs the very first dollar of any loss, earns the
-              most: <span className="text-ink">5× today, maturing to 10× over 365 days</span>.
-              All three multiples are bounded and governance-tunable; changes apply going
-              forward, never retroactively.
+              most: <span className="text-ink">5× today, maturing to 10× over the fixed 365-day ramp</span>.
+              In the on-chain PointsModule, the base accrual rate (<code className="font-mono text-[13px]">rate</code>),
+              USDfr multiple (<code className="font-mono text-[13px]">usdfrMult</code>), and curator multiple
+              (<code className="font-mono text-[13px]">curatorMult</code>) are bounded and governance-tunable
+              going forward (never retroactively); sUSDfr&apos;s 1× relative weight and the 365-day maturity
+              ramp are fixed constants.
             </p>
             <p className="mt-4 max-w-[64ch] text-[14.5px] leading-relaxed text-ink-muted">
               Points represent live first-loss capital, not the amount originally posted: when a
-              class absorbs a loss, the affected positions freeze at the loss and resume on what
-              remains. Points are not a token, not a promise of one, and not an implied return;
-              any future utility is discretionary and subject to counsel review.
+              class absorbs a loss, surviving curator positions in that class freeze accrual at the
+              loss—permanently forfeiting points during the frozen interval—until a permissionless
+              reconciliation call resumes accrual on what remains. Points are not a token, not a
+              promise of one, and not an implied return; any future utility is discretionary and
+              subject to counsel review.
             </p>
             <div className="mt-8">
               <HighlightBox title="Where the numbers come from">
-                The multiples and the maturity ramp are parameters of the on-chain PointsModule,
-                described on the{" "}
+                The governance-tunable parameters (<code className="font-mono text-[13px]">rate</code>,{" "}
+                <code className="font-mono text-[13px]">usdfrMult</code>,{" "}
+                <code className="font-mono text-[13px]">curatorMult</code>) and fixed constants
+                (sUSDfr 1× relative weight and the 365-day maturity ramp) are enforced by the on-chain
+                PointsModule, described on the{" "}
                 <Link href="/points" className="text-accent underline-offset-4 hover:underline">
                   Points
                 </Link>{" "}

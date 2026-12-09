@@ -13,12 +13,19 @@ export interface BscStatusReader {
   logs(chain:BridgeChain,address:Address,from:bigint,to:bigint,guid:Hex,composeTarget?:Address):Promise<readonly BridgeLog[]>;
 }
 export type BscStatusInput={binding:Hex;account:Address;asset:BscAsset;sourceHash:Hex;calldataHash:Hex;ethereumCursor:bigint;bscCursor:bigint;composeHash?:Hex};
-export type BscBuyProgress={phase:"source-pending"|"source-confirming"|"source-reverted"|"awaiting-verification"|"awaiting-receive"|"awaiting-compose"|"retryable"|"return-pending"|"refund-pending"|"frozen"|"hold-resolved"|"received"|"refunded";ethereumCursor:bigint;bscCursor:bigint;sourceGuid?:Hex;returnGuid?:Hex;composeHash?:Hex;destinationHash?:Hex;amount?:bigint;asset?:BscAsset|"sUSDfr";reset?:boolean};
+/**
+ * Bounded BSC purchase progress snapshot.
+ * `ethereumCursor` and `bscCursor` are internal log-scan pagination cursors;
+ * `composeBlock` and `destinationBlock` report the exact verified canonical receipt block numbers (D042 / XCH-06).
+ */
+export type BscBuyProgress={phase:"source-pending"|"source-confirming"|"source-reverted"|"awaiting-verification"|"awaiting-receive"|"awaiting-compose"|"retryable"|"return-pending"|"refund-pending"|"frozen"|"hold-resolved"|"received"|"refunded";ethereumCursor:bigint;bscCursor:bigint;sourceGuid?:Hex;returnGuid?:Hex;composeHash?:Hex;composeBlock?:bigint;destinationHash?:Hex;destinationBlock?:bigint;amount?:bigint;asset?:BscAsset|"sUSDfr";reset?:boolean};
 export function parseBuyProgress(value:unknown):BscBuyProgress{
   if(!value || typeof value!=="object")throw new Error("Invalid bridge progress.");const v=value as Record<string,unknown>;
   if(typeof v.phase!=="string" || !["source-pending","source-confirming","source-reverted","awaiting-verification","awaiting-receive","awaiting-compose","retryable","return-pending","refund-pending","frozen","hold-resolved","received","refunded"].includes(v.phase))throw new Error("Invalid bridge progress state.");
   const p:BscBuyProgress={phase:v.phase as BscBuyProgress["phase"],ethereumCursor:uint(v.ethereumCursor,"Ethereum cursor",64),bscCursor:uint(v.bscCursor,"BSC cursor",64)};
   for(const k of ["sourceGuid","returnGuid","composeHash","destinationHash"] as const)if(v[k]!==undefined)p[k]=hash(v[k]);
+  if(v.composeBlock!==undefined)p.composeBlock=uint(v.composeBlock,"compose block",64);
+  if(v.destinationBlock!==undefined)p.destinationBlock=uint(v.destinationBlock,"destination block",64);
   if(v.amount!==undefined)p.amount=uint(v.amount,"destination amount");
   if(v.asset!==undefined){if(!["USDC","USDT","sUSDfr"].includes(String(v.asset)))throw new Error("Invalid destination asset.");p.asset=v.asset as BscAsset|"sUSDfr";}
   if(v.reset!==undefined){if(typeof v.reset!=="boolean")throw new Error("Invalid progress reset.");p.reset=v.reset;}
@@ -113,17 +120,17 @@ export async function trackBscBuy(b:BridgeBindings,i:BscStatusInput,r:BscStatusR
   if(compose.status!=="success")throw new Error("The compose receipt did not succeed.");
   const outcomes=compose.logs.filter(l=>same(l.address,composer) && !l.removed).map(l=>decode(l,COMPOSER_EVENTS)).filter(l=>l?.args.guid===guid);
   const resolved=outcomes.find(l=>l?.eventName==="FrozenResolved");
-  if(resolved)return {phase:"hold-resolved",...base,sourceGuid:guid,composeHash:compose.transactionHash};
+  if(resolved)return {phase:"hold-resolved",...base,sourceGuid:guid,composeHash:compose.transactionHash,composeBlock:compose.blockNumber};
   const frozen=outcomes.find(l=>l?.eventName==="Frozen");
   if(frozen){
     const scan=range(i.ethereumCursor>compose.blockNumber?i.ethereumCursor:compose.blockNumber+1n,BigInt(b.ethereumStartBlock),eh-14n);
     if(scan){
       const future=await r.logs(bridge.ethereumChain,composer,...scan,guid);
       const resolution=future.find(l=>!l.removed && decode(l,COMPOSER_EVENTS)?.eventName==="FrozenResolved" && decode(l,COMPOSER_EVENTS)?.args.guid===guid);
-      if(resolution){const receipt=await r.receipt(bridge.ethereumChain,resolution.transactionHash);if(!receipt || receipt.status!=="success" || receipt.blockHash!==resolution.blockHash || !receipt.logs.some(l=>same(l.address,composer) && !l.removed && decode(l,COMPOSER_EVENTS)?.eventName==="FrozenResolved" && decode(l,COMPOSER_EVENTS)?.args.guid===guid))throw new Error("Hold resolution is not canonical.");return {phase:"hold-resolved",...base,sourceGuid:guid,composeHash:receipt.transactionHash};}
+      if(resolution){const receipt=await r.receipt(bridge.ethereumChain,resolution.transactionHash);if(!receipt || receipt.status!=="success" || receipt.blockHash!==resolution.blockHash || !receipt.logs.some(l=>same(l.address,composer) && !l.removed && decode(l,COMPOSER_EVENTS)?.eventName==="FrozenResolved" && decode(l,COMPOSER_EVENTS)?.args.guid===guid))throw new Error("Hold resolution is not canonical.");return {phase:"hold-resolved",...base,sourceGuid:guid,composeHash:receipt.transactionHash,composeBlock:receipt.blockNumber};}
       base.ethereumCursor=scan[1]+1n;
     }
-    return {phase:"frozen",...base,sourceGuid:guid,composeHash:compose.transactionHash};
+    return {phase:"frozen",...base,sourceGuid:guid,composeHash:compose.transactionHash,composeBlock:compose.blockNumber};
   }
   const result=outcomes.find(l=>l?.eventName==="SharesDelivered" || l?.eventName==="Refunded");
   if(!result || (result.eventName!=="SharesDelivered" && result.eventName!=="Refunded"))throw new Error("The compose receipt has no valid purchase outcome.");
@@ -145,7 +152,7 @@ export async function trackBscBuy(b:BridgeBindings,i:BscStatusInput,r:BscStatusR
   const send=returnSent[0];
   if(returnSent.length!==1 || send?.eventName!=="OFTSent" || send.args.amountReceivedLD<=0n || send.args.amountSentLD!==(result.eventName==="SharesDelivered"?result.args.sharesSent:result.args.amountLD) || (delivered && send.args.amountReceivedLD!==send.args.amountSentLD))throw new Error("The compose has no matching return-send receipt.");
   if(!delivered)expected=send.args.amountReceivedLD*bridge.sourceDust;
-  const progress={...base,sourceGuid:guid,returnGuid,composeHash:compose.transactionHash};
+  const progress={...base,sourceGuid:guid,returnGuid,composeHash:compose.transactionHash,composeBlock:compose.blockNumber};
   const scan=range(i.bscCursor>source.blockNumber?i.bscCursor:source.blockNumber,BigInt(b.bscStartBlock),sh-19n);
   if(scan){
     const logs=await r.logs(bridge.bscChain,delivered?b.oft:asset.pool,...scan,returnGuid);
@@ -160,7 +167,7 @@ export async function trackBscBuy(b:BridgeBindings,i:BscStatusInput,r:BscStatusR
         return !l.removed && same(l.address,delivered?b.oft:asset.pool) && credit?.eventName==="OFTReceived" && credit.args.guid===returnGuid && credit.args.srcEid===bridge.ethereumEid && same(credit.args.toAddress,i.account) && credit.args.amountReceivedLD===d.args.amountReceivedLD;
       });
       if(!inReceipt)throw new Error("Destination receipt does not contain the proven credit.");
-      return {phase:delivered?"received":"refunded",...progress,destinationHash:log.transactionHash,amount:d.args.amountReceivedLD,asset:delivered?"sUSDfr":i.asset};
+      return {phase:delivered?"received":"refunded",...progress,destinationHash:log.transactionHash,destinationBlock:receipt.blockNumber,amount:d.args.amountReceivedLD,asset:delivered?"sUSDfr":i.asset};
     }
     progress.bscCursor=scan[1]+1n;
   }

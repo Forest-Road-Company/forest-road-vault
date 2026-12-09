@@ -1,8 +1,8 @@
-import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SiteNav} from "@/components/site/SiteNav";
 import {HeroLiveStats} from "@/components/site/HeroLiveStats";
-import {resetLiveYieldClientCacheForTests} from "@/components/site/useLiveYield";
+import {resetLiveYieldClientCacheForTests, useLiveYield} from "@/components/site/useLiveYield";
 
 vi.mock("next/navigation", () => ({
   useSelectedLayoutSegment: () => null,
@@ -68,5 +68,149 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
     fireEvent.click(screen.getByRole("button", {name: "Open menu"}));
     expect(screen.getByText("Current sUSDfr APY")).toBeInTheDocument();
     expect(screen.getByText(/Variable net APY/)).toBeInTheDocument();
+  });
+
+  it("WEB-02: switches from green Current to amber Stale with asOf UTC timestamp after 200 followed by 502 refresh", async () => {
+    vi.useFakeTimers({shouldAdvanceTime: true});
+    try {
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ok: false, error: "rpc_unavailable"}), {
+            status: 502,
+            headers: {"content-type": "application/json"},
+          }),
+        );
+
+      const {container} = render(
+        <>
+          <SiteNav />
+          <HeroLiveStats />
+        </>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getAllByText("8.49%").length).toBeGreaterThanOrEqual(4);
+      });
+      // Initial fresh load shows Current state and green indicator
+      expect(screen.getByText(/Current net APY/)).toBeInTheDocument();
+      expect(container.querySelector(".bg-ok")).not.toBeNull();
+      expect(container.querySelector(".bg-warn")).toBeNull();
+
+      // Advance past 120s poll interval so refresh runs and receives 502
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(121_000);
+      });
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      });
+
+      // Green "Current" state clears and amber stale state + asOf timestamp render
+      await waitFor(() => {
+        expect(screen.queryByText(/^Current net APY/)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/Stale/i).length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText(/2026-11-29 14:00 UTC/).length).toBeGreaterThanOrEqual(1);
+      });
+      expect(container.querySelector(".bg-ok")).toBeNull();
+      expect(container.querySelector(".bg-warn")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("WEB-02: renders stale indicator immediately when /api/yield returns stale: true", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: true}), {
+        status: 200,
+        headers: {"content-type": "application/json"},
+      }),
+    );
+
+    const {container} = render(
+      <>
+        <SiteNav />
+        <HeroLiveStats />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Stale/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(/2026-11-29 14:00 UTC/).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(container.querySelector(".bg-ok")).toBeNull();
+    expect(container.querySelector(".bg-warn")).not.toBeNull();
+  });
+
+  it("M-02: detects CDN stale-if-error responses via HTTP Age header (Age: 240 with JSON stale: false) and clears green Current state", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+        status: 200,
+        headers: {"content-type": "application/json", age: "240"},
+      }),
+    );
+
+    const {container} = render(
+      <>
+        <SiteNav />
+        <HeroLiveStats />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Stale/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(/2026-11-29 14:00 UTC/).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByText(/^Current net APY/)).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-ok")).toBeNull();
+    expect(container.querySelector(".bg-warn")).not.toBeNull();
+  });
+
+  it("M-02: transitions background-opened tab out of loading into unavailable when first visible fetch fails", async () => {
+    let visibility: DocumentVisibilityState = "hidden";
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ok: false, error: "rpc_unavailable"}), {
+        status: 502,
+        headers: {"content-type": "application/json"},
+      }),
+    );
+
+    function Probe() {
+      const state = useLiveYield();
+      return (
+        <div>
+          <span data-testid="phase">{state.phase}</span>
+          <span data-testid="err">{state.lastErrorAt === null ? "none" : "set"}</span>
+        </div>
+      );
+    }
+
+    try {
+      render(<Probe />);
+      // While opened in background tab, no fetch is issued and phase remains loading
+      expect(screen.getByTestId("phase")).toHaveTextContent("loading");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Tab becomes visible -> visibilitychange triggers fetchLiveYieldOnce -> 502 -> MUST transition to "unavailable"!
+      visibility = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("phase")).toHaveTextContent("unavailable");
+        expect(screen.getByTestId("err")).toHaveTextContent("set");
+      });
+    } finally {
+      visSpy.mockRestore();
+    }
   });
 });

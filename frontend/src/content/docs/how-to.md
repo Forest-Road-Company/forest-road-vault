@@ -22,8 +22,13 @@ You need:
 
 - **An Ethereum wallet.** A browser-extension wallet, or a mobile wallet connected through
   WalletConnect.
-- **ETH for gas.** Minting, staking and requesting a redemption each take two transactions: an
-  approval that lets the contract move exactly the amount you entered, then the action itself.
+- **ETH for gas.** Minting, staking and requesting a redemption request an ERC-20 approval
+  transaction only when your current allowance for that contract is below the amount you entered
+  (approving the entered amount, then submitting the action itself). If your wallet already holds a
+  sufficient standing allowance, the app skips the approval step and submits the action directly,
+  debiting only the entered amount without reducing any larger pre-existing allowance. You can
+  inspect or revoke standing ERC-20 allowances at any time in your wallet or block explorer's token
+  approval tool.
 - **The configured USDC asset or USDfr.** Production uses canonical USDC; the Sepolia preview uses
   tUSDC. A KYC-verified address can mint USDfr, while the production app also exposes the
   third-party Uniswap route described below.
@@ -65,22 +70,24 @@ eligibility restrictions and agreements presented during onboarding.
 The **Get USDfr** card opens with two tabs: **Buy** (default, open to any eligible address) and
 **Mint 1:1** (KYC-verified addresses).
 
-**Buy through Uniswap (any address).** On Ethereum mainnet, the **Buy** tab quotes and routes
-USDC → USDfr directly through the USDfr/USDC Uniswap v4 pool
+**Buy through Uniswap (any non-blocked address, subject to token pause).** On Ethereum mainnet, the
+**Buy** tab quotes and routes USDC → USDfr directly through the USDfr/USDC Uniswap v4 pool
 ([view pool on Uniswap](https://app.uniswap.org/explore/pools/ethereum/0x72ef9130b1c7bd2daa49405e618b7ad27eb90e03c893629ba1d28a4562fc7b55)).
-Uniswap is independent of Forest Road. The pool's price is set by the market and can differ from
+Uniswap is independent of Forest Road; USDfr transfer screening (sanctions/jurisdiction blocklist)
+and any emergency token pause still apply. The pool's price is set by the market and can differ from
 1:1, so check the quote, price warning and slippage setting before signing. The pool ID and router
 addresses are on the [deployed-addresses page](/docs/addresses).
 
 **Mint 1:1 with USDC (KYC-verified addresses).** Switch to **Mint 1:1** inside **Get USDfr**, enter
-a USDC amount, press **Approve USDC** and confirm in your wallet, then press **Mint USDfr**. You
-receive USDfr 1:1. Every mint is checked on-chain so that USDfr supply can never exceed its backing.
+a USDC amount, approve USDC if your existing allowance is below that amount, then press
+**Mint USDfr**. You receive USDfr 1:1. Every mint is checked on-chain so that USDfr supply can
+never exceed its backing.
 
 ## 4. Stake USDfr for yield
 
-In **Stake**, enter a USDfr amount, press **Approve USDfr**, then press **Stake**.
-The card shows the current exchange rate and how much sUSDfr you will receive. Staking needs no
-KYC.
+In **Stake**, enter a USDfr amount, approve USDfr if your existing allowance is below that amount,
+then press **Stake**. The card shows the current exchange rate and how much sUSDfr you will
+receive. Staking needs no KYC.
 
 - Contractually accrued interest is recognized continuously before the cash arrives.
 - The protocol takes 10% of the interest each facility earns. The vault then charges a 10%
@@ -95,17 +102,30 @@ KYC.
 
 ### sUSDfr to USDfr: the redemption queue
 
-There is no instant unstake: the protocol's only way to redeem sUSDfr is the redemption queue below.
-**Any address** can instead sell sUSDfr for USDC on a third-party Uniswap pool, without the queue
-(see **Sell sUSDfr on Uniswap** below).
+There is no instant unstake: the protocol's only way to redeem sUSDfr is the redemption queue
+below, which settles and pays out in **USDfr** (converting claimed USDfr to **USDC** via
+`MintRedeemController` is a separate, KYC-gated step described under **USDfr to USDC**). **Any
+non-blocked address (subject to token pause)** can instead sell sUSDfr for USDC on a third-party
+Uniswap pool, without the queue (see **Sell sUSDfr on Uniswap** below).
 
-1. In **Redeem**, choose **sUSDfr** and enter the amount. The minimum request is worth 1 USDfr.
-2. Tick the acknowledgement, press **Approve sUSDfr**, then press **Request redemption**.
-3. Your request waits out a **21-day minimum hold**. After that it fills strictly first in,
-   first out. Settlement runs daily, and each settlement can fill requests worth at most 1.67%
-   of idle USDC reserves, so a large exit, or one behind a long queue, can take longer.
+1. In **Redeem**, choose **sUSDfr** and enter the amount. As of block `26,584,271`, the configured
+   admission floor (`RedemptionQueue.minRedemptionValue`) is **1 USDfr**; timelocked governance may
+   adjust or disable that admission floor (including setting it to `0`), separately from the
+   non-configurable zero-distribution settlement guard that prevents an epoch from being consumed
+   with zero payout.
+2. Tick the acknowledgement, approve sUSDfr if your existing allowance is below the entered amount,
+   then press **Request redemption**.
+3. Your request waits out the governed **request admission hold** (`RedemptionQueue.redeemCooldown`,
+   configurable by timelocked governance between **21 and 180 days**, currently **21 days** from
+   `requestedAt`, and applied dynamically to pending irrevocable requests). After the hold,
+   requests fill strictly first in, first out in **USDfr**. Settlement runs daily, and each
+   settlement can fill requests worth at most **1.67% of settlement-qualified idle USDC**
+   (`ReserveManager.settlementLiquidity()`): separately from the request hold, newly deposited
+   primary USDC seasons for **21 days** before entering `settlementLiquidity()`, whereas verified
+   borrower servicing receipts qualify immediately. A large exit, or one behind a long queue, can
+   therefore take longer.
 4. When it has filled, the request shows a **Claim** button under **Your queue positions**. Claim
-   it to receive USDfr at the address that made the request.
+   it to receive **USDfr** at the address that made the request.
 
 Know before you request:
 
@@ -113,20 +133,23 @@ Know before you request:
 - **It settles at the price when it fills, not when you request it.** Your shares stay exposed
   to the book until then. Under Stage 2 exit-integrity rules (live since 6 December 2026 via
   `ConservativeExitImpairmentSource`), queue settlement holds while any facility has unresolved
-  past-due exposure; once defaulted, the fill price reflects a conservative impairment mark that
-  assumes zero recovery unless a professional recovery assessment has been published. See
+  past-due exposure; once a default is declared, queued exits **always** price off the
+  zero-recovery `DefaultManager` credit-book impairment mark. Published `AssessedImpairmentSource`
+  recovery assessments do **not** lower queued exit impairment after the 6 December 2026 cutover —
+  they apply strictly to performance-fee accounting. See
   [Default recovery & exit pricing](/docs/recovery).
 - The card lists your recent requests. To find an older one, enter its request ID in
   **Find any request by ID** under **Your queue positions**.
 
 ### Sell sUSDfr on Uniswap
 
-**Any address** can sell sUSDfr for USDC in a Uniswap v4 pool:
+**Any non-blocked address (subject to token pause)** can sell sUSDfr for USDC in a Uniswap v4 pool:
 [sUSDfr/USDC on Uniswap](https://app.uniswap.org/explore/pools/ethereum/0x1d8694445872d16931c729de06086ccbdc4089875ee73fb6119963a922c92d5a).
 This is a swap, not a redemption: it does not use the queue, it settles at once, and it pays
-USDC, not USDfr. Uniswap is independent of Forest Road. The pool's price is set by the market and
-can differ from the vault's exchange rate and from what the queue would pay, so check the quote and
-your slippage setting before you swap. The pool ID is on the [deployed-addresses page](/docs/addresses).
+USDC, not USDfr. Uniswap is independent of Forest Road; sUSDfr transfer screening and any pause
+still apply. The pool's price is set by the market and can differ from the vault's exchange rate
+and from what the queue would pay, so check the quote and your slippage setting before you swap.
+The pool ID is on the [deployed-addresses page](/docs/addresses).
 
 ### USDfr to USDC
 
@@ -137,12 +160,16 @@ the idle USDC held in reserve. The app quotes the live redemption output on chai
 - **At par (normal operation):** while recognized backing remains at least equal to USDfr supply,
   redemption pays 1:1. USDC has six decimals, so the payout rounds down to the nearest `0.000001`
   USDC and any smaller remainder stays in your wallet as USDfr.
-- **Below par (impaired backing):** if recognized backing falls below USDfr supply, redemption
-  pays pro-rata below par. The app routes sub-par redemptions through the canonical three-argument
-  `redeem(amount, minUsdcOut, deadline)` entrypoint with slippage protection, a transaction
-  deadline and an explicit sub-par acknowledgement before your wallet is prompted.
+- **Below par (impaired backing):** if recognized backing falls below USDfr supply,
+  `MintRedeemController.previewRedeem` quotes an **undrawn conservative lower bound** (assuming zero
+  junior draw) that the app submits as your slippage-protected `minUsdcOut` through the canonical
+  three-argument `redeem(amount, minUsdcOut, deadline)` entrypoint with a transaction deadline and
+  an explicit sub-par acknowledgement. Actual execution may pay more than that floor — up to 1:1
+  par — if available junior protection is drawn on-chain during settlement, subject to eligibility
+  and idle liquidity.
 
-**Any address** can instead sell USDfr on the USDfr/USDC Uniswap pool, at the market price.
+**Any non-blocked address (subject to token pause)** can instead sell USDfr on the USDfr/USDC
+Uniswap pool, at the market price.
 
 ## 6. Track your position
 

@@ -1,3 +1,5 @@
+import {readFileSync} from "node:fs";
+import path from "node:path";
 import {cleanup, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {EthereumCuratorPanel} from "@/components/curators/EthereumCuratorPanel";
@@ -6,6 +8,7 @@ const UNIT = 10n ** 18n;
 const ADDRESS = "0x1111111111111111111111111111111111111111";
 const harness = vi.hoisted(() => ({
   run: vi.fn(),
+  connected: true,
   paused: false,
   custodyFrozen: false,
   failedReads: new Set<string>(),
@@ -13,6 +16,7 @@ const harness = vi.hoisted(() => ({
     approved: false,
     posted: 0n,
     pool: 1_000n * 10n ** 18n,
+    target: 10_000_000n * 10n ** 18n,
     required: 0n,
     headroom: 1_000n * 10n ** 18n,
     unresolvedDefaults: 0n,
@@ -43,7 +47,11 @@ vi.mock("@/components/app/useWriteFlow", () => ({
 }));
 
 vi.mock("wagmi", () => ({
-  useAccount: () => ({address: ADDRESS, isConnected: true, chainId: 11155111}),
+  useAccount: () => ({
+    address: harness.connected ? ADDRESS : undefined,
+    isConnected: harness.connected,
+    chainId: 11155111,
+  }),
   useReadContracts: ({contracts}: {contracts: Array<{functionName: string; args?: readonly unknown[]}>}) => ({
     data: contracts.map(({functionName, args}) => {
       if (harness.failedReads.has(functionName)) return {status: "failure", error: new Error("read failed")};
@@ -57,6 +65,7 @@ vi.mock("wagmi", () => ({
       else if (functionName === "isApprovedCurator") result = row.approved;
       else if (functionName === "postedOf") result = row.posted;
       else if (functionName === "poolBalance") result = row.pool;
+      else if (functionName === "firstLossTarget") result = row.target;
       else if (functionName === "requiredFirstLoss") result = row.required;
       else if (functionName === "headroom") result = row.headroom;
       else if (functionName === "unresolvedDefaults") result = row.unresolvedDefaults;
@@ -74,6 +83,7 @@ function setClass(classId: number, values: Partial<(typeof harness.classes)[numb
 
 beforeEach(() => {
   harness.run.mockReset();
+  harness.connected = true;
   harness.paused = false;
   harness.custodyFrozen = false;
   harness.failedReads.clear();
@@ -81,6 +91,7 @@ beforeEach(() => {
     approved: false,
     posted: 0n,
     pool: 1_000n * UNIT,
+    target: 10_000_000n * UNIT,
     required: 0n,
     headroom: 1_000n * UNIT,
     unresolvedDefaults: 0n,
@@ -234,5 +245,77 @@ describe("Ethereum curator approval revocation", () => {
     rerender(<EthereumCuratorPanel />);
     fireEvent.click(screen.getByRole("button", {name: /Max withdraw \(120 USDfr\)/i}));
     expect(screen.getByLabelText("Amount in USDfr")).toHaveValue("120");
+  });
+
+  it("WEB-08 (D049): shows read-only 5-class first-loss summary including firstLossTarget to disconnected and non-curator visitors", async () => {
+    setClass(2, {
+      pool: 500_000n * UNIT,
+      required: 5_848_279_240_000_000_000_000_000n,
+      target: 10_000_000n * UNIT,
+      headroom: 0n,
+      unresolvedDefaults: 0n,
+    });
+    setClass(5, {
+      pool: 1n * UNIT,
+      required: 5_221_638n * UNIT,
+      target: 10_000_000n * UNIT,
+      headroom: 0n,
+      unresolvedDefaults: 0n,
+    });
+
+    // Disconnected visitor sees full 5-class read-only summary + targets
+    harness.connected = false;
+    const {rerender} = render(<EthereumCuratorPanel />);
+    const c2Row = await screen.findByRole("row", {name: /Class 2/});
+    expect(c2Row).toHaveTextContent("500,000");
+    expect(c2Row).toHaveTextContent("5,848,279.24");
+    expect(c2Row).toHaveTextContent("10,000,000");
+    const c5Row = screen.getByRole("row", {name: /Class 5/});
+    expect(c5Row).toHaveTextContent("1 USDfr");
+    expect(c5Row).toHaveTextContent("5,221,638");
+    expect(c5Row).toHaveTextContent("10,000,000");
+
+    // Connected non-curator wallet also retains the 5-class read-only summary
+    harness.connected = true;
+    rerender(<EthereumCuratorPanel />);
+    expect(await screen.findByText(/not approved as a curator in any collateral class/i)).toBeInTheDocument();
+    expect(screen.getByRole("row", {name: /Class 2/})).toHaveTextContent("500,000");
+    expect(screen.getByRole("row", {name: /Class 5/})).toHaveTextContent("5,221,638");
+  });
+
+  it("D046 (DOC-23): states per-class default freeze requires separate timelocked governance liftDefaultFreeze call", async () => {
+    setClass(2, {approved: true, posted: 100n * UNIT, unresolvedDefaults: 1n, headroom: 0n});
+    render(<EthereumCuratorPanel />);
+    expect((await screen.findAllByText(/liftDefaultFreeze/i)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("M-01: states exact CuratorModule requiredFirstLoss formula (including declared defaulted + past-due exposure and fail-closed book read) across all 4 /curators sites", async () => {
+    // Read-only disconnected view
+    harness.connected = false;
+    const {rerender} = render(<EthereumCuratorPanel />);
+    expect(
+      await screen.findByText(/requiredFirstLoss = max\(min\(exposure, firstLossTarget\), declared defaulted \+ past-due exposure\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/failing closed if the credit book is unreadable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/capped at firstLossTarget|capped at min\(exposure, firstLossTarget\)/i)).not.toBeInTheDocument();
+
+    // Approved curator position view
+    harness.connected = true;
+    setClass(2, {approved: true, posted: 100n * UNIT});
+    rerender(<EthereumCuratorPanel />);
+    expect(
+      await screen.findByText(/requiredFirstLoss = max\(min\(exposure, firstLossTarget\), declared defaulted \+ past-due exposure\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/failing closed if the credit book is unreadable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/capped at firstLossTarget|capped at min\(exposure, firstLossTarget\)/i)).not.toBeInTheDocument();
+
+    // Static sites: curators/page.tsx and curatorModuleView.ts
+    const root = path.resolve(__dirname, "../../..");
+    for (const rel of ["src/app/curators/page.tsx", "src/lib/curatorModuleView.ts"]) {
+      const content = readFileSync(path.join(root, rel), "utf8");
+      expect(content).toMatch(/max\(min\(exposure, firstLossTarget\), declared defaulted \+ past-due exposure\)/);
+      expect(content).toMatch(/failing closed if the credit book is unreadable/i);
+      expect(content).not.toMatch(/capped at min\(exposure, firstLossTarget\)|capped at firstLossTarget/i);
+    }
   });
 });

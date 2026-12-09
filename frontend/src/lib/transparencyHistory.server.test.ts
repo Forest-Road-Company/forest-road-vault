@@ -243,4 +243,49 @@ describe("transparencyHistory.server", () => {
     expect(recovered.asOfBlock).toBe((PROTOCOL_DEPLOYMENT_BLOCK + 120n).toString());
     expect(store.load).toHaveBeenCalledTimes(1);
   });
+
+  it("WEB-04: combines legacy distributions, continuous AccrualMaterialized logs, and pinned unissued accrual snapshot", async () => {
+    const asOf = PROTOCOL_DEPLOYMENT_BLOCK + 250n;
+    const finalized = PROTOCOL_DEPLOYMENT_BLOCK + 200n;
+    const readRange = vi.fn(async (from: bigint, to: bigint): Promise<TransparencyEventsBatch> => {
+      if (from === PROTOCOL_DEPLOYMENT_BLOCK && to === finalized) {
+        return {
+          ...emptyEvents(),
+          distributions: [{fee: 10n, toVault: 90n}],
+          materializations: [{senior: 200_000n, fee: 22_222n}],
+        };
+      }
+      if (from === finalized + 1n && to === asOf) {
+        return {
+          ...emptyEvents(),
+          materializations: [{senior: 22_889n, fee: 2_543n}],
+        };
+      }
+      return emptyEvents();
+    });
+    const readUnissuedAccrual = vi.fn(async (blockNumber: bigint) => {
+      expect(blockNumber).toBe(asOf);
+      return {seniorUnissued: 3_270n, feeUnissued: 25_128n};
+    });
+
+    const result = await loadTransparencyHistory({
+      now: () => 50_000,
+      getChainId: async () => EXPECTED_CHAIN.id,
+      getLatestAndFinalizedBlocks: async () => ({latest: asOf, finalized}),
+      readRange,
+      readUnissuedAccrual,
+    });
+
+    expect(readUnissuedAccrual).toHaveBeenCalledTimes(1);
+    expect(result.seniorIncome).toBe("222979");
+    expect(result.revenue.interestFees).toBe("24775");
+    expect(result.seniorIncomeBreakdown).toEqual({
+      legacyDelivered: "90",
+      materializedDelivered: "222889",
+      totalDelivered: "222979",
+      unissuedSenior: "3270",
+      unissuedInterestFees: "25128",
+      cumulativeAccruedSenior: "226249",
+    });
+  });
 });

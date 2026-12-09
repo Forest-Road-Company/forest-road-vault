@@ -59,4 +59,71 @@ describe("transparency history", () => {
     });
     expect(parseTransparencyHistoryResponse(serializeTransparencyHistory(history))).toEqual(history);
   });
+
+  it("WEB-04: reconciles 20 AccrualMaterialized deliveries plus unissued accrual at cutoff block 26,584,271 with zero double-counting", () => {
+    // 20 continuous-accrual deliveries totaling exactly 222,889.673617939696063592 USDfr senior
+    // and 24,765.519290882188451510 USDfr interest fee (10% fee split) + cutoff unissued snapshot.
+    const totalDeliveredSenior = 222_889_673_617_939_696_063_592n;
+    const perDelivery = totalDeliveredSenior / 20n;
+    const remainder = totalDeliveredSenior - perDelivery * 20n;
+    const materializations = Array.from({length: 20}, (_, idx) => ({
+      senior: perDelivery + (idx === 19 ? remainder : 0n),
+      fee: 1_238_275_964_544_109_422_575n,
+    }));
+    const unissuedSenior = 3_270_835_000_000_000_000_000n;
+    const unissuedFee = 25_128_950_000_000_000_000_000n;
+
+    const beforeNextDelivery = summarizeTransparencyHistory({
+      asOfBlock: 26_584_271n,
+      classIds: [1, 2, 3, 4, 5],
+      originated: [],
+      funded: [],
+      losses: [],
+      originationFees: [],
+      distributions: [],
+      materializations,
+      unissuedAccrual: {seniorUnissued: unissuedSenior, feeUnissued: unissuedFee},
+      performanceFees: [],
+      managementFees: [],
+    });
+
+    expect(beforeNextDelivery.seniorIncome).toBe(totalDeliveredSenior);
+    expect(beforeNextDelivery.seniorIncomeBreakdown).toEqual({
+      legacyDelivered: 0n,
+      materializedDelivered: totalDeliveredSenior,
+      totalDelivered: totalDeliveredSenior,
+      unissuedSenior,
+      unissuedInterestFees: unissuedFee,
+      cumulativeAccruedSenior: totalDeliveredSenior + unissuedSenior,
+    });
+    // Wire round-trip preserves exact 18-decimal precision
+    expect(parseTransparencyHistoryResponse(serializeTransparencyHistory(beforeNextDelivery))).toEqual(beforeNextDelivery);
+
+    // Simulating an atomic AccrualMaterialized delivery that moves 1,000 USDfr from unissuedSenior into materializedDelivered:
+    // cumulativeAccruedSenior MUST stay identical (zero double-counting).
+    const movedSenior = 1_000_000_000_000_000_000_000n;
+    const movedFee = 111_111_111_111_111_111_111n;
+    const afterNextDelivery = summarizeTransparencyHistory({
+      asOfBlock: 26_584_272n,
+      classIds: [1, 2, 3, 4, 5],
+      originated: [],
+      funded: [],
+      losses: [],
+      originationFees: [],
+      distributions: [],
+      materializations: [...materializations, {senior: movedSenior, fee: movedFee}],
+      unissuedAccrual: {
+        seniorUnissued: unissuedSenior - movedSenior,
+        feeUnissued: unissuedFee - movedFee,
+      },
+      performanceFees: [],
+      managementFees: [],
+    });
+
+    expect(afterNextDelivery.seniorIncomeBreakdown.totalDelivered).toBe(totalDeliveredSenior + movedSenior);
+    expect(afterNextDelivery.seniorIncomeBreakdown.unissuedSenior).toBe(unissuedSenior - movedSenior);
+    expect(afterNextDelivery.seniorIncomeBreakdown.cumulativeAccruedSenior).toBe(
+      beforeNextDelivery.seniorIncomeBreakdown.cumulativeAccruedSenior,
+    );
+  });
 });

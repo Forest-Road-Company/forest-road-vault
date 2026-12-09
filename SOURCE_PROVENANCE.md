@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 9 December 2026 Website, Docs & Disclosure Precision Sync (`frontend/`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` (`57` files) | `d0f2241b559d32e45873f65d4c239030e8634f86` | Exact allowlisted sync (`--scope frontend`, `UNDECIDED: 0`, `Secret scan: clean`, `562` allowlisted blobs scanned, `69` reviewed 32-byte public contract/pool/audit hashes redacted, `0` transformations). Synchronizes Tier 1 live website, API, and documentation updates: continuous-accrual `ReserveManager.AccrualMaterialized` senior-income breakdown in `/api/transparency/history` (`finalized-v2`), per-class Curator First-Loss breakdown on `/transparency` & `/curators`, atomic single-block queue custody reconciliation, HTTP `Age` header CDN stale detection on `/api/yield`, verified `FRV-SOL-01` Etherscan receipt link, Stage-2 zero-recovery queued-exit disclosures across 4 routes, direct `AttestationOracle.attest()` valuation path disclosure, and `/yn` UI pre-launch polish (`/yn` remains gated off). Private contracts/mobile/keepers/ops remain withheld (`4,276` blocked paths, `0` leaks). |
+
 ## 8 December 2026 Repository Layout Sync (`README.md`)
 
 | Surface | Private Source Commit | Scope & Transformation |

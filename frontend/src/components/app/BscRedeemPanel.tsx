@@ -18,7 +18,7 @@ import {MAINNET_BSC_REDEEM_COMPOSER, OFT_OPTIONS_ABI, OFT_SEND_ABI, REDEEM, bscU
 import {assertQuoteLive, assertRedeemQuote, parseRedeemQuote, type RedeemInput, type RedeemQuote} from "@/lib/bscRedeemQuote";
 import {settlementCauses} from "@/lib/bscRedeemFreeze";
 import {redeemJournal, type RedeemRecord} from "@/lib/bscRedeemJournal";
-import {parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
+import {displayPhase, parseRedeemStatus, type RedeemStatus} from "@/lib/bscRedeemStatus";
 import {DEFAULT_NATIVE_USD_18, nativeFeeToUsd18, normalizeTo18, parseSmartRouteRanking, reconcileSmartRouteRanking, sharePricesConsistent, type SmartRouteRanking, type SmartRouteVenue} from "@/lib/chainSmartRouter";
 import {assertCurveExchangeResult, assertCurveQuoteLive, assertCurveSwapQuote, parseCurveSwapQuote, type CurveSwapQuote} from "@/lib/curvePoolQuote";
 import {isWalletRefusal} from "@/lib/walletRefusal";
@@ -508,9 +508,21 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
     if (!ownerRef.current || ownerRef.current.toLowerCase() !== account.toLowerCase()) return;
     try {
       const journal = redeemJournal(localStorage, account);
-      const changed = JSON.stringify(bridgeJson(s.cursor)) !== JSON.stringify(bridgeJson(record.cursor ?? {})) || (s.guid && s.guid !== record.guid);
+      const phase = displayPhase(s);
+      const isTerminal =
+        phase === "source-reverted" ||
+        ((phase === "delivered-par" || phase === "delivered-market" || phase === "recovered") &&
+          (!s.ethereum || s.ethereum.request.nativeCredit === 0n));
+      const changed =
+        JSON.stringify(bridgeJson(s.cursor)) !== JSON.stringify(bridgeJson(record.cursor ?? {})) ||
+        (s.guid && s.guid !== record.guid) ||
+        (isTerminal && !record.terminal);
       if (changed) {
-        const next = journal.update(record.createdAt, {cursor: s.cursor, ...(s.guid ? {guid: s.guid} : {})});
+        const next = journal.update(record.createdAt, {
+          cursor: s.cursor,
+          ...(s.guid ? {guid: s.guid} : {}),
+          ...(isTerminal ? {terminal: true} : {}),
+        });
         if (ownerRef.current?.toLowerCase() === account.toLowerCase()) setRecords(next);
       }
     } catch {/* The status display does not depend on saving its cursor. */}

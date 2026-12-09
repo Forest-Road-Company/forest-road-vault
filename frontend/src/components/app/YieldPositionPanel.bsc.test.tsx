@@ -6,7 +6,7 @@ import {ALICE} from "@/test/fixtures/bscBridge";
 
 const h=vi.hoisted(()=>({
   owner:"0x9999999999999999999999999999999999999999" as Address|undefined,
-  fees:true,tip:200n,vesting:0n,external:false,depositAssets:8n*10n**18n,missing:false,zero:false,
+  fees:true,tip:200n,vesting:0n,external:false,omitDepositSender:false,depositAssets:8n*10n**18n,missing:false,zero:false,
   read:vi.fn(),client:{getBlockNumber:vi.fn(),getBlock:vi.fn(),getContractEvents:vi.fn()},
 }));
 vi.mock("wagmi",()=>({useAccount:()=>({address:h.owner,chainId:56}),usePublicClient:()=>h.client,useBlockNumber:()=>({data:h.tip}),useReadContracts:h.read}));
@@ -19,7 +19,7 @@ vi.mock("@/lib/bscBuyClient",()=>({bridgeRequest:vi.fn()}));
 import {bridgeRequest} from "@/lib/bscBuyClient";
 
 beforeEach(()=>{
-  h.owner=ALICE;h.fees=true;h.tip=200n;h.vesting=0n;h.external=false;h.depositAssets=8n*10n**18n;h.missing=false;h.zero=false;
+  h.owner=ALICE;h.fees=true;h.tip=200n;h.vesting=0n;h.external=false;h.omitDepositSender=false;h.depositAssets=8n*10n**18n;h.missing=false;h.zero=false;
   vi.stubEnv("NEXT_PUBLIC_CROSS_CHAIN_BUY","true");vi.stubEnv("NEXT_PUBLIC_CHAIN_ID","1");
   h.client.getBlockNumber.mockReset().mockImplementation(async()=>h.tip);
   h.client.getBlock.mockReset().mockImplementation(async({blockNumber}:{blockNumber?:bigint})=>({number:blockNumber??h.tip,timestamp:1000n+((blockNumber??h.tip)-100n)*864n}));
@@ -41,7 +41,7 @@ beforeEach(()=>{
     if(fromBlock>200n)return [];
     const owner=args?.owner??args?.to??h.owner??ALICE;
     const txHash=`0x${"22".repeat(32)}` as const;
-    if(eventName==="Deposit")return [{blockNumber:150n,logIndex:0,transactionHash:txHash,args:{assets:h.depositAssets,shares:10n*10n**24n}}];
+    if(eventName==="Deposit")return [{blockNumber:150n,logIndex:0,transactionHash:txHash,args:{...(h.omitDepositSender?{}:{sender:owner}),assets:h.depositAssets,shares:10n*10n**24n}}];
     if(eventName==="Transfer"&&args?.to)return [{blockNumber:150n,logIndex:1,transactionHash:txHash,args:{from:h.external?"0x1111111111111111111111111111111111111111":zeroAddress,to:owner,value:10n*10n**24n}}];
     return [];
   });
@@ -78,6 +78,9 @@ describe("actual legacy position panel embeds the separate BSC position",()=>{
   });
   it("does not infer personal gain for externally transferred Ethereum shares",async()=>{
     h.external=true;render(<YieldPositionPanel/>);await screen.findByText("incoming shares have no on-chain cost basis");expect(screen.getByText("Unavailable")).toBeInTheDocument();expect(screen.queryByText(/^\+2(?:\.0+)? USDfr$/)).not.toBeInTheDocument();
+  });
+  it("L-02 (D053): fails closed when Deposit log omits sender instead of attributing personal cost basis",async()=>{
+    h.omitDepositSender=true;render(<YieldPositionPanel/>);await screen.findByText(/third-party-funded deposit|another payer/i);expect(screen.getByText("Unavailable")).toBeInTheDocument();expect(screen.queryByText(/^\+2(?:\.0+)? USDfr$/)).not.toBeInTheDocument();
   });
   it("shows a negative direct-deposit gain without changing the BSC valuation",async()=>{
     h.depositAssets=12n*10n**18n;render(<YieldPositionPanel/>);await screen.findByText(/^−2(?:\.0+)? USDfr$/);await screen.findByText("1.6 USDfr");

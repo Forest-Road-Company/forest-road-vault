@@ -26,7 +26,7 @@ import {
 } from "@/config/contracts";
 import { BRIDGE_ABI, CONTROLLER_ABI, ERC20_ABI, RESERVES_ABI } from "@/lib/abi";
 import { fmtAmount } from "@/lib/format";
-import { formatYieldPercent } from "@/lib/liveYield";
+import { formatAsOfUtcLabel, formatYieldPercent } from "@/lib/liveYield";
 import { SECTORS } from "@/lib/verticals";
 import { formatPollCadence, PROTOCOL_POLL } from "@/lib/polling";
 import { useLiveYield } from "@/components/site/useLiveYield";
@@ -92,10 +92,14 @@ export function HeroLiveStats() {
   const facilities = val(2);
   const netApyValue =
     liveYield.phase === "ready" ? formatYieldPercent(liveYield.data.netApyBps) : "–";
+  const yieldStale = liveYield.phase === "ready" && liveYield.stale;
+  const yieldAsOfLabel =
+    liveYield.phase === "ready" ? formatAsOfUtcLabel(liveYield.data.asOfIso) : null;
+  const yieldBlock = liveYield.phase === "ready" ? liveYield.data.asOfBlock : null;
 
   const live = [
     {
-      label: "sUSDfr net APY",
+      label: yieldStale ? "sUSDfr net APY (stale)" : "sUSDfr net APY",
       value: netApyValue,
     },
     {
@@ -121,12 +125,27 @@ export function HeroLiveStats() {
             value first would announce a figure with no term in front of it. */}
         <div className="flex flex-col">
           <dt className="running-head order-2 mt-2.5">
-            Current net APY <span className="font-normal opacity-75">(variable)</span>
+            {yieldStale ? (
+              <span className="text-warn">
+                Stale net APY{" "}
+                <span className="font-normal opacity-90">
+                  ({yieldAsOfLabel ? `as of ${yieldAsOfLabel}` : "refresh failed"})
+                </span>
+              </span>
+            ) : (
+              <>
+                Current net APY <span className="font-normal opacity-75">(variable)</span>
+              </>
+            )}
           </dt>
           <dd
             data-figure
             className="display order-1 text-[32px] leading-none text-on-navy md:text-[38px]"
-            title="Current indicative net sUSDfr APY derived from live performing credit facilities after protocol and vault fees; variable, not guaranteed."
+            title={
+              yieldStale
+                ? `Stale indicative net sUSDfr APY (as of ${yieldAsOfLabel ?? "prior snapshot"}${yieldBlock ? `, block ${yieldBlock}` : ""}; refresh failed or expired).`
+                : `Current indicative net sUSDfr APY derived from live performing credit facilities after protocol and vault fees${yieldAsOfLabel ? ` (as of ${yieldAsOfLabel}${yieldBlock ? `, block ${yieldBlock}` : ""})` : ""}; variable, not guaranteed.`
+            }
           >
             {netApyValue}
           </dd>

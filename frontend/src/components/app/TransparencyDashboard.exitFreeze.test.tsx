@@ -21,20 +21,23 @@ let exposureError: unknown = null;
 let implementationSlot: unknown;
 
 /** The headline multicall: an open epoch (ends in one hour) with one queued request at the head. */
-function headline() {
-  const rows: unknown[] = Array.from({length: 32}, () => ({status: "success", result: undefined}));
+function headline(length: number) {
+  const rows: unknown[] = Array.from({length}, () => ({status: "success", result: undefined}));
   rows[11] = {status: "success", result: 3n};
   rows[12] = {status: "success", result: BigInt(NOW + 3_600)};
   rows[13] = {status: "success", result: 10n ** 24n};
   rows[15] = {status: "success", result: 1n};
   rows[16] = {status: "success", result: 0n};
   rows[31] = {status: "success", result: false};
+  rows[35] = {status: "success", result: false};
   return rows;
 }
 
 vi.mock("wagmi", () => ({
   useBlockNumber: () => ({data: undefined}),
-  useReadContracts: ({contracts}: {contracts: unknown[]}) => ({data: contracts.length === 32 ? headline() : undefined}),
+  useReadContracts: ({contracts}: {contracts: unknown[]}) => ({
+    data: contracts.length >= 32 ? headline(contracts.length) : undefined,
+  }),
   useReadContract: ({functionName}: {functionName: string}) =>
     functionName === "unresolvedPastDueExposure"
       ? {data: exposure, error: exposureError}

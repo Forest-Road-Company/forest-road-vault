@@ -14,6 +14,7 @@ import {
   YIELD_NETWORK_VAULT_ABI,
   YIELD_NETWORK_VAULT_WRITE_ABI,
   YN_VAULT_RPC_SIGNATURES,
+  computeYnPrincipalBasisDisplay,
   decodeQueueRequestTuple,
   decodeYnWriteError,
   estimate90DayLaunchFloor,
@@ -249,5 +250,125 @@ describe("yieldNetworkVault", () => {
       expect(blocked?.code).toBe(-32602);
     }
     expect(YN_VAULT_RPC_SIGNATURES.length).toBe(29);
+  });
+
+  it("H-02 (YN-01 / D094a): computeYnPrincipalBasisDisplay handles all 4 Layer-3 loss scenarios without Day 90 jump or false labels", () => {
+    const E18 = 10n ** 18n;
+
+    // (a) Pure in-term depositor ($1,000 before 20% loss -> $800 surviving) at Day 89 AND Day 90 (pre-finalization / unsettled)
+    const day89InTerm = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_000n * E18,
+      depositedBasis18: 1_000n * E18,
+      lossScaleWad: 800_000_000_000_000_000n,
+      programState: 3,
+      programSettled: false,
+      cumReq18: 30n * E18,
+      cumActSigned18: 25n * E18,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(day89InTerm).toEqual({
+      primaryAmount18: 800n * E18,
+      label: "Surviving principal basis (loss-adjusted)",
+      secondaryAmount18: 1_000n * E18,
+      secondaryLabel: "Unscaled deposited basis",
+    });
+
+    const day90UnsettledInTerm = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_000n * E18,
+      depositedBasis18: 1_000n * E18,
+      lossScaleWad: 800_000_000_000_000_000n,
+      programState: 4,
+      programSettled: false,
+      cumReq18: 30n * E18,
+      cumActSigned18: 25n * E18,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(day90UnsettledInTerm).toEqual(day89InTerm);
+    expect(day90UnsettledInTerm?.primaryAmount18).toBe(800n * E18);
+
+    // (b) Pure post-term depositor after finalization ($1,000 at historical 0.8 scale) -> $1,000 unscaled, no misleading secondary
+    const purePostTerm = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_000n * E18,
+      depositedBasis18: 1_000n * E18,
+      lossScaleWad: 800_000_000_000_000_000n,
+      programState: 4,
+      programSettled: true,
+      cumReq18: 0n,
+      cumActSigned18: 0n,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(purePostTerm).toEqual({
+      primaryAmount18: 1_000n * E18,
+      label: "Post-term deposit basis (unscaled)",
+    });
+    expect(purePostTerm?.secondaryAmount18).toBeUndefined();
+    expect(purePostTerm?.secondaryLabel).toBeUndefined();
+
+    // (c) Mixed in-term + post-term settled account -> honest labels, zero false "excludes post-term scaling" claim
+    const mixedSettled = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 2_000n * E18,
+      depositedBasis18: 2_000n * E18,
+      lossScaleWad: 800_000_000_000_000_000n,
+      programState: 4,
+      programSettled: true,
+      cumReq18: 30n * E18,
+      cumActSigned18: 25n * E18,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(mixedSettled).toEqual({
+      primaryAmount18: 2_000n * E18,
+      label: "Cumulative deposited basis (unscaled; includes any post-term deposits)",
+      secondaryAmount18: 1_600n * E18,
+      secondaryLabel: "Conservative lower bound if all active basis were in-term (loss-scaled)",
+    });
+    expect(mixedSettled?.secondaryLabel).not.toMatch(/excludes post-term scaling/i);
+
+    // (d) Post-loss in-term depositor (deposited $500 at 0.4 scale -> activePrincipal18 = 1250e18, depositedBasis18 = 500e18) -> stays $500
+    const postLossInTermDay89 = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_250n * E18,
+      depositedBasis18: 500n * E18,
+      lossScaleWad: 400_000_000_000_000_000n,
+      programState: 3,
+      programSettled: false,
+      cumReq18: 0n,
+      cumActSigned18: 0n,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(postLossInTermDay89?.primaryAmount18).toBe(500n * E18);
+    expect(postLossInTermDay89?.label).toBe("Surviving principal basis (loss-adjusted)");
+
+    const postLossInTermDay90PreFinal = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_250n * E18,
+      depositedBasis18: 500n * E18,
+      lossScaleWad: 400_000_000_000_000_000n,
+      programState: 4,
+      programSettled: false,
+      cumReq18: 0n,
+      cumActSigned18: 0n,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(postLossInTermDay90PreFinal?.primaryAmount18).toBe(500n * E18);
+    expect(postLossInTermDay90PreFinal?.label).toBe("Surviving principal basis (loss-adjusted)");
+
+    // Even if settled with zero accrual counters, activePrincipal18 !== depositedBasis18 prevents misclassifying as post-term-only
+    const postLossSettled = computeYnPrincipalBasisDisplay({
+      activePrincipal18: 1_250n * E18,
+      depositedBasis18: 500n * E18,
+      lossScaleWad: 400_000_000_000_000_000n,
+      programState: 4,
+      programSettled: true,
+      cumReq18: 0n,
+      cumActSigned18: 0n,
+      settledSurplus18: 0n,
+      claimedShortfall18: 0n,
+    });
+    expect(postLossSettled?.primaryAmount18).toBe(500n * E18);
+    expect(postLossSettled?.label).not.toBe("Post-term deposit basis (unscaled)");
   });
 });

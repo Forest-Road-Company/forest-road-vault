@@ -136,6 +136,46 @@ export function decodeClassMaxMarkAge(result: unknown): bigint | null {
     : null;
 }
 
+/** Decode `ReserveManager.accruedDebt(facilityId)` when `known === true`. */
+export function decodeAccruedDebtPrincipal(result: unknown): {principal: bigint; known: boolean} | null {
+  if (!result || typeof result !== "object") return null;
+  const named = result as {principal?: bigint | number; known?: boolean};
+  const positional = result as readonly unknown[];
+  const known = named.known ?? (Array.isArray(result) ? positional[8] : undefined);
+  if (typeof known !== "boolean") return null;
+  if (!known) return {principal: 0n, known: false};
+  const principal = named.principal ?? (Array.isArray(result) ? positional[0] : undefined);
+  if (typeof principal !== "bigint" && typeof principal !== "number") return null;
+  return {principal: BigInt(principal), known: true};
+}
+
+/**
+ * Resolves contractual coupon-bearing principal for a single facility.
+ *
+ * On V2 mainnet (`isMainnet === true`, continuous accrual active), fails closed (`null`) if
+ * `accruedDebt` fails or returns `known === false` while `deployed > 0n` — never silently
+ * substituting `deployedTo` (which includes uncapitalized/frozen accrued interest). A repaid or
+ * unfunded facility with `deployed === 0n` and a successful `accruedDebt` read resolves to `0n`.
+ * On pre-accrual non-mainnet deployments (`isMainnet === false`), falls back to `deployed`.
+ */
+export function resolveFacilityPrincipal(params: {
+  deployed: bigint;
+  accruedEntry: {status: "success" | "failure"; result?: unknown} | undefined;
+  isMainnet: boolean;
+}): bigint | null {
+  const {deployed, accruedEntry, isMainnet} = params;
+  if (accruedEntry?.status === "success") {
+    const decoded = decodeAccruedDebtPrincipal(accruedEntry.result);
+    if (decoded !== null) {
+      if (decoded.known) return decoded.principal;
+      if (!isMainnet) return deployed;
+      return deployed === 0n ? 0n : null;
+    }
+    return isMainnet ? null : deployed;
+  }
+  return isMainnet ? null : deployed;
+}
+
 /** Principal-weighted contractual rates. The performing rate excludes defaulted,
  * accelerated, repaid, resolved, cancelled, and still-pending facilities. */
 export function calculateBookYield(loans: readonly OutstandingLoan[]): BookYieldMetrics {
@@ -267,14 +307,16 @@ export function calculateCollateralValueMetrics(
 }
 
 /**
- * Historical realized credit loss, net of principal recovered before write-off.
+ * Historical realized credit loss, net of cash recoveries processed before write-off.
  *
- * `WaterfallEngine.Funded` supplies the denominator: principal that actually
- * left reserves and became credit exposure. `DefaultManager.LossRealized.loss`
- * supplies the numerator: principal ultimately written off after any recovery
- * cash was first processed through the waterfall. A fully cured default
- * therefore contributes zero; an unresolved default is not presented as a
- * historical loss before its outcome is known.
+ * `WaterfallEngine.Funded` supplies the denominator: cumulative original funded principal
+ * that left reserves and became credit exposure. `DefaultManager.LossRealized.loss`
+ * supplies the numerator: cumulative realized credit loss (principal and accrued interest
+ * written down after any cash recoveries were processed through the waterfall, per
+ * `DefaultLossLib`). Because written-down accrued interest can be included in the numerator,
+ * `rateBps` can exceed 10,000 bps (100%) on a single facility or class. A fully cured
+ * default contributes zero; an unresolved default is not presented as a historical loss
+ * before its outcome is realized.
  */
 export function calculateHistoricalNetDefaultMetrics(
   funded: readonly FundedPrincipal[],

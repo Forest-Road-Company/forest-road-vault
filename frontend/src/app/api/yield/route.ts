@@ -21,21 +21,27 @@ export async function GET(request: Request) {
     if (served.stale) {
       const name = served.error instanceof Error ? served.error.name : "UnknownError";
       console.error(`live.yield failed, serving last whole answer: ${name}`);
-      return Response.json(served.answer, {
+      return Response.json(
+        {...served.answer, stale: true},
+        {
+          headers: {
+            "cache-control": BROWSER_CACHE,
+            "cdn-cache-control": STALE_CDN_CACHE,
+            "vercel-cdn-cache-control": STALE_CDN_CACHE,
+          },
+        },
+      );
+    }
+    return Response.json(
+      {...served.answer, stale: false},
+      {
         headers: {
           "cache-control": BROWSER_CACHE,
-          "cdn-cache-control": STALE_CDN_CACHE,
-          "vercel-cdn-cache-control": STALE_CDN_CACHE,
+          "cdn-cache-control": FRESH_CDN_CACHE,
+          "vercel-cdn-cache-control": FRESH_CDN_CACHE,
         },
-      });
-    }
-    return Response.json(served.answer, {
-      headers: {
-        "cache-control": BROWSER_CACHE,
-        "cdn-cache-control": FRESH_CDN_CACHE,
-        "vercel-cdn-cache-control": FRESH_CDN_CACHE,
       },
-    });
+    );
   } catch (error) {
     const name = error instanceof Error ? error.name : "UnknownError";
     console.error(`live.yield failed: ${name}`);

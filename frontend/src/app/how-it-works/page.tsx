@@ -30,7 +30,7 @@ const borrowerSteps = [
   { label: "Legal wrapper executes", body: "Off-chain: the receivable is assigned, the UCC-1 lien is filed, escrow is funded. Each fact is recorded on-chain by authorized attesters: named parties who certify off-chain facts to the contracts." },
   { label: "Synchronized NFT mint", body: "Each loan is recorded on-chain as an identified position, the loan NFT. It mints only when every required off-chain attestation and every on-chain condition holds, and escrow cannot release before it exists." },
   { label: "Funding & servicing", body: "Capital deploys against the identified facility. Repayments route automatically through a fixed order of priority written into the contract." },
-  { label: "Repayment or remedy", body: "At maturity the facility repays and closes. In default, the facility freezes and the sector's documented remedy path executes." },
+  { label: "Repayment or remedy", body: "At maturity the facility repays and closes. In default, authorized attesters record the default on-chain and initiate on-chain freeze and remedy state while off-chain legal enforcement (such as UCC collateral sale, escrow claims, or negotiated workout) proceeds separately; mark-to-market valuations used for collateral triggers must also satisfy on-chain freshness bounds." },
 ];
 
 const feeRows = [
@@ -126,9 +126,14 @@ export default function HowItWorksPage() {
                 accounts. On-chain: the loan NFT is the position of record, the
                 lender register is reconstructable from events, and the payment
                 waterfall runs automatically. Neither side may advance without
-                the other. The NFT cannot mint until the legal facts are
-                attested, and escrow cannot release until the NFT exists. In
-                default, both act at once.
+                the other during origination: the NFT cannot mint until the
+                legal facts are attested, and escrow cannot release until the
+                NFT exists. In default, on-chain default and remedy events
+                record the event, freeze the facility, and gate on-chain
+                accounting (subject to valuation freshness bounds for
+                mark-to-market triggers), while off-chain UCC sale, escrow
+                enforcement, and realized cash recovery proceed separately and
+                are attested back on-chain as they occur.
               </p>
           </div>
         </div>

@@ -50,9 +50,12 @@ differential stateful tests.
 ## 2. Value conservation in the waterfall
 
 **Property.** Every unit of earned or received interest is fully and correctly allocated:
-`protocol fee + senior leg == gross interest`. Posting a receipt or capitalizing PIK removes the
-matching accrued value, and the principal leg reduces deployed principal exactly. Nothing is
-recognized twice; senior (`sUSDfr`) is never subordinated to junior (curator).
+`protocol fee + senior leg + withheld == gross interest` (`WaterfallEngine.sol:34-42`). `withheld`
+is non-zero whenever interest is retained as backing rather than minted (for example under the
+headroom clamp or senior-impairment fee withholding, each emitting its own log event); nothing is
+destroyed or lost. Posting a receipt or capitalizing PIK removes the matching accrued value, and the
+principal leg reduces deployed principal exactly. Nothing is recognized twice; senior (`sUSDfr`) is
+never subordinated to junior (curator).
 
 **Enforcement.** The accrual engine applies the interest split continuously, and materialization
 delivers each authorized leg once. `_routeInterest` applies the same economics at receipt.
@@ -73,7 +76,11 @@ principal**, in that order, never skipping or inverting a layer.
 `curator.absorbLoss` (layer 1) → `sGrove.coverShortfall` on the residual (layer 2, with a
 strict `received == covered` equality check; audit R1 fix L) → depositor burn on what
 remains (layer 3), then the write-down is paired atomically with the burns so the backing
-assertion never observes an intermediate violation. The cascade path is **never pausable**.
+assertion never observes an intermediate violation. Loss allocation itself (`DefaultManager.realizeLoss`,
+`AttestationOracle.consume`, `absorbLoss`, `coverShortfall`, `burnLoss`, and
+`recordPrincipalWritedown`) is **never pausable**, so any already-accepted `LossRealized` fact
+remains executable; submitting a **new** `LossRealized` attestation through
+`AttestationOracle.attest` requires `AttestationOracle` to be unpaused (`whenNotPaused`).
 
 **Tests and symbolic checks.** `invariant_cascade_orderingHolds`,
 `invariant_curator_subordinationRespected`, and the nine-path Halmos arithmetic proof in
@@ -100,23 +107,36 @@ so documentary facts without matching signed terms cannot mint.
 holds; no double-claim.
 
 **Enforcement.** Epoch FIFO by `requestId`; `head` advances only on a full fill;
-settlement is bounded by a snapshotted budget (rounding always favors the pool);
-`assetsClaimable` is zeroed before transfer (no double-claim); dust requests that convert
-to 0 assets are rejected (audit R3 N-1); a zero-distribution settlement with requests
-queued reverts rather than consuming the epoch (audit R2 A1; anti-DoS).
+settlement is bounded by a snapshotted budget: the aggregate redemption rounds down and stays within
+the remaining budget, earlier fills receive their individual floored quotes, and the final selected
+fill receives the residual whole base units of the batch receipt (at most `n − 1` raw wei across an
+`n`-fill batch). `assetsClaimable` is zeroed before transfer (no double-claim). Admission enforces
+the configurable `minRedemptionValue` floor (`1 USDfr` as of block `26,584,271`; timelocked
+governance may adjust or disable this admission floor, including setting it to `0`), distinct from
+the non-configurable zero-distribution settlement guard that reverts rather than consuming an epoch
+when queued requests would distribute zero (audit R2 A1; anti-DoS).
 
-**Tests.** `invariant_queue_fifoHolds`, `invariant_queue_internalAggregateMatchesItems`,
-`invariant_exchangeRate_neverFallsFromQueueOps`.
+**Tests.** `invariant_queue_fifoHolds`, `invariant_queue_internalAggregateMatchesItems` (scoped to
+queue-mediated flows; direct unsolicited ERC-20 transfers to `RedemptionQueue` raise physical token
+custody above claimant liabilities without creating claimant rights and are flagged separately as a
+custody reconciliation surplus), `invariant_exchangeRate_neverFallsFromQueueOps`.
 
 ## 6. Concentration limits
 
-**Property.** Per-vertical / per-state / per-borrower exposure limits are never exceeded
-by an origination.
+**Property.** Per-class, per-borrower, and (for Class 1 Film Tax Credits) per-state exposure limits
+are never exceeded by an origination or funding against the configured on-chain admission
+denominator.
 
-**Enforcement.** `CollateralRegistry` checks the limits atomically at origination and
-records the exposure increase; `recordExposureDecrease` on write-down keeps the ledger
-exact. Since LMV Stage 2 execution on 6 December 2026 (block `26,569,101`, `0xdd4b…00f3`),
-funding-time concentration rechecks (`LMV-14`, via `BridgeFundingLib.checkFunding` ->
+**Enforcement.** `CollateralRegistry` checks limits atomically at origination against
+`max(totalBookExposure, concentrationFloor)` (where `concentrationFloor` is a `USD 100 million`
+bootstrap admission floor, distinct from actual-book portfolio shares — for example, at block
+`26,584,271` Renewables is `52.83%` and Digital Assets is `47.16%` of actual `$11.07M` book vs.
+`5.85%` and `5.22%` against the `$100M` admission floor). On-chain per-state geographic limits apply
+**strictly to Class 1 (Film Tax Credits / Media)** (`ClaimBridge.sol:518`); all other classes carry
+`stateId = 0x00…00`, bypass on-chain state limits, and require off-chain data for geographic
+reporting. `recordExposureDecrease` on write-down keeps the ledger exact. Since LMV Stage 2
+execution on 6 December 2026 (block `26,569,101`, `0xdd4b…00f3`), funding-time concentration
+rechecks (`LMV-14`, via `BridgeFundingLib.checkFunding` ->
 `CollateralRegistry.checkFundingConcentration`) are active on live Ethereum proxies;
 see [Live deployment status](/docs/status).
 
@@ -168,8 +188,10 @@ queued-exit impairment is zero.
 
 **Tests.** `test/unit/SUSDfrFees.t.sol`,
 `test/integration/FeeStackFlow.t.sol`, and
-`test/integration/RecoveryAssessmentFlow.t.sol`. A full-cure property asserts that no
-performance shares mint regardless of intervening junior-capacity writes. The queue
+`test/integration/RecoveryAssessmentFlow.t.sol`. A full-cure property asserts that, absent new
+investment gain above the global high-water mark, no performance shares mint regardless of
+intervening junior-capacity writes (genuine investment earnings accrued during cure above the global
+high-water mark still incur the ordinary 10% performance fee). The queue
 campaign fuzzes independent redemption/performance NAVs and checks the post-flow
 hurdle against a pre-flow reference law.
 
@@ -178,7 +200,10 @@ hurdle against a pre-flow reference law.
 **Property.** No privileged action is reachable by an unauthorized role in any state.
 
 **Enforcement.** OpenZeppelin `AccessControl` on every privileged function; a flat
-role-admin graph (all roles admin'd by `DEFAULT_ADMIN_ROLE`, no self-granting loop);
+role-admin graph with no `_setRoleAdmin` override anywhere (all non-admin roles are admin'd by
+`DEFAULT_ADMIN_ROLE` and cannot grant themselves; under standard OpenZeppelin `AccessControl`,
+`DEFAULT_ADMIN_ROLE` — held exclusively by the governance timelock on mainnet — is its own role
+admin across all 17 contracts);
 UUPS `_authorizeUpgrade` is gated by `UPGRADER_ROLE` (the timelock) on role-based
 modules; `FRGovernor` is separately gated by `onlyGovernance`. See
 [Roles and governance](/docs/roles-and-governance).
@@ -190,8 +215,9 @@ assert the live role topology (positive AND negative holdings).
 ## 9. USDC reserve accounting
 
 **Property.** Accounted idle USDC plus deployed principal reconciles exactly to the
-protocol's backing ledger. Unsolicited transfers cannot increase backing, and a custody
-shortfall cannot be reversed by a later donation.
+protocol's backing ledger. Unsolicited transfers cannot inflate recognized backing above the
+recorded idle ledger, and once a custody write-down is ratified via `ratifyAndOpen`, a later direct
+USDC transfer cannot undo that write-down.
 
 **Enforcement.** `ReserveManager` is canonical-USDC-specific. Deposit, redemption,
 deployment and repayment paths move USDC and accounting atomically. Recognized backing
@@ -206,10 +232,14 @@ observer can anchor a live shortfall on-chain. Simultaneously, `recognizedBackin
 figure, failing closed on minting and value-sensitive exits instead of letting early exits race a
 deficit.
 
-Sending USDC directly to the contract cannot undo a ratified write-down or silently inflate
-recorded backing above the ledger. Durable idle write-downs require guardian
-`armReserveLossFreeze` followed by timelocked `RESERVE_ADMIN_ROLE` `ratifyAndOpen`, and
-physically recovered USDC is accounted through `RESERVE_ADMIN_ROLE`
+**Pre-ratification vs. post-ratification USDC inflows.** Before governance executes
+`ratifyAndOpen`, an ordinary physical USDC inflow into `ReserveManager` raises live custody and
+therefore reduces or cures `idleCustodyShortfall()` and restores `recognizedBackingValue()` up to
+(never above) the recorded idle ledger; an unratified guardian arm can then be cleared via
+`cancelUnratifiedArm`. Once timelocked `RESERVE_ADMIN_ROLE` executes `ratifyAndOpen` (after
+guardian `armReserveLossFreeze`), the recorded idle ledger is durably written down: after
+ratification, an ordinary USDC transfer cannot undo the write-down or inflate recorded backing, and
+physically recovered USDC is accounted strictly through `RESERVE_ADMIN_ROLE`
 `creditRecoveredIdleUSDC(armId, evidenceHash)` after independent verification of custody, supply,
 and backing.
 
@@ -222,14 +252,14 @@ and backing.
 
 | Invariant | Property |
 |---|---|
-| `invariant_sgrove_groveCustodyExact` | sGROVE holds exactly the active-staked GROVE (unbonding excluded). |
-| `invariant_sgrove_usdfrCustodyExact` | sGROVE USDfr balance == coverage reserve + (rewards notified − claimed); coverage and reward pools never bleed into each other. |
-| `invariant_sgrove_rewardsConserve` | Claimed + streamed-pending rewards never exceed what was notified (holds under the new streaming model; audit R4-EC1/M-1). |
+| `invariant_sgrove_groveCustodyExact` | For staking-mediated flows, physical GROVE held by `SGrove` equals active voting stake (`totalStaked`) plus pending unbonds (`totalUnbonding`); `totalStaked` alone excludes pending unbonds. |
+| `invariant_sgrove_usdfrCustodyExact` | For recorded coverage and reward flows, `SGrove` USDfr custody equals `coverageReserve + (rewards notified − claimed)` so coverage and reward pools never bleed into each other; unsolicited direct ERC-20 USDfr transfers create unclassified surplus reconciled separately. |
+| `invariant_sgrove_rewardsConserve` | Claimed + streamed-pending rewards never exceed what was notified (holds under the streaming model; audit R4-EC1/M-1). If a running reward stream spans an interval with `totalStaked == 0`, accrual is skipped while time runs (Synthetix semantics, `SGrove.sol:530-537`), leaving that unallocated USDfr slice inside `SGrove` rather than distributing it retroactively (zero reward notifications occurred historically through block `26,584,271`). |
 | `invariant_oracle_ghostParity` | The real EIP-712 oracle's satisfied/consumed state matches an independent ghost model (differential check). |
-| `invariant_tracking_reconcilesToParticipantBalances` | PointsModule tracked totals (shares / USDfr / curator) reconcile to the sum of live per-wallet positions. |
-| `invariant_exemptModulesNeverAccrue` | Protocol-exempt addresses (vault, controller, treasury…) never accrue points. No sink earns. |
+| `invariant_tracking_reconcilesToParticipantBalances` | PointsModule tracked `sUSDfr` share and `USDfr` totals reconcile to the sum of live balances across tested participants (scoped to share/USDfr tracking; excludes curator totals). |
+| `invariant_exemptModulesNeverAccrue` | Tested protocol-exempt addresses (the two fixed exempt addresses exercised in the invariant harness) never accrue points. |
 | `invariant_points_monotonicPerWallet` | Points never decrease for a wallet from accrual alone (per-wallet, not identity-keyed; points-v2 anti-Sybil is the maturity-ramp reset). |
-| `invariant_noFreePoints_idleWallet` | A same-block track/untrack accrues exactly 0 (no flash-farming). |
+| `invariant_noFreePoints_idleWallet` | The never-funded sentinel wallet observed by the invariant harness accrues exactly 0 points (alongside same-block track/untrack unit checks). |
 
 ---
 

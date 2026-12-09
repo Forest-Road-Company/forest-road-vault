@@ -34,6 +34,10 @@ let mockRequestIdsSliceResult: {data?: bigint[]; isError?: boolean; isLoading?: 
   isLoading: false,
   refetch: vi.fn(),
 };
+let mockBlockTimestamp: bigint | undefined = 1_800_100_000n;
+let mockConvertToAssetsOverride: ((shares: bigint) => bigint | undefined) | null = null;
+const mockEnabledConvertToAssetsCalls: bigint[] = [];
+let mockFailConvertToAssetsAbove: bigint | null = null;
 
 vi.mock("@/config/contracts", () => ({
   CHAIN_ID: 1,
@@ -82,14 +86,31 @@ vi.mock("wagmi/actions", () => ({
 vi.mock("wagmi", () => ({
   useAccount: () => ({address: USER_ADDR, isConnected: true, chainId: 1}),
   useConfig: () => ({}),
-  useBlock: () => ({data: {timestamp: 1_800_100_000n}, refetch: vi.fn()}),
-  usePublicClient: () => ({getBlock: vi.fn().mockResolvedValue({timestamp: 1_800_100_000n})}),
+  useBlock: () => ({
+    data: mockBlockTimestamp !== undefined ? {timestamp: mockBlockTimestamp} : undefined,
+    refetch: vi.fn(),
+  }),
+  usePublicClient: () => ({getBlock: vi.fn().mockResolvedValue({timestamp: mockBlockTimestamp ?? 1_800_100_000n})}),
   useWalletClient: () => ({data: undefined}),
   useStorageAt: () => ({data: undefined, error: null, failureReason: null}),
-  useReadContract: (arg: {functionName?: string}) => {
+  useReadContract: (arg: {functionName?: string; args?: readonly unknown[]; query?: {enabled?: boolean}}) => {
     if (arg.functionName === "unresolvedPastDueExposure") return mockPastDueResult;
     if (arg.functionName === "pendingSeniorImpairment") return mockPendingImpairmentResult;
     if (arg.functionName === "getUserRequestIdsSlice") return mockRequestIdsSliceResult;
+    if (arg.functionName === "convertToAssets") {
+      if (arg.query?.enabled === false) {
+        return {data: undefined, isError: false, refetch: vi.fn()};
+      }
+      const shares = typeof arg.args?.[0] === "bigint" ? arg.args[0] : 0n;
+      mockEnabledConvertToAssetsCalls.push(shares);
+      if (mockFailConvertToAssetsAbove !== null && shares > mockFailConvertToAssetsAbove) {
+        return {data: undefined, isError: true, refetch: vi.fn()};
+      }
+      const value = mockConvertToAssetsOverride
+        ? mockConvertToAssetsOverride(shares)
+        : (shares * 1_050_000_000_000_000_000n) / 10n ** 24n;
+      return {data: value, isError: false, refetch: vi.fn()};
+    }
     return {data: 95_000n * 10n ** 24n, isError: false, refetch: vi.fn()};
   },
   useReadContracts: (arg: ReadContractsArg) => mockReadsHandler(arg),
@@ -136,6 +157,10 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     mockPastDueResult = {data: 0n, error: null, failureReason: null, refetch: vi.fn()};
     mockPendingImpairmentResult = {data: 0n, isError: false, isLoading: false, refetch: vi.fn()};
     mockRequestIdsSliceResult = {data: [], isError: false, isLoading: false, refetch: vi.fn()};
+    mockBlockTimestamp = 1_800_100_000n;
+    mockConvertToAssetsOverride = null;
+    mockEnabledConvertToAssetsCalls.length = 0;
+    mockFailConvertToAssetsAbove = null;
   });
 
   afterEach(() => {
@@ -564,5 +589,389 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
     expect(mockRun.mock.calls[0][0].functionName).toBe("requestWithdraw");
     expect(mockRun.mock.calls[0][0].args[0]).toBe(1_000n * 10n ** 24n);
+  });
+
+  it("YN-01 (D094a): renders fresh $1,000 post-term deposit as $1,000.00 (not $800.00) when historical lossScaleWad is 0.8e18", () => {
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(1_790_000_000n),
+            ok(1_797_776_000n),
+            ok(4), // programState === 4 (Finalized / post-term)
+            ok([0, 0, 0n]),
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(100_000n * 10n ** 18n),
+            ok(100_000n * 10n ** 6n),
+            ok(100_000n * 10n ** 6n),
+            ok(0n),
+            ok(800_000_000_000_000_000n), // 0.8e18 historical lossScaleWad
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            // Post-term fresh $1,000 deposit: activePrincipal18 = 1000e18 (raw unscaled), depositedBasis18 = 1000e18, programSettled = true
+            ok([
+              952_380_952_380_952_380_952_380_952n,
+              1_000n * 10n ** 18n,
+              1_000n * 10n ** 18n,
+              0n,
+              0n,
+              0n,
+              0n,
+              0n,
+              0n,
+              0n,
+              true,
+              true, // programSettled
+            ]),
+            ok([0n, 0n, 0n, 0n, false]),
+            ok(true),
+            ok(0n),
+            ok([952_380_952_380_952_380_952_380_952n, 0n, 952_380_952_380_952_380_952_380_952n, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    expect(screen.getByText("Post-term deposit basis (unscaled)")).toBeTruthy();
+    expect(screen.getByText("$1,000.00")).toBeTruthy();
+    expect(screen.queryByText("$800.00")).toBeNull();
+  });
+
+  it("H-02 (YN-01 / D094a): keeps unsettled Day 90+ in-term depositor at loss-scaled $800.00 instead of jumping to $1,000.00", () => {
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(1_790_000_000n),
+            ok(1_797_776_000n),
+            ok(4), // Day 90+ (programState === 4), pre-finalization / user unsettled
+            ok([0, 0, 0n]),
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(100_000n * 10n ** 18n),
+            ok(100_000n * 10n ** 6n),
+            ok(100_000n * 10n ** 6n),
+            ok(0n),
+            ok(800_000_000_000_000_000n), // 0.8e18 Layer-3 lossScaleWad
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            // In-term depositor at Day 90 before settlement: activePrincipal18 = 1000e18, depositedBasis18 = 1000e18, programSettled = false
+            ok([
+              952_380_952_380_952_380_952_380_952n,
+              1_000n * 10n ** 18n,
+              1_000n * 10n ** 18n,
+              0n,
+              0n,
+              30n * 10n ** 18n,
+              25n * 10n ** 18n,
+              0n,
+              0n,
+              0n,
+              true,
+              false, // programSettled === false!
+            ]),
+            ok([0n, 0n, 0n, 0n, false]),
+            ok(true),
+            ok(0n),
+            ok([952_380_952_380_952_380_952_380_952n, 0n, 952_380_952_380_952_380_952_380_952n, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    expect(screen.getByText("Surviving principal basis (loss-adjusted)")).toBeTruthy();
+    expect(screen.getByText("$800.00")).toBeTruthy();
+    expect(screen.queryByText(/excludes post-term scaling/i)).toBeNull();
+  });
+
+  it("L-01 (YN-02): gates wholeWithdrawAssetsRead on parsedWithdrawShares <= netWithdrawableShares so oversized input never triggers overflowing convertToAssets RPC", () => {
+    const netShares = 1_000n * 10n ** 24n;
+    mockFailConvertToAssetsAbove = netShares;
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(1_800_000_000n),
+            ok(1_807_776_000n),
+            ok(1),
+            ok([1, 1400, 7_000_000n]),
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(100_000n * 10n ** 18n),
+            ok(250_000n * 10n ** 6n),
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([netShares, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([0n, 0n, 0n, 0n, false]),
+            ok(true),
+            ok(0n),
+            ok([netShares, 0n, netShares, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    fireEvent.click(screen.getByRole("tab", {name: /3\. Withdraw/i}));
+    mockEnabledConvertToAssetsCalls.length = 0;
+
+    // Enter an oversized amount (far above netWithdrawableShares = 1,000 sUSDfr, even exceeding uint256!)
+    const input = screen.getByPlaceholderText("0.0000");
+    fireEvent.change(input, {target: {value: "99999999999999999999999999999999999999999999999999999999"}});
+
+    // Must show exact balance-exceeded message, NOT RPC failure, and MUST NOT call convertToAssets for oversized shares!
+    expect(screen.getByText("Amount exceeds your net withdrawable sUSDfr balance.")).toBeTruthy();
+    expect(screen.queryByText(/On-chain withdrawal safety reads failed/i)).toBeNull();
+    expect(mockEnabledConvertToAssetsCalls.some((s) => s > netShares)).toBe(false);
+  });
+
+  it("YN-02 (D068): uses whole-position convertToAssets so exact minRedemptionValue boundary enables MAX queue and suppresses dust exit", () => {
+    // 1-share susdfrRate = 1.05e18 -> (shares * susdfrRate) / 1e24 floors to minRedemptionValue - 1 wei,
+    // while single-step whole-position sUSDfr.convertToAssets(shares) equals exact minRedemptionValue (1e18).
+    const minVal = 1_000_000_000_000_000_000n;
+    const boundaryShares = 952_380_952_380_952_380_952_380n; // floor(boundaryShares * 1.05e18 / 1e24) === 999_999_999_999_999_999n (< 1e18)
+    expect((boundaryShares * 1_050_000_000_000_000_000n) / 10n ** 24n).toBe(minVal - 1n);
+    mockConvertToAssetsOverride = (shares) => (shares === boundaryShares ? minVal : 0n);
+
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(1_800_000_000n),
+            ok(1_807_776_000n),
+            ok(1),
+            ok([1, 1400, 7_000_000n]),
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(100_000n * 10n ** 18n),
+            ok(250_000n * 10n ** 6n),
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([boundaryShares, minVal, minVal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([0n, 0n, 0n, 0n, false]),
+            ok(true),
+            ok(0n),
+            ok([boundaryShares, 0n, boundaryShares, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    fireEvent.click(screen.getByRole("tab", {name: /3\. Withdraw/i}));
+    // Dust direct-exit MUST be suppressed because whole-position convertToAssets == minRedemptionValue
+    expect(screen.queryByRole("button", {name: /Withdraw Dust/i})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "MAX"}));
+    fireEvent.click(screen.getByRole("checkbox"));
+    const fullBtn = screen.getByRole("button", {name: /Queue Full Withdrawal \(100%\)/i}) as HTMLButtonElement;
+    expect(fullBtn.disabled).toBe(false);
+  });
+
+  it("YN-03 (D012 + D070): renders zero definite false labels across all 4 partial-RPC failures and unavailable block clock", () => {
+    mockBlockTimestamp = undefined;
+    mockRequestIdsSliceResult = {data: [77n], isError: false, isLoading: false, refetch: vi.fn()};
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n), // nonzero tvlCapUsdc
+            ok(true), // allowlistEnabled === true
+            ok(false),
+            ok(1_800_000_000n),
+            ok(1_807_776_000n),
+            ok(1), // active programState (1..3)
+            fail("currentFloorTier RPC error"), // (2) failed currentFloorTier -> MUST NOT render "Ended"
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(100_000n * 10n ** 18n),
+            fail("activeTvlUsdc RPC error"), // (1) undefined activeTvlUsdc -> MUST NOT render "0.0% used"
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([0n, 0n, 0n, 0n, false]),
+            fail("isUserAllowlisted RPC error"), // (4) undefined isUserAllowlisted -> MUST NOT render "Not Allowlisted"
+            ok(1n),
+            ok([1_000n * 10n ** 24n, 0n, 1_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      if (fns.includes("request")) {
+        return {
+          data: [
+            // Pending request with known eligibleAt while chainNowSec is undefined -> (3) MUST NOT render "Cooling Down"
+            ok([VAULT_ADDR, 1_000n * 10n ** 24n, 0n, 0n, 1_800_000_000n]),
+            ok(1_801_814_400n),
+            ok([USER_ADDR, 1_000n * 10n ** 24n, 1_800_000_000n, 0n]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    // (1) Never "0.0% used" when activeTvlUsdc failed
+    expect(screen.queryByText(/0\.0% used/i)).toBeNull();
+    // (2) Never "Ended" or "Ended remaining" when programState is active and currentFloorTier failed
+    expect(screen.queryByText(/^Ended$/)).toBeNull();
+    expect(screen.queryByText(/Ended remaining/i)).toBeNull();
+    // (4) Never "Not Allowlisted" when isUserAllowlisted read failed
+    expect(screen.queryByText(/^Not Allowlisted$/)).toBeNull();
+    // D012: Estimator tab with latestBlock = undefined renders explicit unavailable-clock qualifier
+    fireEvent.click(screen.getByRole("tab", {name: /2\. 90-Day Fixed Term/i}));
+    expect(screen.getByText(/Illustrative 90-day full-term preview \(live clock unavailable\)/i)).toBeTruthy();
+    expect(screen.queryByText(/90\.0 Remaining Program Days/i)).toBeNull();
+
+    // (3) Check Withdraw tab: pending request with undefined chainNowSec MUST NOT claim "Cooling Down"
+    fireEvent.click(screen.getByRole("tab", {name: /3\. Withdraw/i}));
+    expect(screen.queryByText(/^Cooling Down$/)).toBeNull();
+    expect(screen.getByText(/^Checking…$/)).toBeTruthy();
+  });
+
+  it("YN-03 (D070): displays explicit Min received (0.50% slippage) and Sub-par (<99.5% of par) warning in claim table", () => {
+    mockRequestIdsSliceResult = {data: [88n], isError: false, isLoading: false, refetch: vi.fn()};
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(1_800_000_000n),
+            ok(1_807_776_000n),
+            ok(1),
+            ok([1, 1400, 7_676_000n]),
+            ok(100n * 10n ** 6n),
+            ok(false),
+            ok(52_500n * 10n ** 18n),
+            ok(250_000n * 10n ** 6n),
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([0n, 0n, 0n, 0n, false]),
+            ok(true),
+            ok(1n),
+            ok([1_000n * 10n ** 24n, 0n, 1_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      if (fns.includes("request")) {
+        return {
+          data: [
+            ok([VAULT_ADDR, 0n, 1_000n * 10n ** 18n, 1n, 1_798_000_000n]),
+            ok(1_799_814_400n),
+            ok([USER_ADDR, 1_000n * 10n ** 24n, 1_798_000_000n, 0n]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("previewRedeem")) {
+        // Sub-par quote: 980.00 USDC for 1,000.00 USDfr (< 99.5% of par); minUsdcOut = floor(980 * 0.995) = 975.10 USDC
+        return {data: [ok([980_000_000n, 1_000n * 10n ** 18n])], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    fireEvent.click(screen.getByRole("tab", {name: /3\. Withdraw/i}));
+    expect(screen.getByText(/Sub-par \(<99\.5% of par\)/i)).toBeTruthy();
+    expect(screen.getByText(/Min received \(0\.50% slippage\): 975\.10? USDC/i)).toBeTruthy();
   });
 });

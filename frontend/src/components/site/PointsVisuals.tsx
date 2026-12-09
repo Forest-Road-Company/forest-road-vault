@@ -12,7 +12,7 @@ export function PointsHeroStage() {
   ];
   return (
     <figure className="points-hero-stage" aria-label="Three points positions begin at different source multiples and mature over 365 days" data-viewport-replay="">
-      <div className="points-hero-stage__head"><span>365-day maturity ramp</span><b><i /> day 1 · every block</b></div>
+      <div className="points-hero-stage__head"><span>Fixed 365-day maturity ramp</span><b><i /> day 1 · continuous (pauses on class loss)</b></div>
       <div className="points-hero-stage__vessels">
         {positions.map((item, index) => <div key={item.label} className="points-hero-stage__item">
           <strong>{item.value}</strong>
@@ -60,7 +60,7 @@ export function PointsMaturityLab() {
 type Rule = { title: string; copy: string; kind: "volume" | "split" | "size" };
 const rules: Rule[] = [
   { title: "Volume", copy: "Trading in and out adds nothing. Only balance held over time accrues.", kind: "volume" },
-  { title: "Wallet-splitting", copy: "Two wallets earn exactly what one wallet would; moving restarts the new wallet’s ramp.", kind: "split" },
+  { title: "Wallet-splitting", copy: "Two wallets with identical maturity and eligibility histories earn the same as one wallet (up to 1-wei integer floor); moving mature funds to a fresh wallet restarts that wallet’s 365-day ramp.", kind: "split" },
   { title: "Size", copy: "Every unit earns the same per-unit rate. Position type and time—not size—set the rate.", kind: "size" },
 ];
 

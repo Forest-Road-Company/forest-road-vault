@@ -35,11 +35,11 @@ const ATTESTATION = {
 const protocolRisks = [
   {
     label: "Credit risk",
-    body: "Borrowers may fail to repay. First-loss capital and the backstop absorb losses in a fixed order, but losses beyond both layers impair depositor principal.",
+    body: "Borrowers may fail to repay. Ordinary facility credit losses draw first from that loan's own class curator first-loss pool, then the shared sGROVE coverage reserve, and then sUSDfr principal (whereas reserve custody incidents via absorbGlobalLoss and impaired direct USDfr exits can draw globally across curator classes). Losses beyond both junior layers impair sUSDfr depositor principal, and an extreme loss above vested sUSDfr assets can leave direct USDfr redemptions sub-par.",
   },
   {
     label: "Liquidity timing",
-    body: "The underlying is illiquid, amortizing credit. sUSDfr exits go through a redemption queue: each request waits out a 21-day minimum hold, cannot be cancelled, and then fills first in, first out as idle cash allows, which may take several daily settlements. Instant USDfr-to-USDC redemption is limited to idle reserves. Do not stake capital you may need on demand.",
+    body: "The underlying is illiquid, amortizing credit. sUSDfr exits go through a redemption queue that settles in USDfr (converting USDfr to USDC is a separate KYC-gated step): each request waits out a governed minimum hold (currently 21 days, configurable 21–180 days), cannot be cancelled, and then fills first in, first out as settlement-qualified idle cash allows, which may take several daily settlements. Instant USDfr-to-USDC redemption is limited to idle reserves. Do not stake capital you may need on demand.",
   },
   {
     label: "Smart-contract risk",
@@ -50,12 +50,12 @@ const protocolRisks = [
     body: "The regulatory treatment of tokenized credit instruments is unsettled and varies by jurisdiction. Access is KYC-gated and jurisdiction-restricted; rules may change adversely after launch.",
   },
   {
-    label: "Secondary-market risk",
-    body: "Default recovery for the receivable-backed sectors depends on selling assigned receivables into secondary markets whose prices and depth vary.",
+    label: "Secondary-market & workout execution risk",
+    body: "Default recovery for the receivable-backed sectors depends on off-chain legal enforcement, UCC sale, escrow action, and selling assigned receivables into secondary markets whose prices, timing, and depth vary. On-chain default and remedy events record and trigger the workout state; they do not automatically execute off-chain collateral realization.",
   },
   {
-    label: "Assessed redemption value & past-due exit hold",
-    body: "Under LMV Stage 2 exit-integrity controls (ConservativeExitImpairmentSource, active since 6 December 2026), share-destroying sUSDfr exits and redemption-queue settlement are held while any facility has unresolved past-due exposure. Once a defaulted loan must be priced for redemptions, the queue uses a published, evidence-backed recovery assessment (AssessedImpairmentSource); without one it assumes zero recovery, the conservative default. Any assessment can change or be withdrawn before settlement. No recovery top-up is deployed or promised on mainnet; any future top-up would require separate approval and funding.",
+    label: "Zero-recovery exit pricing & past-due exit hold",
+    body: "Under LMV Stage 2 exit-integrity controls (ConservativeExitImpairmentSource, active since 6 December 2026), share-destroying sUSDfr exits and redemption-queue settlement are held while any facility has unresolved past-due exposure. Once a defaulted loan must be priced for queued redemptions, exits ALWAYS use DefaultManager's zero-recovery credit-book impairment mark; any governance-published recovery assessment in AssessedImpairmentSource applies strictly to performance-fee accounting (floored at the conservative senior mark) and does not lower queued exit impairment. No recovery top-up is deployed or promised on mainnet; any future top-up would require separate approval and funding.",
   },
   {
     label: "Third-party lending markets (Morpho Blue, Kamino, Jupiter)",
@@ -78,7 +78,7 @@ const classRisks = [
   },
   {
     title: "Crypto-collateral volatility (Digital Assets sector)",
-    body: "Unlike the receivable-backed sectors, the digital-assets sector is secured by liquid, price-volatile crypto positions that can gap through margin levels faster than remedies execute. Valuation freshness rules, conservative LTV, and rapid liquidation paths reduce, but do not eliminate, this risk.",
+    body: "Unlike the receivable-backed sectors, the digital-assets sector is secured by liquid, price-volatile crypto positions that can gap through margin levels faster than remedies execute. On-chain margin calls, cures, and liquidations also enforce strict valuation freshness windows (stale marks cannot trigger on-chain MTM transitions until a fresh 2-of-n valuation is attested). Valuation freshness rules, conservative LTV, and rapid liquidation paths reduce, but do not eliminate, this risk.",
   },
 ];
 

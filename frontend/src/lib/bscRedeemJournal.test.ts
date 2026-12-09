@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import type {Address, Hex} from "viem";
-import {QUARANTINE_KEY, REMOVED_KEY, jsonArrayElements, redeemJournal, type RedeemRecord} from "./bscRedeemJournal";
+import {OVERFLOW_KEY, QUARANTINE_KEY, REMOVED_KEY, jsonArrayElements, redeemJournal, type RedeemRecord} from "./bscRedeemJournal";
 
 const OWNER = "0x9999999999999999999999999999999999999999" as Address;
 const KEY = `frv:bsc-redeem:v1:${OWNER.toLowerCase()}`;
@@ -81,5 +81,45 @@ describe("removing a record that never confirmed (Corrovera BP-W1-06, AE-W-16)",
     j.add(rec(100));
     expect(() => j.removeUnconfirmed(100)).toThrow(/archive is unreadable/);
     expect(j.load().records.map(r => r.createdAt)).toEqual([100]);
+  });
+});
+
+describe("WEB-03: capacity eviction preserves unfinished GUID-bearing redemptions", () => {
+  it("retains index-0 unfinished GUID record when adding a 201st entry by evicting a terminal record first", () => {
+    const s = store();
+    const j = redeemJournal(s, OWNER, () => 500);
+    // Index 0: unfinished GUID-bearing redemption
+    j.add(rec(1, {phase: "tracking", guid: GUID, sourceHash: HASH}));
+    // Index 1: completed terminal redemption (must be evicted before index 0)
+    j.add(rec(2, {phase: "tracking", guid: `0x${"cd".repeat(32)}` as Hex, terminal: true}));
+    // Fill remaining 198 slots with unfinished entries
+    for (let i = 3; i <= 200; i++) {
+      j.add(rec(i, {phase: "tracking", guid: `0x${i.toString(16).padStart(64, "0")}` as Hex}));
+    }
+    expect(j.load().records).toHaveLength(200);
+
+    // 201st record triggers capacity eviction
+    const after = j.add(rec(201, {phase: "tracking", guid: `0x${"fe".repeat(32)}` as Hex}));
+    expect(after).toHaveLength(200);
+    expect(after.some(r => r.createdAt === 1 && r.guid === GUID)).toBe(true);
+    expect(after.some(r => r.createdAt === 2)).toBe(false);
+    // Terminal eviction does not need the unfinished overflow archive
+    expect(s.m.has(OVERFLOW_KEY(OWNER))).toBe(false);
+  });
+
+  it("archives an evicted unfinished GUID-bearing record into OVERFLOW_KEY when all 200 entries are unfinished GUIDs", () => {
+    const s = store();
+    const j = redeemJournal(s, OWNER, () => 777);
+    for (let i = 1; i <= 200; i++) {
+      j.add(rec(i, {phase: "tracking", guid: `0x${i.toString(16).padStart(64, "0")}` as Hex}));
+    }
+    const after = j.add(rec(201, {phase: "tracking", guid: `0x${"ee".repeat(32)}` as Hex}));
+    expect(after).toHaveLength(200);
+    expect(after.some(r => r.createdAt === 201)).toBe(true);
+    // Oldest unfinished GUID (createdAt === 1) was moved safely into overflow archive, never silently dropped
+    const overflow = j.loadOverflow();
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0]).toMatchObject({createdAt: 1, guid: `0x${"1".padStart(64, "0")}`});
+    expect(s.m.get(OVERFLOW_KEY(OWNER))).toContain(`"archivedAt":777`);
   });
 });

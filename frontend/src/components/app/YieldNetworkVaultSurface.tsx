@@ -40,6 +40,8 @@ import {
   YN_LAUNCH_TIERS,
   YN_POST_LAUNCH_TARGET_LABEL,
   YN_SLIPPAGE_BPS,
+  computeYnMinUsdcOut,
+  computeYnPrincipalBasisDisplay,
   decodeQueueRequestTuple,
   decodeYnWriteError,
   estimate90DayLaunchFloor,
@@ -208,7 +210,7 @@ export function YieldNetworkVaultSurface() {
   const txExplorer = EXPLORER_BASE_URL ? `${EXPLORER_BASE_URL}/tx/` : null;
 
   // ── 0. Latest Chain Block Timestamp (handles local-fork time travel accurately) ─
-  const {data: latestBlock, refetch: refetchBlock} = useBlock({
+  const {data: latestBlock, isError: latestBlockError, refetch: refetchBlock} = useBlock({
     query: {enabled: Boolean(enabled && vaultAddr), ...PROTOCOL_POLL},
   });
   const chainNowSec = latestBlock?.timestamp !== undefined ? Number(latestBlock.timestamp) : undefined;
@@ -657,6 +659,7 @@ export function YieldNetworkVaultSurface() {
 
       let statusLabel:
         | "Loading…"
+        | "Checking…"
         | "Read Error"
         | "Ready to Claim"
         | "Cooling Down"
@@ -672,7 +675,9 @@ export function YieldNetworkVaultSurface() {
         statusLabel = "Completed";
       } else if (r.eligReadFailed || r.eligibleAt === undefined) {
         statusLabel = "Read Error";
-      } else if (chainNowSec !== undefined && r.eligibleAt > 0 && chainNowSec >= r.eligibleAt) {
+      } else if (chainNowSec === undefined) {
+        statusLabel = latestBlockError ? "Read Error" : "Checking…";
+      } else if (r.eligibleAt > 0 && chainNowSec >= r.eligibleAt) {
         statusLabel = "Eligible / Awaiting Epoch";
       } else {
         statusLabel = "Cooling Down";
@@ -687,7 +692,7 @@ export function YieldNetworkVaultSurface() {
         statusLabel,
       };
     });
-  }, [baseRequests, claimableRequests, previewRedeemReads, previewRedeemReadsError, chainNowSec]);
+  }, [baseRequests, claimableRequests, previewRedeemReads, previewRedeemReadsError, chainNowSec, latestBlockError]);
 
   // ── 6. Derived Telemetry & Fail-Closed Gates (`[H-04]`, `[H-06]`, `[M-04]`, `[L-02]`) ─
   const activeFloorBps = tierTuple?.[1];
@@ -714,10 +719,37 @@ export function YieldNetworkVaultSurface() {
 
   const userActiveShares = userTuple?.[0];
   const userActivePrincipal18 = userTuple?.[1];
-  const userSurvivingPrincipal18 =
-    userActivePrincipal18 !== undefined && lossScaleWad !== undefined
-      ? (userActivePrincipal18 * lossScaleWad) / 10n ** 18n
-      : undefined;
+  const userDepositedBasis18 = userTuple?.[2];
+  const userCumReq18 = userTuple?.[5];
+  const userCumActSigned18 = userTuple?.[6];
+  const userClaimedShortfall18 = userTuple?.[7];
+  const userSettledSurplus18 = userTuple?.[8];
+  const userProgramSettled = userTuple?.[11];
+  const principalBasisDisplay = useMemo(
+    () =>
+      computeYnPrincipalBasisDisplay({
+        activePrincipal18: userActivePrincipal18,
+        depositedBasis18: userDepositedBasis18,
+        lossScaleWad,
+        programState,
+        programSettled: userProgramSettled,
+        cumReq18: userCumReq18,
+        cumActSigned18: userCumActSigned18,
+        settledSurplus18: userSettledSurplus18,
+        claimedShortfall18: userClaimedShortfall18,
+      }),
+    [
+      userActivePrincipal18,
+      userDepositedBasis18,
+      lossScaleWad,
+      programState,
+      userProgramSettled,
+      userCumReq18,
+      userCumActSigned18,
+      userSettledSurplus18,
+      userClaimedShortfall18,
+    ],
+  );
   const pendingSurplusShares = fixedTermTuple?.[1];
   const netWithdrawableShares = fixedTermTuple?.[2];
   const pendingSurplusUsdfr = fixedTermTuple?.[3];
@@ -733,9 +765,96 @@ export function YieldNetworkVaultSurface() {
     netWithdrawableShares !== undefined && conservativeWithdrawRate !== undefined
       ? (netWithdrawableShares * conservativeWithdrawRate) / ONE_SHARE_WAD
       : undefined;
+
+  const withdrawParse = useMemo(() => parseExactDecimalInput(withdrawInput, SHARE_DECIMALS), [withdrawInput]);
+  const parsedWithdrawShares = withdrawParse.value;
+
+  // Atomic MAX mode stays armed ONLY while the user's gross `activeShares` matches the anchor captured when
+  // MAX was clicked (`[Round-3 MEDIUM-01]`). Continuous accrual only shifts `pendingSurplusShares`, keeping
+  // poll-drift immunity intact while any new deposit/settlement immediately disarms stale full-exit mode.
+  const effectiveMaxWithdraw =
+    isMaxWithdraw &&
+    maxWithdrawGrossAnchor !== null &&
+    userActiveShares !== undefined &&
+    userActiveShares === maxWithdrawGrossAnchor &&
+    netWithdrawableShares !== undefined &&
+    netWithdrawableShares > 0n;
+
+  const remNetSharesForRead =
+    !effectiveMaxWithdraw &&
+    netWithdrawableShares !== undefined &&
+    parsedWithdrawShares !== null &&
+    parsedWithdrawShares > 0n &&
+    parsedWithdrawShares < netWithdrawableShares
+      ? netWithdrawableShares - parsedWithdrawShares
+      : undefined;
+
+  // YN-02 / D068: Query whole-position `sUSDfr.convertToAssets(...)` directly so dust, queue-minimum,
+  // and residual checks match on-chain `RedemptionQueue` & `YieldNetworkVaultMath.sol:1003,1106` to the wei
+  // (avoiding two-step floor drift from multiplying by the rounded 1-share `currentExchangeRate`).
+  const {
+    data: wholeNetActiveAssetsRead,
+    isError: wholeNetActiveAssetsError,
+    refetch: refetchWholeNetActiveAssets,
+  } = useReadContract({
+    address: susdfrAddr,
+    abi: VAULT_ABI,
+    functionName: "convertToAssets",
+    args: netWithdrawableShares !== undefined && netWithdrawableShares > 0n ? [netWithdrawableShares] : undefined,
+    query: {
+      enabled: Boolean(enabled && vaultAddr && susdfrAddr && netWithdrawableShares !== undefined && netWithdrawableShares > 0n),
+      ...ACCOUNT_POLL,
+    },
+  });
+  const withdrawSharesWithinBalance =
+    !effectiveMaxWithdraw &&
+    parsedWithdrawShares !== null &&
+    parsedWithdrawShares > 0n &&
+    netWithdrawableShares !== undefined &&
+    parsedWithdrawShares <= netWithdrawableShares;
+
+  const {
+    data: wholeWithdrawAssetsRead,
+    isError: wholeWithdrawAssetsError,
+    refetch: refetchWholeWithdrawAssets,
+  } = useReadContract({
+    address: susdfrAddr,
+    abi: VAULT_ABI,
+    functionName: "convertToAssets",
+    args: withdrawSharesWithinBalance ? [parsedWithdrawShares] : undefined,
+    query: {
+      enabled: Boolean(enabled && vaultAddr && susdfrAddr && withdrawSharesWithinBalance),
+      ...ACCOUNT_POLL,
+    },
+  });
+  const {
+    data: wholeResidualAssetsRead,
+    isError: wholeResidualAssetsError,
+    refetch: refetchWholeResidualAssets,
+  } = useReadContract({
+    address: susdfrAddr,
+    abi: VAULT_ABI,
+    functionName: "convertToAssets",
+    args: remNetSharesForRead !== undefined && remNetSharesForRead > 0n ? [remNetSharesForRead] : undefined,
+    query: {
+      enabled: Boolean(enabled && vaultAddr && susdfrAddr && remNetSharesForRead !== undefined && remNetSharesForRead > 0n),
+      ...ACCOUNT_POLL,
+    },
+  });
+
   const userRealizedActiveUsdfr =
-    netWithdrawableShares !== undefined && susdfrRate !== undefined
-      ? (netWithdrawableShares * susdfrRate) / ONE_SHARE_WAD
+    netWithdrawableShares === 0n
+      ? 0n
+      : !wholeNetActiveAssetsError && typeof wholeNetActiveAssetsRead === "bigint"
+        ? wholeNetActiveAssetsRead
+        : undefined;
+  const wholeWithdrawAssets =
+    !wholeWithdrawAssetsError && typeof wholeWithdrawAssetsRead === "bigint"
+      ? wholeWithdrawAssetsRead
+      : undefined;
+  const wholeResidualAssets =
+    !wholeResidualAssetsError && typeof wholeResidualAssetsRead === "bigint"
+      ? wholeResidualAssetsRead
       : undefined;
 
   const totalAccruedUsdc = shortfallTuple?.[0];
@@ -743,9 +862,6 @@ export function YieldNetworkVaultSurface() {
   const claimableNowUsdc = shortfallTuple?.[2];
   const pendingTopUpUsdc = shortfallTuple?.[3];
   const claimUnlocked = shortfallTuple?.[4];
-
-  const withdrawParse = useMemo(() => parseExactDecimalInput(withdrawInput, SHARE_DECIMALS), [withdrawInput]);
-  const parsedWithdrawShares = withdrawParse.value;
 
   const depositAllowanceReady = walletUsdcAllowance !== undefined;
   const needsApproval =
@@ -907,17 +1023,6 @@ export function YieldNetworkVaultSurface() {
       susdfrPaused === false,
   );
 
-  // Atomic MAX mode stays armed ONLY while the user's gross `activeShares` matches the anchor captured when
-  // MAX was clicked (`[Round-3 MEDIUM-01]`). Continuous accrual only shifts `pendingSurplusShares`, keeping
-  // poll-drift immunity intact while any new deposit/settlement immediately disarms stale full-exit mode.
-  const effectiveMaxWithdraw =
-    isMaxWithdraw &&
-    maxWithdrawGrossAnchor !== null &&
-    userActiveShares !== undefined &&
-    userActiveShares === maxWithdrawGrossAnchor &&
-    netWithdrawableShares !== undefined &&
-    netWithdrawableShares > 0n;
-
   const withdrawBlockReason: string | null = useMemo(() => {
     if (!isConnected) return "Connect your wallet to request a withdrawal.";
     if (!rightNetwork) return `Switch your wallet to ${NETWORK_NAME}.`;
@@ -925,7 +1030,10 @@ export function YieldNetworkVaultSurface() {
       vaultReadsError ||
       coreExitProtocolFailed ||
       exitUserTelemetryFailed ||
-      exitFreezeState.kind === "unavailable"
+      exitFreezeState.kind === "unavailable" ||
+      wholeNetActiveAssetsError ||
+      (withdrawSharesWithinBalance && wholeWithdrawAssetsError) ||
+      (!effectiveMaxWithdraw && wholeResidualAssetsError)
     ) {
       return "On-chain withdrawal safety reads failed; refresh before transacting.";
     }
@@ -949,8 +1057,8 @@ export function YieldNetworkVaultSurface() {
     if (reserveLossLocked) return "Reserve-loss exit lock is active; queue withdrawals are frozen pending resolution.";
     if (effectiveMaxWithdraw) {
       if (netWithdrawableShares === 0n) return "No net withdrawable sUSDfr balance available.";
-      const maxWithdrawValue = (netWithdrawableShares * susdfrRate) / ONE_SHARE_WAD;
-      if (maxWithdrawValue < minRedemptionValue) {
+      if (userRealizedActiveUsdfr === undefined) return "Quoting whole-position canonical sUSDfr value…";
+      if (userRealizedActiveUsdfr < minRedemptionValue) {
         return `Position value is below the ${fmtAmount(minRedemptionValue, 18, 2)} USDfr RedemptionQueue minimum. Use "Withdraw Dust as sUSDfr" below to exit directly and unlock shortfall.`;
       }
     } else {
@@ -959,16 +1067,17 @@ export function YieldNetworkVaultSurface() {
       if (parsedWithdrawShares > netWithdrawableShares) {
         return "Amount exceeds your net withdrawable sUSDfr balance.";
       }
-      const withdrawValue = (parsedWithdrawShares * susdfrRate) / ONE_SHARE_WAD;
-      if (withdrawValue < minRedemptionValue) {
+      if (wholeWithdrawAssets === undefined) return "Quoting whole-position canonical sUSDfr value…";
+      if (wholeWithdrawAssets < minRedemptionValue) {
         return `Redemption must be worth at least ${fmtAmount(minRedemptionValue, 18, 2)} USDfr (RedemptionQueue minimum).`;
       }
       const remNetShares = netWithdrawableShares - parsedWithdrawShares;
       if (remNetShares > 0n) {
+        if (wholeResidualAssets === undefined) return "Quoting residual position canonical sUSDfr value…";
         const effectiveMinVal =
           minRedemptionValue > ONE_USDC_WAD ? minRedemptionValue + 10n ** 18n : ONE_USDC_WAD + 10n ** 18n;
-        // CRV-YN4-09: Match contract _planWithdraw (`susdfr.convertToAssets`, realized NAV).
-        const remNetValue = (remNetShares * susdfrRate) / ONE_SHARE_WAD;
+        // YN-02 / D068: Match contract _planWithdraw (`susdfr.convertToAssets(netAvail - shares)`).
+        const remNetValue = wholeResidualAssets;
         const skimmedShares =
           pendingSurplusShares > 0n && netWithdrawableShares > 0n
             ? ((pendingSurplusShares * parsedWithdrawShares + netWithdrawableShares - 1n) / netWithdrawableShares) >
@@ -997,6 +1106,9 @@ export function YieldNetworkVaultSurface() {
     coreExitProtocolFailed,
     exitUserTelemetryFailed,
     exitFreezeState.kind,
+    wholeNetActiveAssetsError,
+    wholeWithdrawAssetsError,
+    wholeResidualAssetsError,
     userActiveShares,
     userActivePrincipal18,
     netWithdrawableShares,
@@ -1008,11 +1120,16 @@ export function YieldNetworkVaultSurface() {
     unresolvedPastDue,
     isSanctioned,
     effectiveMaxWithdraw,
+    withdrawSharesWithinBalance,
+    userRealizedActiveUsdfr,
+    wholeWithdrawAssets,
+    wholeResidualAssets,
     withdrawParse.error,
     parsedWithdrawShares,
     withdrawAck,
   ]);
 
+  const hasLiveEstimatorClock = launchAt !== undefined && chainNowSec !== undefined;
   const elapsedProgramDays = useMemo(() => {
     if (!launchAt || launchAt === 0 || chainNowSec === undefined) return 0;
     return Math.max(0, Math.min(90, (chainNowSec - launchAt) / 86_400));
@@ -1037,6 +1154,15 @@ export function YieldNetworkVaultSurface() {
       sliceLimit > 0n ? refetchRequestIdsSlice() : Promise.resolve(),
       refetchWalletExtra(),
       depositUsdfrIn !== undefined ? refetchPreviewDeposit() : Promise.resolve(),
+      netWithdrawableShares !== undefined && netWithdrawableShares > 0n
+        ? refetchWholeNetActiveAssets()
+        : Promise.resolve(),
+      withdrawSharesWithinBalance
+        ? refetchWholeWithdrawAssets()
+        : Promise.resolve(),
+      remNetSharesForRead !== undefined && remNetSharesForRead > 0n
+        ? refetchWholeResidualAssets()
+        : Promise.resolve(),
       userRequestIds.length > 0 ? refetchQueueReqs() : Promise.resolve(),
       claimableRequests.length > 0 ? refetchPreviews() : Promise.resolve(),
     ]);
@@ -1293,10 +1419,7 @@ export function YieldNetworkVaultSurface() {
       }
 
       if (previewRedeemReadsError || previewUsdcOut === undefined || previewUsdcOut === 0n) return;
-      const minUsdcOut =
-        previewUsdcOut > 1n
-          ? (previewUsdcOut * (10_000n - YN_SLIPPAGE_BPS)) / 10_000n || 1n
-          : 1n;
+      const minUsdcOut = computeYnMinUsdcOut(previewUsdcOut);
 
       const deadline = await resolveChainDeadline();
       if (prepGenRef.current !== prepGen || writeFlow.isBusy?.()) return;
@@ -1632,7 +1755,9 @@ export function YieldNetworkVaultSurface() {
             {tvlCapUsdc !== undefined
               ? tvlClosed
                 ? "$0.00 (Deposits Closed)"
-                : `$${fmtAmount(tvlCapUsdc, 6, 0)} (${(tvlPct ?? 0).toFixed(1)}% used)`
+                : tvlPct !== undefined
+                  ? `$${fmtAmount(tvlCapUsdc, 6, 0)} (${tvlPct.toFixed(1)}% used)`
+                  : `$${fmtAmount(tvlCapUsdc, 6, 0)} (–)`
               : "–"}
           </p>
         </div>
@@ -1707,8 +1832,12 @@ export function YieldNetworkVaultSurface() {
                 </>
               ) : programState === 4 ? (
                 "Completed"
+              ) : programSecRemaining !== undefined ? (
+                formatYnDuration(programSecRemaining)
+              ) : vaultReads?.[6]?.status === "failure" || vaultReadsError ? (
+                "Read error"
               ) : (
-                formatYnDuration(programSecRemaining ?? 0)
+                "–"
               )}
             </p>
           </div>
@@ -1859,8 +1988,13 @@ export function YieldNetworkVaultSurface() {
 
                 {programState !== undefined && programState >= 1 && programState <= 3 ? (
                   <div className="rounded-card border border-line bg-surface/60 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink-muted">
-                    The global 90-day clock is already running ({formatYnDuration(programSecRemaining ?? 0)} remaining).
-                    New deposits receive the active fixed-rate tier for the remainder of the global 90-day window.
+                    The global 90-day clock is already running (
+                    {programSecRemaining !== undefined
+                      ? `${formatYnDuration(programSecRemaining)} remaining`
+                      : vaultReads?.[6]?.status === "failure" || vaultReadsError
+                        ? "remaining time unavailable (read error)"
+                        : "checking remaining time…"}
+                    ). New deposits receive the active fixed-rate tier for the remainder of the global 90-day window.
                   </div>
                 ) : null}
 
@@ -1895,9 +2029,15 @@ export function YieldNetworkVaultSurface() {
                       {allowlistEnabled === undefined
                         ? "–"
                         : allowlistEnabled
-                          ? isUserAllowlisted === true
-                            ? "Allowlisted"
-                            : "Not Allowlisted"
+                          ? !isConnected
+                            ? "Allowlist active (connect wallet)"
+                            : isUserAllowlisted === true
+                              ? "Allowlisted"
+                              : isUserAllowlisted === false
+                                ? "Not Allowlisted"
+                                : userReads?.[2]?.status === "failure" || userReadsError
+                                  ? "Read error"
+                                  : "Checking…"
                           : "Open (non-sanctioned)"}
                     </span>
                   </div>
@@ -1946,13 +2086,23 @@ export function YieldNetworkVaultSurface() {
                       </span>
                     </div>
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-ink-muted">Surviving principal basis (last checkpointed)</span>
+                      <span className="text-ink-muted">
+                        {principalBasisDisplay?.label ?? "Surviving principal basis (last checkpointed)"}
+                      </span>
                       <span className="tnum text-right font-medium text-ink">
-                        {userSurvivingPrincipal18 !== undefined
-                          ? `$${fmtFixedTrunc(userSurvivingPrincipal18, 18, 2)}`
+                        {principalBasisDisplay !== null
+                          ? `$${fmtFixedTrunc(principalBasisDisplay.primaryAmount18, 18, 2)}`
                           : "–"}
                       </span>
                     </div>
+                    {principalBasisDisplay?.secondaryAmount18 !== undefined && principalBasisDisplay.secondaryLabel ? (
+                      <div className="flex items-baseline justify-between gap-4 text-[12px]">
+                        <span className="text-ink-faint">{principalBasisDisplay.secondaryLabel}</span>
+                        <span className="tnum text-right text-ink-muted">
+                          ${fmtFixedTrunc(principalBasisDisplay.secondaryAmount18, 18, 2)}
+                        </span>
+                      </div>
+                    ) : null}
                     <div className="flex items-baseline justify-between gap-4">
                       <span className="text-ink-muted">Current net NAV value</span>
                       <span className="tnum text-right font-medium text-ink">
@@ -2089,7 +2239,11 @@ export function YieldNetworkVaultSurface() {
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div className="space-y-1">
                     <h3 className="font-display text-[16px] font-semibold tracking-tight text-ink">
-                      90-Day Fixed-Rate &amp; Delta Estimator ({estimate.coveredDays.toFixed(1)} Remaining Program Days)
+                      90-Day Fixed-Rate &amp; Delta Estimator (
+                      {hasLiveEstimatorClock
+                        ? `${estimate.coveredDays.toFixed(1)} Remaining Program Days`
+                        : "Illustrative 90-day full-term preview (live clock unavailable)"}
+                      )
                     </h3>
                     <p className="text-[12.5px] text-ink-muted">
                       Illustrative simple-APR model matching on-chain cumulative settlement (shortfall paid by Sylva;
@@ -2482,7 +2636,9 @@ export function YieldNetworkVaultSurface() {
                                       ? "bg-emerald-500/15 text-emerald-800"
                                       : r.statusLabel === "Read Error"
                                         ? "bg-red-500/15 text-red-800"
-                                        : r.statusLabel === "Completed" || r.statusLabel === "Loading…"
+                                        : r.statusLabel === "Completed" ||
+                                            r.statusLabel === "Loading…" ||
+                                            r.statusLabel === "Checking…"
                                           ? "bg-surface text-ink-faint"
                                           : "bg-amber-500/10 text-amber-800"
                                   }`}
@@ -2519,12 +2675,23 @@ export function YieldNetworkVaultSurface() {
                                         Direct USDC redemption currently unavailable — use Claim USDfr
                                       </div>
                                     ) : r.previewUsdcOut !== undefined && r.claimableUsdfr >= ONE_USDC_WAD ? (
-                                      <div
-                                        className={`whitespace-nowrap text-[11.5px] ${r.isImpairedQuote ? "text-amber-700" : "text-ink-muted"}`}
-                                      >
-                                        ≈ {fmtAmount(r.previewUsdcOut, 6, 2)} USDC
-                                        {r.isImpairedQuote ? " (sub-par)" : ""}
-                                      </div>
+                                      <>
+                                        <div
+                                          className={`whitespace-nowrap text-[11.5px] ${r.isImpairedQuote ? "text-amber-700" : "text-ink-muted"}`}
+                                          title={
+                                            r.isImpairedQuote
+                                              ? "Sub-par (<99.5% of par): direct USDC redemption quotes more than 0.50% below 1:1 par."
+                                              : undefined
+                                          }
+                                        >
+                                          ≈ {fmtAmount(r.previewUsdcOut, 6, 2)} USDC
+                                          {r.isImpairedQuote ? " · Sub-par (<99.5% of par)" : ""}
+                                        </div>
+                                        <div className="whitespace-nowrap text-[11px] text-ink-faint">
+                                          Min received (0.50% slippage):{" "}
+                                          {fmtAmount(computeYnMinUsdcOut(r.previewUsdcOut), 6, 2)} USDC
+                                        </div>
+                                      </>
                                     ) : r.claimableUsdfr > 0n && r.claimableUsdfr < ONE_USDC_WAD ? (
                                       <div className="text-[11.5px] text-amber-700">
                                         Dust (&lt; $0.000001) — Claim USDfr

@@ -27,10 +27,20 @@ inflate backing, while `ReserveManager.recognizedBackingValue()` dynamically sub
 physical USDC custody shortfall (`idleCustodyShortfall()`) and anyone may call
 `reconcileIdleUSDC()` to emit an on-chain observation (`IdleUSDCObserved`) without modifying
 recorded custody. That permissionless check cannot move funds or create a shortfall; it prevents
-an operator from hiding one. During an active custody shortfall, value-sensitive paths fail
-closed until the guardian arms a reserve-loss freeze (`armReserveLossFreeze`), governance
-ratifies a durable write-down (`ratifyAndOpen`), or physically recovered USDC is credited via
-`RESERVE_ADMIN_ROLE` (`creditRecoveredIdleUSDC`).
+an operator from hiding one. During an active custody shortfall, value-sensitive paths fail closed, and the incident follows a
+four-stage on-chain lifecycle in `ReserveManager`:
+1. **Guardian arm (`armReserveLossFreeze`):** `GUARDIAN_ROLE` arms an incident freeze bound to an
+   evidence hash, locking exits and curator withdrawals while custody is investigated.
+2. **Unratified cancel (`cancelUnratifiedArm`):** before any write-down is ratified (for example,
+   if missing USDC is physically returned and cures `idleCustodyShortfall()`), timelocked
+   governance may cancel the unratified arm.
+3. **Ratified write-down (`ratifyAndOpen`):** timelocked `RESERVE_ADMIN_ROLE` ratifies the live
+   canonical shortfall up to a governance-approved loss ceiling, reducing the idle ledger and
+   absorbing the loss through the global cascade (`absorbGlobalLoss` → sGROVE → sUSDfr).
+4. **Post-ratification recovery (`creditRecoveredIdleUSDC`):** after a write-down has been
+   ratified, physically recovered USDC cannot silently restore backing via an ordinary transfer; it
+   is credited only through `RESERVE_ADMIN_ROLE` `creditRecoveredIdleUSDC(armId, evidenceHash)`
+   against the bound incident's recovery capacity.
 
 ## Identified-per-asset collateral
 
@@ -82,22 +92,24 @@ That exposure can exist while queued-exit impairment is zero. Performance-fee NA
 excludes temporary curator and sGROVE capital, even when that capital improves the
 current redemption mark; the Stake panel compares it with the live global hurdle.
 
-Queued exits are marked before final loss realization. The zero-recovery case applies curator and
-sGROVE protection before calculating any sUSDfr impairment. Governance may replace that result
-temporarily with a lower, professionally assessed senior impairment backed by a published evidence
-hash. The assessment is bound to the revisioned risk snapshot and falls back to zero-recovery
-pricing immediately after any default, past-due, recovery, realization, curator-capacity change,
-backstop decrease, or expiry. A backstop increase is tolerated because it only adds junior
-protection. The displayed queue value is therefore an estimate at the current block, not a
-guaranteed settlement quote. For performance fees, the assessment separately snapshots the
-junior-capital credit standing at publication so a later capacity write cannot be treated as yield.
+Queued exits are marked before final loss realization. The zero-recovery calculation in
+`DefaultManager` applies curator and sGROVE protection before calculating any sUSDfr impairment.
+Since LMV Stage 2 executed on **6 December 2026** (block `26,569,101`), `sUSDfr.impairmentSource()`
+points to immutable `ConservativeExitImpairmentSource` (`0x4385…e8CC`), which:
+- holds share-destroying exits whenever unresolved past-due exposure is non-zero; and
+- **always** returns `DefaultManager`'s zero-recovery mark for `pendingSeniorImpairment()` (queued
+  exit pricing).
 
-The professional-assessment wrapper (`AssessedImpairmentSource`) is deployed in Ethereum V2 and,
-since LMV Stage 2 execution on 6 December 2026, sits behind `ConservativeExitImpairmentSource`
-(`0x4385…e8CC`), which holds share-destroying exits while unresolved past-due exposure is non-zero.
-Unless governance publishes a current revision-bound assessment, queue pricing returns the
-zero-recovery result. The recovery top-up distributor is not deployed or wired in V2; no top-up or
-airdrop is promised, automatic, or included in the redemption preview.
+A governance-published recovery assessment in `AssessedImpairmentSource` (`0x171e…00EB`) does **not**
+reduce queued exit impairment after the 6 December 2026 Stage 2 cutover (pre-Stage-2 deployments
+previously allowed assessed exit marks). Instead, `AssessedImpairmentSource` feeds **strictly**
+`performanceFeeImpairment()` (floored at the conservative senior exit mark) for performance-fee
+accounting, bound to the revisioned risk snapshot and automatically falling back to zero-recovery
+after any default, past-due, recovery, realization, curator-capacity change, backstop decrease, or
+30-day expiry (a backstop increase is tolerated because it only adds junior protection). The
+displayed queue value is therefore an estimate at the current block, not a guaranteed settlement
+quote. The recovery top-up distributor is not deployed or wired in V2; no top-up or airdrop is
+promised, automatic, or included in the redemption preview.
 
 Ethereum V2 is live and lending. See [Live deployment status](/docs/status) for the current
 loan book, what has run on mainnet, and the operating limits that apply, and the

@@ -14,12 +14,16 @@ export type RedeemRecord = {
   /** "wallet": handed to the wallet with no hash yet (outcome unknown until the hash is known). */
   phase: "wallet" | "submitted" | "tracking";
   sourceHash?: Hex; guid?: Hex; amount?: bigint; floor?: bigint; cursor?: RedeemCursor;
+  /** True once the redemption reached a verified terminal outcome (delivered/recovered with no ETH credit left, or reverted on BSC). */
+  terminal?: boolean;
 };
 const KEY = (account: Address) => `frv:bsc-redeem:v1:${account.toLowerCase()}`;
 /** Where a whole unreadable value moves to, once. */
 export const QUARANTINE_KEY = (account: Address, at: number) => `${KEY(account)}:unreadable:${at}`;
 /** Where removed unconfirmed records go (AE-W-16): their hashes are never simply deleted. */
 export const REMOVED_KEY = (account: Address) => `${KEY(account)}:removed`;
+/** Where unfinished records evicted at capacity are preserved instead of silently discarded (WEB-03 / W3). */
+export const OVERFLOW_KEY = (account: Address) => `${KEY(account)}:overflow`;
 const MAX_RECORDS = 200;
 const MAX_REMOVED = 50;
 const MAX_BYTES = 200_000;
@@ -35,6 +39,10 @@ function parseRecord(v: unknown, account: Address): RedeemRecord {
   if (r.amount !== undefined) out.amount = uint(r.amount, "saved amount");
   if (r.floor !== undefined) out.floor = uint(r.floor, "saved floor");
   if (r.cursor !== undefined) out.cursor = parseRedeemCursor(r.cursor);
+  if (r.terminal !== undefined) {
+    if (typeof r.terminal !== "boolean") throw new Error("Saved redemption terminal state is invalid.");
+    out.terminal = r.terminal;
+  }
   if (out.phase === "submitted" && !out.sourceHash || out.phase === "tracking" && !out.sourceHash && !out.guid) throw new Error("Saved redemption data is inconsistent.");
   return out;
 }
@@ -92,8 +100,48 @@ export function redeemJournal(storage: Pick<Storage, "getItem" | "setItem">, acc
     }), quarantined: null};
   };
   const records = (list: Entry[]) => list.flatMap(e => e.record ? [e.record] : []);
+  const archiveOverflow = (evicted: RedeemRecord[]) => {
+    if (evicted.length === 0) return;
+    const raw = storage.getItem(OVERFLOW_KEY(account));
+    const prior = raw === null ? [] : jsonArrayElements(raw);
+    if (prior === null) {
+      throw new Error("The overflow redemption archive is unreadable, so capacity eviction was refused.");
+    }
+    const appended = evicted.map(r => bridgeJson({...r, archivedAt: clock()}));
+    const text = `[${[...prior, ...appended].join(",")}]`;
+    storage.setItem(OVERFLOW_KEY(account), text);
+    if (storage.getItem(OVERFLOW_KEY(account)) !== text) {
+      throw new Error("Unfinished redemptions could not be archived to overflow storage. Nothing was changed.");
+    }
+  };
+  /**
+   * Trims to `MAX_RECORDS` without silently losing unfinished GUID-bearing redemptions (WEB-03 / W3):
+   * 1) Evict oldest completed/terminal records first.
+   * 2) Next evict oldest unreadable raw entries.
+   * 3) Next evict oldest unsent wallet-only entries (no hash, no guid).
+   * 4) If still over capacity, archive evicted unfinished records (preferring non-GUID before GUID)
+   *    into `OVERFLOW_KEY` so every recovery hash/GUID remains preserved locally.
+   */
+  const trimToCapacity = (list: Entry[]): Entry[] => {
+    if (list.length <= MAX_RECORDS) return list;
+    const kept = [...list];
+    const overflowed: RedeemRecord[] = [];
+    while (kept.length > MAX_RECORDS) {
+      let idx = kept.findIndex(e => e.record?.terminal === true);
+      if (idx < 0) idx = kept.findIndex(e => !e.record);
+      if (idx < 0) idx = kept.findIndex(e => e.record && !e.record.guid && !e.record.sourceHash);
+      if (idx < 0) idx = kept.findIndex(e => e.record && !e.record.guid);
+      if (idx < 0) idx = 0;
+      const [removed] = kept.splice(idx, 1);
+      if (removed?.record && !removed.record.terminal && (removed.record.guid || removed.record.sourceHash)) {
+        overflowed.push(removed.record);
+      }
+    }
+    archiveOverflow(overflowed);
+    return kept;
+  };
   const save = (list: Entry[]) => {
-    const kept = list.slice(-MAX_RECORDS);
+    const kept = trimToCapacity(list);
     storage.setItem(KEY(account), `[${kept.map(e => e.raw ?? bridgeJson(e.record)).join(",")}]`);
     return records(kept);
   };
@@ -104,6 +152,18 @@ export function redeemJournal(storage: Pick<Storage, "getItem" | "setItem">, acc
       const {list, quarantined} = entries();
       return {records: records(list), unreadable: list.filter(e => !e.record).length, quarantined};
     },
+    /** Reads any unfinished records preserved in overflow storage when active capacity was exceeded. */
+    loadOverflow(): RedeemRecord[] {
+      const raw = storage.getItem(OVERFLOW_KEY(account));
+      if (raw === null) return [];
+      const elements = jsonArrayElements(raw);
+      if (elements === null) return [];
+      const out: RedeemRecord[] = [];
+      for (const text of elements) {
+        try {out.push(parseRecord(JSON.parse(text), account));} catch {/* skip corrupted archive entry */}
+      }
+      return out;
+    },
     /** Adds a record unless one for the same transaction or redemption id already exists. */
     add(record: RedeemRecord) {
       record = parseRecord(JSON.parse(bridgeJson(record)), account);
@@ -111,7 +171,7 @@ export function redeemJournal(storage: Pick<Storage, "getItem" | "setItem">, acc
       if (records(list).some(r => same(r, record))) return records(list);
       return save([...list, {record}]);
     },
-    update(createdAt: number, patch: Partial<Pick<RedeemRecord, "phase" | "sourceHash" | "guid" | "cursor">>) {
+    update(createdAt: number, patch: Partial<Pick<RedeemRecord, "phase" | "sourceHash" | "guid" | "cursor" | "terminal">>) {
       const {list} = entries();
       const index = list.findIndex(e => e.record?.createdAt === createdAt);
       if (index < 0) return records(list);

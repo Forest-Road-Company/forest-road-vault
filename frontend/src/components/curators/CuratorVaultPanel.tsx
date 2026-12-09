@@ -452,11 +452,16 @@ export function CuratorVaultPanel() {
 
   const banner = CURATOR_VAULT.isDevnet ? (
     <p className="mb-5 rounded-md border border-line bg-surface px-4 py-2.5 text-[13px] text-ink-muted">
-      <span className="font-semibold text-ink">Devnet rehearsal.</span> This surface is wired to the
+      <span className="font-semibold text-ink">Solana devnet preview (not mainnet).</span> This surface is wired to the
       Solana devnet program and a test mint. Nothing here has value. The mainnet program is wired
-      only after the audit and the deployment ceremony.
+      only after specialist Solana review, counsel clearance, and the mainnet deployment ceremony.
     </p>
-  ) : null;
+  ) : (
+    <p className="mb-5 rounded-md border border-line bg-surface px-4 py-2.5 text-[13px] text-ink-muted">
+      <span className="font-semibold text-ink">Solana mainnet-beta.</span> Transactions signed here act on live USDC
+      and live curator commitments governed by your bilateral agreement.
+    </p>
+  );
 
   if (!connected || !publicKey) {
     return (
@@ -642,14 +647,17 @@ export function CuratorVaultPanel() {
       ) : null}
       {revoked ? (
         <p className="mt-4 text-[13.5px] text-ink-muted">
-          Forest Road has withdrawn approval for new deposits from this wallet. Your principal,
-          accrued coupons, notice and withdrawal rights are unaffected.
+          Forest Road has withdrawn approval for new deposits from this wallet. Revocation closes
+          new deposits only: existing committed principal remains subject to treasury draws while
+          deployed, coupon payout holds operate separately from principal withdrawal, and matured
+          withdrawals remain subject to undrawn principal and available vault cash.
         </p>
       ) : null}
       {position.payoutHalted ? (
         <p role="alert" className="mt-4 text-[13.5px] text-ink-muted">
           Coupon payouts to this wallet are on hold pending a review by Forest Road. Accrual
-          continues and the amount stays owed; withdrawals are unaffected.
+          continues and the amount stays owed; principal withdrawal eligibility operates separately
+          and remains subject to lock/notice maturity, undrawn principal, and available vault cash.
         </p>
       ) : null}
 

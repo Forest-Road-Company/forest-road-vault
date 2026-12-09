@@ -125,6 +125,7 @@ export function EthereumCuratorPanel() {
       approved: stakeReads.data?.[w]?.result === true,
       posted: big(stakeReads.data?.[w + 1]?.result),
       pool: big(classReads.data?.[c]?.result),
+      target: big(classReads.data?.[c + 1]?.result),
       required: big(classReads.data?.[c + 2]?.result),
       headroom: big(classReads.data?.[c + 3]?.result),
       unresolvedDefaults: big(classReads.data?.[c + 4]?.result),
@@ -226,6 +227,50 @@ export function EthereumCuratorPanel() {
     </div>
   );
 
+  const readOnlyClassSummary = classReadsSettled ? (
+    <div className="mt-6 border-t border-line pt-5">
+      <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-muted">
+        Live per-class first-loss pools (read-only)
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-[13px]">
+          <thead>
+            <tr className="text-left text-ink-faint">
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Class</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Class pool</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Required first-loss</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">First-loss target</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Headroom</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 font-medium">Unresolved defaults</th>
+            </tr>
+          </thead>
+          <tbody>
+            {views.map((v) => (
+              <tr key={v.classId.toString()} className="border-t border-line">
+                <td className="whitespace-nowrap py-2 pr-4 text-ink">{v.name}</td>
+                <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.pool, USDFR_DECIMALS)} USDfr</td>
+                <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.required, USDFR_DECIMALS)} USDfr</td>
+                <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.target, USDFR_DECIMALS)} USDfr</td>
+                <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.headroom, USDFR_DECIMALS)} USDfr</td>
+                <td className="whitespace-nowrap py-2 font-mono">{v.unresolvedDefaults.toString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-[12.5px] leading-relaxed text-ink-faint">
+        Ordinary facility losses draw only from that loan&apos;s class pool. Headroom is pool
+        capital above on-chain{" "}
+        <span className="font-mono">
+          requiredFirstLoss = max(min(exposure, firstLossTarget), declared defaulted + past-due exposure)
+        </span>{" "}
+        (failing closed if the credit book is unreadable); per-class default freezes require an
+        explicit timelocked governance <span className="font-mono">liftDefaultFreeze</span> action
+        distinct from borrower workout resolution.
+      </p>
+    </div>
+  ) : null;
+
   if (!mounted) {
     return (
       <div className="operate">
@@ -246,6 +291,7 @@ export function EthereumCuratorPanel() {
         <div className="mt-4">
           <ConnectControl />
         </div>
+        {readOnlyClassSummary}
       </div>
     );
   }
@@ -316,6 +362,7 @@ export function EthereumCuratorPanel() {
           wallet does not display or control that position; connect the Safe over WalletConnect or
           submit the calls from the Safe Transaction Builder.
         </p>
+        {readOnlyClassSummary}
         <div className="mt-5 border-t border-line pt-5">
           <p className="text-[13px] font-semibold text-ink">Previously posted capital?</p>
           <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
@@ -376,6 +423,7 @@ export function EthereumCuratorPanel() {
               <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Your posting</th>
               <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Class pool</th>
               <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">Required by live facilities</th>
+              <th scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">First-loss target</th>
               <th scope="col" className="whitespace-nowrap py-1.5 font-medium">Withdrawable now</th>
             </tr>
           </thead>
@@ -389,6 +437,7 @@ export function EthereumCuratorPanel() {
                 <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.posted, USDFR_DECIMALS)} USDfr</td>
                 <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.pool, USDFR_DECIMALS)} USDfr</td>
                 <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.required, USDFR_DECIMALS)} USDfr</td>
+                <td className="whitespace-nowrap py-2 pr-4 font-mono">{fmtAmount(v.target, USDFR_DECIMALS)} USDfr</td>
                 <td className="whitespace-nowrap py-2 font-mono">{fmtAmount(withdrawableNow(v, exitsBlocked), USDFR_DECIMALS)} USDfr</td>
               </tr>
             ))}
@@ -397,8 +446,15 @@ export function EthereumCuratorPanel() {
       </div>
       <p className="mt-2 text-[13px] leading-relaxed text-ink-faint">
         Your posting is your share of the class pool as the module values it now; it falls when the
-        pool absorbs a loss. Withdrawable is your posting capped by the capital the class holds above
-        what its live facilities require, and nothing while a facility in the class is in default.
+        pool absorbs a loss. Withdrawable is your posting capped by the class headroom above
+        on-chain{" "}
+        <span className="font-mono">
+          requiredFirstLoss = max(min(exposure, firstLossTarget), declared defaulted + past-due exposure)
+        </span>{" "}
+        (failing closed if the credit book is unreadable), and zero while any per-class default
+        freeze counter is open — each freeze requires an explicit timelocked governance{" "}
+        <span className="font-mono">liftDefaultFreeze</span> action distinct from borrower workout
+        resolution.
       </p>
 
       {/* ── post or withdraw ───────────────────────────────────────────── */}
