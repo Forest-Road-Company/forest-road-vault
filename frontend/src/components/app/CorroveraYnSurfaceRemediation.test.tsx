@@ -132,6 +132,10 @@ vi.mock("wagmi", () => ({
       lastSliceArgs = arg.args;
       return mockRequestIdsSliceResult;
     }
+    if (arg.functionName === "convertToAssets") {
+      const shares = typeof arg.args?.[0] === "bigint" ? arg.args[0] : 0n;
+      return {data: (shares * 1_050_000_000_000_000_000n) / 10n ** 24n, isError: false, refetch: vi.fn()};
+    }
     return {data: 95_000n * 10n ** 24n, isError: false, refetch: vi.fn()};
   },
   useReadContracts: (arg: ReadContractsArg) => mockReadsHandler(arg),

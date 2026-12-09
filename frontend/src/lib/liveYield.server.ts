@@ -8,7 +8,7 @@ import {
 } from "@/config/contracts";
 import {BRIDGE_ABI, RESERVES_ABI, VAULT_ABI, WATERFALL_ABI} from "@/lib/abi";
 import {createArchiveRpcTransport} from "@/lib/archiveTransport.server";
-import {decodeFacilityEconomics, type OutstandingLoan} from "@/lib/book";
+import {decodeFacilityEconomics, resolveFacilityPrincipal, type OutstandingLoan} from "@/lib/book";
 import {EXPECTED_CHAIN} from "@/lib/chain";
 import {computeLiveVaultYield, type LiveVaultYieldWire} from "@/lib/liveYield";
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
@@ -58,17 +58,6 @@ export function liveYieldRpcUrl(): string {
   if (url.username || url.password) throw new Error("live yield RPC must not contain URL credentials");
   if (url.hash) throw new Error("live yield RPC must not contain a URL fragment");
   return url.toString();
-}
-
-function decodeAccruedDebtPrincipal(result: unknown): bigint | null {
-  if (!result || typeof result !== "object") return null;
-  const named = result as {principal?: bigint | number; known?: boolean};
-  const positional = result as readonly unknown[];
-  const known = named.known ?? (Array.isArray(result) ? positional[8] : undefined);
-  if (known !== true) return null;
-  const principal = named.principal ?? (Array.isArray(result) ? positional[0] : undefined);
-  if (typeof principal !== "bigint" && typeof principal !== "number") return null;
-  return BigInt(principal);
 }
 
 export interface LiveYieldDeps {
@@ -189,10 +178,16 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
       if (!economics || deployed === undefined) {
         throw new Error("Facility yield decode failed");
       }
-      const accruedPrincipal =
-        accruedEntry?.status === "success" ? decodeAccruedDebtPrincipal(accruedEntry.result) : null;
+      const outstandingPrincipal = resolveFacilityPrincipal({
+        deployed,
+        accruedEntry,
+        isMainnet: IS_MAINNET,
+      });
+      if (outstandingPrincipal === null) {
+        throw new Error("Facility accruedDebt principal unavailable");
+      }
       loans.push({
-        outstandingPrincipal: accruedPrincipal !== null ? accruedPrincipal : deployed,
+        outstandingPrincipal,
         interestRateBps: economics.interestRateBps,
         state: economics.state,
       });

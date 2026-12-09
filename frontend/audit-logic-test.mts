@@ -1621,9 +1621,9 @@ if (!existsSync(new URL("../contracts/src/interfaces/", import.meta.url))) {
       transparencyDashboard.includes("curatorPools.reduce"),
   );
   check(
-    "transparency: curator capital is measured against outstanding loans",
+    "transparency: curator capital is measured against deployed credit (incl. accrued interest)",
     transparencyDashboard.includes("(curatorCapital * 10_000n) / deployed") &&
-      transparencyDashboard.includes("of outstanding loans"),
+      transparencyDashboard.includes("of deployed credit (incl. accrued interest)"),
   );
   check(
     "transparency: top card shows the ADR-0035 shared live sGROVE reserve",

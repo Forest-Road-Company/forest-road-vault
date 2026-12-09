@@ -347,8 +347,9 @@ export function formatSafeUtcTimestamp(tsSec: number | bigint | undefined): stri
   return `${new Date(num * 1000).toISOString().replace("T", " ").slice(0, 16)} UTC`;
 }
 
-export function formatYnDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "Ended";
+export function formatYnDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds)) return "–";
+  if (seconds <= 0) return "Ended";
   if (seconds < 60) return "< 1m";
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3_600);
@@ -356,6 +357,105 @@ export function formatYnDuration(seconds: number): string {
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
+}
+
+/** Computes the exact wallet slippage floor (`minUsdcOut`) submitted to `claimWithdrawal` (0.50% slippage; D070). */
+export function computeYnMinUsdcOut(previewUsdcOut: bigint): bigint {
+  return previewUsdcOut > 1n
+    ? (previewUsdcOut * (10_000n - YN_SLIPPAGE_BPS)) / 10_000n || 1n
+    : 1n;
+}
+
+export interface YnPrincipalBasisDisplay {
+  /** Primary displayed principal amount (18-dec USDfr). */
+  readonly primaryAmount18: bigint;
+  /** Label describing the primary principal basis honestly. */
+  readonly label: string;
+  /** Optional secondary basis displayed when historical loss-scaling and unscaled basis diverge. */
+  readonly secondaryAmount18?: bigint;
+  readonly secondaryLabel?: string;
+}
+
+const WAD_18 = 10n ** 18n;
+
+/**
+ * Resolves the principal-basis display for a YieldNetworkVault account (YN-01 / D094a / H-02).
+ *
+ * During the 90-day fixed-rate term — and on Day 90+ for any account whose `programSettled` is
+ * still `false` (unfinalized program or unsettled in-term depositor) — every deposit in
+ * `activePrincipal18` was normalized by `lossScaleWad`, so `activePrincipal18 * lossScaleWad / 1e18`
+ * is the exact surviving principal. Never flip an unsettled account solely on `programState === 4`.
+ *
+ * Once `programFinalized` AND `u.programSettled === true` (which only happens post-finalization),
+ * subsequent post-term `recordDeposit` calls add raw unscaled `usdfrDelta` into both
+ * `activePrincipal18` and `depositedBasis18`:
+ *  - Pure post-term depositors (`activePrincipal18 === depositedBasis18` and all in-term accrual/
+ *    settlement counters zero) show unscaled `depositedBasis18` cleanly with no misleading scaled row.
+ *  - Settled accounts with in-term activity (possibly commingled with post-term deposits) show
+ *    unscaled `depositedBasis18` plus an honest conservative lower-bound secondary row.
+ */
+export function computeYnPrincipalBasisDisplay(params: {
+  activePrincipal18: bigint | undefined;
+  depositedBasis18: bigint | undefined;
+  lossScaleWad: bigint | undefined;
+  programState: number | undefined;
+  programSettled: boolean | undefined;
+  cumReq18: bigint | undefined;
+  cumActSigned18: bigint | undefined;
+  settledSurplus18: bigint | undefined;
+  claimedShortfall18: bigint | undefined;
+}): YnPrincipalBasisDisplay | null {
+  const {
+    activePrincipal18,
+    depositedBasis18,
+    lossScaleWad,
+    programState,
+    programSettled,
+    cumReq18,
+    cumActSigned18,
+    settledSurplus18,
+    claimedShortfall18,
+  } = params;
+  if (
+    activePrincipal18 === undefined ||
+    depositedBasis18 === undefined ||
+    lossScaleWad === undefined
+  ) {
+    return null;
+  }
+  const scaledPrincipal18 = (activePrincipal18 * lossScaleWad) / WAD_18;
+  if (lossScaleWad === WAD_18) {
+    return {
+      primaryAmount18: scaledPrincipal18,
+      label: "Surviving principal basis (last checkpointed)",
+    };
+  }
+  if (programState === 4 && programSettled === true) {
+    const isPostTermOnly =
+      activePrincipal18 === depositedBasis18 &&
+      cumReq18 === 0n &&
+      cumActSigned18 === 0n &&
+      claimedShortfall18 === 0n &&
+      settledSurplus18 === 0n;
+    if (isPostTermOnly) {
+      return {
+        primaryAmount18: depositedBasis18,
+        label: "Post-term deposit basis (unscaled)",
+      };
+    }
+    return {
+      primaryAmount18: depositedBasis18,
+      label: "Cumulative deposited basis (unscaled; includes any post-term deposits)",
+      secondaryAmount18: scaledPrincipal18,
+      secondaryLabel: "Conservative lower bound if all active basis were in-term (loss-scaled)",
+    };
+  }
+  return {
+    primaryAmount18: scaledPrincipal18,
+    label: "Surviving principal basis (loss-adjusted)",
+    secondaryAmount18: depositedBasis18,
+    secondaryLabel: "Unscaled deposited basis",
+  };
 }
 
 export const YN_ERROR_MESSAGES: Record<string, string> = {

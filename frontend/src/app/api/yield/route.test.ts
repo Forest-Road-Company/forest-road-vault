@@ -60,7 +60,7 @@ describe("/api/yield", () => {
     expect(ok.headers.get("vercel-cdn-cache-control")).toBe(
       "public, s-maxage=60, stale-while-revalidate=300, stale-if-error=600",
     );
-    expect(await ok.json()).toEqual(SAMPLE_YIELD);
+    expect(await ok.json()).toEqual({...SAMPLE_YIELD, stale: false});
 
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -72,6 +72,7 @@ describe("/api/yield", () => {
       const stale = await GET(new Request("https://forestroadvault.com/api/yield"));
       expect(stale.status).toBe(200);
       expect(stale.headers.get("cdn-cache-control")).toBe("public, s-maxage=60");
+      expect(await stale.json()).toEqual({...SAMPLE_YIELD, stale: true});
       expect(spy).toHaveBeenCalledWith(
         expect.stringContaining("live.yield failed, serving last whole answer: Error"),
       );

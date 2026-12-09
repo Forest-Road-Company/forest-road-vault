@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * Transparency dashboard: every number is a direct contract read against the live
- * configured deployment, and every panel links the contract it reads so any figure can
- * be reconciled on Etherscan (CLAUDE.md §2.2: frontend↔contract reconciliation).
- * No aggregation happens off-chain beyond formatting.
+ * Transparency dashboard: live protocol balances and parameters come from on-chain multicalls,
+ * ratio summaries are derived from those reads, and cumulative historical credit/revenue panels
+ * come from server-cached contract event history through the reported block. Every panel links
+ * its primary contract address so figures can be reconciled directly on Etherscan.
  */
 
-import {useEffect, useState} from "react";
+import {useEffect, useMemo, useState} from "react";
+import {parseAbi} from "viem";
 import {useBlockNumber, useReadContract, useReadContracts} from "wagmi";
 import {
   CONTRACTS,
@@ -46,6 +47,45 @@ import {PROTOCOL_POLL} from "@/lib/polling";
 const EXPLORER = EXPLORER_BASE_URL
   ? `${EXPLORER_BASE_URL}/address/`
   : null;
+const MULTICALL3_ADDRESS = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
+const MULTICALL3_BLOCK_ABI = parseAbi([
+  "function getBlockNumber() view returns (uint256 blockNumber)",
+]);
+const QUEUE_RECONCILE_MAX_REQUESTS = 100n;
+/**
+ * Bounds inner callData bytes for the atomic RedemptionQueue USDfr reconciliation multicall
+ * (`USDfr.balanceOf(RedemptionQueue)` + `request(0..N-1)`). For N <= 100, 101 calls × 36 inner
+ * bytes = 3,636 bytes <= 4,000 (~22.7 KiB outer `aggregate3` calldata), fitting inside a single
+ * `/api/rpc`-compliant Multicall3 batch so physical custody and claimant liabilities always read
+ * from the exact same EVM block (H-01 / D060).
+ */
+export const QUEUE_RECONCILE_MULTICALL_BATCH_SIZE = 4_000;
+
+export function buildQueueReconcileContracts(totalQueueRequests: bigint | undefined) {
+  if (
+    totalQueueRequests === undefined ||
+    totalQueueRequests === 0n ||
+    totalQueueRequests > QUEUE_RECONCILE_MAX_REQUESTS ||
+    !CONTRACTS.USDfr ||
+    !CONTRACTS.RedemptionQueue
+  ) {
+    return [];
+  }
+  return [
+    {
+      address: CONTRACTS.USDfr,
+      abi: ERC20_ABI,
+      functionName: "balanceOf" as const,
+      args: [CONTRACTS.RedemptionQueue] as const,
+    },
+    ...Array.from({length: Number(totalQueueRequests)}, (_, i) => ({
+      address: CONTRACTS.RedemptionQueue!,
+      abi: QUEUE_ABI,
+      functionName: "request" as const,
+      args: [BigInt(i)] as const,
+    })),
+  ];
+}
 
 type RevenueState =
   | {phase: "loading"}
@@ -53,6 +93,7 @@ type RevenueState =
       phase: "ready";
       originationFees: bigint;
       interestFees: bigint;
+      unissuedInterestFees: bigint;
       performanceFees: bigint;
       managementFees: bigint;
     }
@@ -113,6 +154,38 @@ export function TransparencyDashboard() {
       {address: CONTRACTS.MintRedeemController!, abi: CONTROLLER_ABI, functionName: "totalUSDfr"},
       {address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "recognizedBackingValue"},
       {address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "reserveLossExitsLocked"},
+      // Index 32: pin displayed snapshot block directly to this multicall (WEB-12 / R044a).
+      {address: MULTICALL3_ADDRESS, abi: MULTICALL3_BLOCK_ABI, functionName: "getBlockNumber"},
+      // Indices 33-34: physical USDC custody check against recorded idle reserve (WEB-10 / D064).
+      {address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "idleCustodyShortfall"},
+      {address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "observeIdleUSDC"},
+      // Indices 35-36: settling epoch state & remaining locked budget (WEB-11 / D066).
+      {address: CONTRACTS.RedemptionQueue!, abi: QUEUE_ABI, functionName: "isSettling"},
+      {address: CONTRACTS.RedemptionQueue!, abi: QUEUE_ABI, functionName: "settlementBudgetRemaining"},
+      // Indices 37-38: physical sUSDfr & USDfr custody held by RedemptionQueue (D060 / DOC-28).
+      {address: CONTRACTS.sUSDfr!, abi: ERC20_ABI, functionName: "balanceOf", args: [CONTRACTS.RedemptionQueue!]},
+      {address: CONTRACTS.USDfr!, abi: ERC20_ABI, functionName: "balanceOf", args: [CONTRACTS.RedemptionQueue!]},
+      // Indices 39-58: per-class CuratorModule target, requirement, headroom & unresolved defaults (WEB-08 / D049).
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "firstLossTarget", args: [1n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "firstLossTarget", args: [2n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "firstLossTarget", args: [3n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "firstLossTarget", args: [4n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "firstLossTarget", args: [5n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "requiredFirstLoss", args: [1n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "requiredFirstLoss", args: [2n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "requiredFirstLoss", args: [3n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "requiredFirstLoss", args: [4n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "requiredFirstLoss", args: [5n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "headroom", args: [1n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "headroom", args: [2n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "headroom", args: [3n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "headroom", args: [4n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "headroom", args: [5n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [1n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [2n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [3n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [4n]},
+      {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [5n]},
     ],
   });
   const {data: feeData} = useReadContracts({
@@ -151,6 +224,29 @@ export function TransparencyDashboard() {
         : undefined;
   const reserveLossExitsLocked =
     data?.[31]?.status === "success" ? (data[31].result as boolean) : undefined;
+  const multicallBlockNumber = v(32);
+  const snapshotBlock = multicallBlockNumber ?? blockNumber;
+  const custodyShortfall = v(33);
+  const observedIdleRaw =
+    data?.[34]?.status === "success"
+      ? (data[34].result as readonly [bigint, bigint, bigint] | undefined)
+      : undefined;
+  const observedIdle =
+    Array.isArray(observedIdleRaw) &&
+    typeof observedIdleRaw[0] === "bigint" &&
+    typeof observedIdleRaw[1] === "bigint" &&
+    typeof observedIdleRaw[2] === "bigint"
+      ? {recorded: observedIdleRaw[0], live: observedIdleRaw[1], shortfall: observedIdleRaw[2]}
+      : undefined;
+  const observedIdleSurplus =
+    observedIdle && observedIdle.live > observedIdle.recorded
+      ? observedIdle.live - observedIdle.recorded
+      : 0n;
+  const queueIsSettling =
+    data?.[35]?.status === "success" ? (data[35].result as boolean) : undefined;
+  const queueSettlementBudgetRemaining = v(36);
+  const queuePhysicalSusdfr = v(37);
+  const headlineQueuePhysicalUsdfr = v(38);
   const queueSettlementFrozen =
     (unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n) ||
     reserveLossExitsLocked === true;
@@ -172,6 +268,31 @@ export function TransparencyDashboard() {
   const protocolFeeBps = data?.[17]?.status === "success" ? (data[17].result as number) : undefined;
   const waterfallFeeRecipient = data?.[18]?.status === "success" ? (data[18].result as string) : undefined;
   const curatorPools = [v(19), v(20), v(21), v(22), v(23)];
+  const curatorTargets = [v(39), v(40), v(41), v(42), v(43)];
+  const curatorRequired = [v(44), v(45), v(46), v(47), v(48)];
+  const curatorHeadroom = [v(49), v(50), v(51), v(52), v(53)];
+  const curatorUnresolvedDefaults = [v(54), v(55), v(56), v(57), v(58)];
+  const curatorClasses = VERTICALS.map((vertical, index) => {
+    const pool = curatorPools[index];
+    const required = curatorRequired[index];
+    const target = curatorTargets[index];
+    const derivedHeadroom =
+      pool !== undefined && required !== undefined
+        ? pool > required
+          ? pool - required
+          : 0n
+        : undefined;
+    return {
+      classId: index + 1,
+      name: vertical.name,
+      slug: vertical.slug,
+      pool,
+      required,
+      target,
+      headroom: curatorHeadroom[index] ?? derivedHeadroom,
+      unresolvedDefaults: curatorUnresolvedDefaults[index],
+    };
+  });
   const originationFeeBps = [24, 25, 26, 27, 28].map(
     (index) => data?.[index]?.result as number | undefined,
   );
@@ -188,6 +309,72 @@ export function TransparencyDashboard() {
     args: [queueHead ?? 0n],
     query: {...POLL, enabled: hasQueueHead},
   });
+  // H-01 / D060 / DOC-28: atomic single-block reconciliation of queue physical USDfr custody
+  // (`balanceOf` at index 0) alongside bounded claimant sums (`request(0..N-1)` at indices 1..N).
+  const queueRequestContracts = useMemo(
+    () => buildQueueReconcileContracts(totalQueueRequests),
+    [totalQueueRequests],
+  );
+  const {data: queueRequestRows} = useReadContracts({
+    contracts: queueRequestContracts,
+    allowFailure: true,
+    batchSize: QUEUE_RECONCILE_MULTICALL_BATCH_SIZE,
+    query: {...POLL, enabled: queueRequestContracts.length > 0},
+  });
+  const queueClaimantTotals = useMemo(() => {
+    if (totalQueueRequests === undefined) return undefined;
+    if (totalQueueRequests === 0n) {
+      return {
+        shares: 0n,
+        claimableUsdfr: 0n,
+        physicalUsdfr: headlineQueuePhysicalUsdfr,
+        capped: false as const,
+      };
+    }
+    if (totalQueueRequests > QUEUE_RECONCILE_MAX_REQUESTS) {
+      return {
+        shares: queuedShares,
+        claimableUsdfr: undefined,
+        physicalUsdfr: undefined,
+        capped: true as const,
+      };
+    }
+    if (!queueRequestRows || queueRequestRows.length !== 1 + Number(totalQueueRequests)) {
+      return undefined;
+    }
+    const physicalEntry = queueRequestRows[0];
+    if (physicalEntry?.status !== "success" || typeof physicalEntry.result !== "bigint") {
+      return undefined;
+    }
+    let shares = 0n;
+    let claimableUsdfr = 0n;
+    for (let i = 1; i < queueRequestRows.length; i++) {
+      const row = queueRequestRows[i];
+      if (row.status !== "success" || !Array.isArray(row.result)) return undefined;
+      const tuple = row.result as readonly [string, bigint, bigint, bigint, bigint];
+      if (typeof tuple[1] !== "bigint" || typeof tuple[2] !== "bigint") return undefined;
+      shares += tuple[1];
+      claimableUsdfr += tuple[2];
+    }
+    return {shares, claimableUsdfr, physicalUsdfr: physicalEntry.result, capped: false as const};
+  }, [headlineQueuePhysicalUsdfr, queueRequestRows, queuedShares, totalQueueRequests]);
+  const queuePhysicalUsdfr =
+    queueClaimantTotals !== undefined &&
+    !queueClaimantTotals.capped &&
+    queueClaimantTotals.physicalUsdfr !== undefined
+      ? queueClaimantTotals.physicalUsdfr
+      : headlineQueuePhysicalUsdfr;
+  const queueSusdfrDelta =
+    queuePhysicalSusdfr !== undefined && queuedShares !== undefined
+      ? queuePhysicalSusdfr - queuedShares
+      : undefined;
+  const queueUsdfrDelta =
+    queueClaimantTotals !== undefined &&
+    !queueClaimantTotals.capped &&
+    queueClaimantTotals.physicalUsdfr !== undefined &&
+    queueClaimantTotals.claimableUsdfr !== undefined
+      ? queueClaimantTotals.physicalUsdfr - queueClaimantTotals.claimableUsdfr
+      : undefined;
   const fv = (i: number) => feeData?.[i]?.result as bigint | undefined;
   const performanceFeeBps = feeData?.[0]?.result as number | undefined;
   const managementFeeBps = feeData?.[1]?.result as number | undefined;
@@ -240,7 +427,11 @@ export function TransparencyDashboard() {
         const history = parseTransparencyHistoryResponse(await response.json());
         if (controller.signal.aborted) return;
         setHistoryBlock(history.asOfBlock);
-        setRevenue({phase: "ready", ...history.revenue});
+        setRevenue({
+          phase: "ready",
+          ...history.revenue,
+          unissuedInterestFees: history.seniorIncomeBreakdown.unissuedInterestFees,
+        });
         setCreditPerformance({phase: "ready", metrics: history.credit});
       } catch {
         if (controller.signal.aborted) return;
@@ -320,7 +511,7 @@ export function TransparencyDashboard() {
   return (
     <div className="transparency-console mt-12">
       <div className="transparency-ledger-rail" role="region" aria-label="Live transparency reconciliation path" data-viewport-replay="" data-viewport-reveal="">
-        <div><span><i /> RPC head</span><strong>{blockNumber?.toLocaleString("en-US") ?? "reading"}</strong></div>
+        <div><span><i /> Snapshot block</span><strong>{snapshotBlock?.toLocaleString("en-US") ?? "reading"}</strong></div>
         <b aria-hidden><i /></b>
         <div><span>USDfr supply</span><strong>{fmtBand(supply)}</strong></div>
         <b aria-hidden><i /></b>
@@ -389,10 +580,10 @@ export function TransparencyDashboard() {
                 : collateralValue?.staleMarkAsOf != null
                   ? `last digital-asset mark ${formatUtcMinute(collateralValue.staleMarkAsOf)}, awaiting update`
                   : grossCollateralAndReservesBps !== null
-                  ? `${formatBps(grossCollateralAndReservesBps)} of funds on loan`
+                  ? `${formatBps(grossCollateralAndReservesBps)} of deployed credit (incl. accrued interest)`
                   : deployed === 0n
                     ? "no funds currently on loan"
-                    : "idle reserve + gross loan collateral"}
+                    : "recorded idle reserve + gross loan collateral"}
             </p>
           </div>
           <div>
@@ -404,7 +595,7 @@ export function TransparencyDashboard() {
             </p>
             <p className="mt-1 text-[13px] text-on-navy-muted">
               {curatorCapitalBps !== null
-                ? `${formatBps(curatorCapitalBps)} of outstanding loans`
+                ? `${formatBps(curatorCapitalBps)} of deployed credit (incl. accrued interest)`
                 : "sum of all sector pools"}
             </p>
           </div>
@@ -417,7 +608,7 @@ export function TransparencyDashboard() {
             </p>
             <p className="mt-1 text-[13px] text-on-navy-muted">
               {backstopReserveBps !== null
-                ? `${formatBps(backstopReserveBps)} of loans · $${fmtBand(coverageCapacity)} live callable reserve`
+                ? `${formatBps(backstopReserveBps)} of deployed credit (incl. accrued interest) · $${fmtBand(coverageCapacity)} live callable reserve`
                 : `$${fmtBand(coverageCapacity)} live callable reserve`}
             </p>
           </div>
@@ -441,12 +632,38 @@ export function TransparencyDashboard() {
 
       {/* ── Panels ────────────────────────────────────────────────────── */}
       <div className="transparency-modules mt-5">
-        <Panel title="Reserves" eyebrow="Liquidity" kind="reserves" addr={CONTRACTS.ReserveManager!}>
-          <Row k="Idle USDC reserve" val={`$${fmt(idle)}`} />
-          <Row k="Deployed credit (principal + accrued)" val={`$${fmt(deployed)}`} />
+        <Panel
+          title="Reserves"
+          eyebrow="Liquidity"
+          kind="reserves"
+          provenance="On-chain multicall"
+          liveDot
+          addr={CONTRACTS.ReserveManager!}
+        >
+          <Row k="Recorded idle USDC" val={`$${fmt(idle)}`} />
+          {observedIdle !== undefined ? (
+            <Row k="Physical USDC custody" val={`$${fmtAmount(observedIdle.live, 6, 2)}`} />
+          ) : null}
+          <Row k="Deployed credit face (incl. accrued interest)" val={`$${fmt(deployed)}`} />
+          {custodyShortfall !== undefined && custodyShortfall > 0n ? (
+            <p role="alert" className="mt-3 rounded-md border border-danger/50 bg-danger/10 px-3 py-2 text-[12.5px] font-medium text-danger">
+              Custody shortfall detected: physical USDC custody is ${fmt(custodyShortfall)} below recorded idle reserves.
+            </p>
+          ) : observedIdleSurplus > 0n ? (
+            <p className="mt-3 text-[12.5px] leading-relaxed text-ink-muted">
+              Reconciliation note: physical USDC balance exceeds recorded idle reserves by ${fmtAmount(observedIdleSurplus, 6, 6)} USDC (unclassified direct transfer surplus).
+            </p>
+          ) : null}
         </Panel>
 
-        <Panel title="sGROVE backstop" eyebrow="Loss protection" kind="backstop" addr={CONTRACTS.sGROVE!}>
+        <Panel
+          title="sGROVE backstop"
+          eyebrow="Loss protection"
+          kind="backstop"
+          provenance="On-chain multicall"
+          liveDot
+          addr={CONTRACTS.sGROVE!}
+        >
           <Row k="Live callable reserve" val={`$${fmt(coverageCapacity)}`} />
           <Row k="Funded coverage reserve" val={`$${fmt(coverageReserve)}`} />
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
@@ -455,21 +672,75 @@ export function TransparencyDashboard() {
           </p>
         </Panel>
 
-        <Panel title="Redemption queue" eyebrow="Redemptions" kind="queue" addr={CONTRACTS.RedemptionQueue!}>
+        <Panel
+          title="Redemption queue"
+          eyebrow="Redemptions"
+          kind="queue"
+          provenance="On-chain multicall"
+          liveDot
+          addr={CONTRACTS.RedemptionQueue!}
+        >
           <Row k="Current epoch" val={epoch?.toString() ?? "–"} />
           <Row
             k="Settlement status"
             val={
               reserveLossExitsLocked === true
                 ? "frozen · reserve-loss exit lock active"
-                : settlementStatusText
+                : queueIsSettling === true && !queueSettlementFrozen
+                  ? "settling epoch in progress"
+                  : settlementStatusText
             }
           />
           <Row
-            k="Queued shares"
+            k="Queued shares (claimants)"
             val={queuedShares !== undefined ? `${fmtAmount(queuedShares, SHARE_DECIMALS, 4)} sUSDfr` : "–"}
           />
-          <Row k="Settlement liquidity" val={`$${fmt(queueLiquidity)}`} />
+          {queuePhysicalSusdfr !== undefined ? (
+            <Row
+              k="Queue sUSDfr custody"
+              val={`${fmtAmount(queuePhysicalSusdfr, SHARE_DECIMALS, 4)} sUSDfr`}
+            />
+          ) : null}
+          {queueClaimantTotals && !queueClaimantTotals.capped && queueClaimantTotals.claimableUsdfr !== undefined ? (
+            <Row
+              k="Claimable USDfr (claimants)"
+              val={`${fmt(queueClaimantTotals.claimableUsdfr, 4)} USDfr`}
+            />
+          ) : null}
+          {queuePhysicalUsdfr !== undefined ? (
+            <Row
+              k="Queue USDfr custody"
+              val={`${fmt(queuePhysicalUsdfr, 4)} USDfr`}
+            />
+          ) : null}
+          {queueIsSettling === true ? (
+            <Row
+              k="Remaining epoch budget"
+              val={`$${fmt(queueSettlementBudgetRemaining)}`}
+            />
+          ) : null}
+          <Row k="Current epoch liquidity cap" val={`$${fmt(queueLiquidity)}`} />
+          {queueSusdfrDelta !== undefined && queueSusdfrDelta !== 0n ? (
+            <p role="status" className="mt-3 text-[12.5px] font-medium text-warn">
+              Queue sUSDfr custody reconciliation item:{" "}
+              {queueSusdfrDelta > 0n
+                ? `+${queueSusdfrDelta.toString()} raw share units (${fmtAmount(queueSusdfrDelta, SHARE_DECIMALS, 6)} sUSDfr) above claimant total (direct transfer surplus).`
+                : `${queueSusdfrDelta.toString()} raw share units below claimant total.`}
+            </p>
+          ) : null}
+          {queueUsdfrDelta !== undefined && queueUsdfrDelta !== 0n ? (
+            <p role="status" className="mt-2 text-[12.5px] font-medium text-warn">
+              Queue USDfr custody reconciliation item:{" "}
+              {queueUsdfrDelta > 0n
+                ? `+${queueUsdfrDelta.toString()} wei (${fmtAmount(queueUsdfrDelta, 18, 6)} USDfr) above summed claimant balances (unclassified direct transfer surplus).`
+                : `${queueUsdfrDelta.toString()} wei below summed claimant balances.`}
+            </p>
+          ) : null}
+          {queueClaimantTotals?.capped ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
+              Queue USDfr claimant sum exceeds the {QUEUE_RECONCILE_MAX_REQUESTS.toString()}-request browser read bound; physical USDfr custody is shown above.
+            </p>
+          ) : null}
           {queueSettlementFrozen ? (
             <p className="mt-3 text-[13px] font-medium text-warn">
               Settlement is currently frozen on-chain until{" "}
@@ -478,7 +749,97 @@ export function TransparencyDashboard() {
           ) : null}
         </Panel>
 
-        <Panel title="sUSDfr vault" eyebrow="Senior position" kind="vault" addr={CONTRACTS.sUSDfr!}>
+        <Panel
+          title="Curator first-loss by class"
+          eyebrow="First-loss protection"
+          kind="curator"
+          provenance="On-chain multicall"
+          liveDot
+          addr={CONTRACTS.CuratorModule!}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-[12.5px]">
+              <thead>
+                <tr className="border-b border-line text-left text-ink-faint">
+                  <th scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">Risk class</th>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right font-medium">Pool balance</th>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right font-medium">Required first-loss</th>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right font-medium">First-loss target</th>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right font-medium">Headroom</th>
+                  <th scope="col" className="whitespace-nowrap py-2 text-right font-medium">Unresolved defaults</th>
+                </tr>
+              </thead>
+              <tbody>
+                {curatorClasses.map((row) => (
+                  <tr key={row.slug} className="border-t border-line">
+                    <td className="whitespace-nowrap py-2 pr-4 font-medium text-ink">
+                      Class {row.classId} · {row.name}
+                    </td>
+                    <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                      {row.pool !== undefined ? `$${fmt(row.pool)}` : "–"}
+                    </td>
+                    <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                      {row.required !== undefined ? `$${fmt(row.required)}` : "–"}
+                    </td>
+                    <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                      {row.target !== undefined ? `$${fmt(row.target)}` : "–"}
+                    </td>
+                    <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                      {row.headroom !== undefined ? `$${fmt(row.headroom)}` : "–"}
+                    </td>
+                    <td className="tnum whitespace-nowrap py-2 text-right font-mono text-ink">
+                      {row.unresolvedDefaults !== undefined ? row.unresolvedDefaults.toString() : "–"}
+                    </td>
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-line font-semibold">
+                  <td className="whitespace-nowrap py-2 pr-4 text-ink">All classes (sum)</td>
+                  <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                    {curatorCapital !== undefined ? `$${fmt(curatorCapital)}` : "–"}
+                  </td>
+                  <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                    {curatorRequired.every((x): x is bigint => x !== undefined)
+                      ? `$${fmt(curatorRequired.reduce((a, b) => a + b, 0n))}`
+                      : "–"}
+                  </td>
+                  <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                    {curatorTargets.every((x): x is bigint => x !== undefined)
+                      ? `$${fmt(curatorTargets.reduce((a, b) => a + b, 0n))}`
+                      : "–"}
+                  </td>
+                  <td className="tnum whitespace-nowrap py-2 pr-4 text-right font-mono text-ink">
+                    {curatorClasses.every((c) => c.headroom !== undefined)
+                      ? `$${fmt(curatorClasses.reduce((a, c) => a + c.headroom!, 0n))}`
+                      : "–"}
+                  </td>
+                  <td className="tnum whitespace-nowrap py-2 text-right font-mono text-ink">
+                    {curatorUnresolvedDefaults.every((x): x is bigint => x !== undefined)
+                      ? curatorUnresolvedDefaults.reduce((a, b) => a + b, 0n).toString()
+                      : "–"}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-ink-faint">
+            Ordinary facility credit losses draw only from that loan&apos;s own class pool — pools
+            do not cross-subsidize ordinary credit losses in other classes. Reserve custody
+            incidents (<span className="font-mono">absorbGlobalLoss</span>) and impaired direct
+            USDfr exits can draw globally across classes. Headroom is{" "}
+            <span className="font-mono">max(0, poolBalance − requiredFirstLoss)</span>, and
+            withdrawals also remain frozen per class until timelocked governance explicitly calls{" "}
+            <span className="font-mono">liftDefaultFreeze</span> for each recorded default.
+          </p>
+        </Panel>
+
+        <Panel
+          title="sUSDfr vault"
+          eyebrow="Senior position"
+          kind="vault"
+          provenance="On-chain multicall"
+          liveDot
+          addr={CONTRACTS.sUSDfr!}
+        >
           <Row k="Staked assets" val={`${fmt(vaultAssets)} USDfr`} />
           <Row k="Shares outstanding" val={vaultShares !== undefined ? fmtAmount(vaultShares, SHARE_DECIMALS) : "–"} />
           <Row
@@ -524,11 +885,18 @@ export function TransparencyDashboard() {
           </p>
         </Panel>
 
-        <Panel title="The book" eyebrow="Credit portfolio" kind="book" addr={CONTRACTS.CollateralRegistry!}>
+        <Panel
+          title="The book"
+          eyebrow="Credit portfolio"
+          kind="book"
+          provenance="On-chain multicall · derived"
+          liveDot
+          addr={CONTRACTS.CollateralRegistry!}
+        >
           <Row k="Facilities originated" val={facilities?.toString() ?? "–"} />
           <Row k="Book exposure" val={`$${fmt(bookExposure)}`} />
           <Row
-            k="Performing weighted yield"
+            k="Performing weighted coupon"
             val={
               bookYield?.performingWeightedAverageBps !== null &&
               bookYield?.performingWeightedAverageBps !== undefined
@@ -537,7 +905,7 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="All-outstanding contractual yield"
+            k="All-outstanding contractual coupon"
             val={
               bookYield?.weightedAverageBps !== null &&
               bookYield?.weightedAverageBps !== undefined
@@ -546,11 +914,11 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="Performing principal"
+            k="Live contractual principal (performing, incl. capitalized PIK)"
             val={bookYield ? `$${fmt(bookYield.performingPrincipal)}` : "–"}
           />
           <Row
-            k="Gross performing income run-rate"
+            k="Gross performing coupon run-rate (nominal)"
             val={
               bookYield
                 ? `${fmt(bookYield.performingGrossAnnualInterest, 2)} USDfr/yr`
@@ -558,17 +926,30 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="Non-performing principal"
+            k="Non-performing contractual principal"
             val={bookYield ? `$${fmt(bookYield.nonPerformingPrincipal)}` : "–"}
           />
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
-            Gross contractual tiers, weighted by live outstanding principal. The
-            performing rate includes only Active and Amortizing loans; it is not
-            realized cash yield or an sUSDfr return.
+            Nominal gross contractual coupon projection weighted by live contractual principal
+            (incl. capitalized PIK, distinct from deployed credit face incl. uncapitalized
+            accrued interest and from cumulative original funded principal). Performing rates
+            include only Active and Amortizing loans on an annualized 365-day contractual basis
+            before Waterfall interest fees and ADR-0031 vault fees; they are not realized cash
+            yield or an sUSDfr return.
           </p>
         </Panel>
 
-        <Panel title="Historical credit performance" eyebrow="Realised outcomes" kind="history" addr={CONTRACTS.DefaultManager!}>
+        <Panel
+          title="Historical credit performance"
+          eyebrow="Realised outcomes"
+          kind="history"
+          provenance={
+            historyBlock !== undefined
+              ? `Cached event history · block ${historyBlock.toLocaleString("en-US")}`
+              : "Cached event history"
+          }
+          addr={CONTRACTS.DefaultManager!}
+        >
           <Row
             k="Overall net default rate"
             val={
@@ -579,7 +960,7 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="Net principal written off"
+            k="Cumulative realized credit loss (principal & accrued interest written down)"
             val={
               creditPerformance.phase === "ready"
                 ? `$${fmt(creditPerformance.metrics.netLoss)}`
@@ -587,7 +968,7 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="Cumulative funded principal"
+            k="Cumulative original funded principal"
             val={
               creditPerformance.phase === "ready"
                 ? `$${fmt(creditPerformance.metrics.fundedPrincipal)}`
@@ -612,10 +993,11 @@ export function TransparencyDashboard() {
             );
           })}
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
-            Cumulative principal written off after cash recoveries, divided by
-            cumulative principal actually funded. Full recoveries contribute zero.
-            Unresolved defaults remain in live risk metrics and are not counted as
-            historical loss until realized.
+            Cumulative realized credit loss (principal and accrued interest written down after cash
+            recoveries) divided by cumulative original funded principal. Because written-down
+            accrued interest is included in the numerator, the realized loss rate can exceed 100%.
+            Full recoveries contribute zero. Unresolved defaults remain in live risk metrics and
+            are not counted as historical loss until realized.
           </p>
           {creditPerformance.phase === "error" ? (
             <p className="mt-2 text-[13px] text-warn">
@@ -624,8 +1006,18 @@ export function TransparencyDashboard() {
           ) : null}
         </Panel>
 
-        <Panel title="Protocol revenue" eyebrow="Protocol economics" kind="revenue" addr={CONTRACTS.WaterfallEngine!}>
-          <Row k="Revenue since deployment" val={`${fmt(totalRevenue, 4)} USDfr-equiv.`} />
+        <Panel
+          title="Protocol revenue"
+          eyebrow="Protocol economics"
+          kind="revenue"
+          provenance={
+            historyBlock !== undefined
+              ? `Cached event history · block ${historyBlock.toLocaleString("en-US")}`
+              : "Cached event history"
+          }
+          addr={CONTRACTS.WaterfallEngine!}
+        >
+          <Row k="Delivered revenue since deployment" val={`${fmt(totalRevenue, 4)} USDfr-equiv.`} />
           <Row
             k="Origination fees collected"
             val={
@@ -635,13 +1027,19 @@ export function TransparencyDashboard() {
             }
           />
           <Row
-            k="Interest fees"
+            k="Interest fees delivered"
             val={
               revenue.phase === "ready"
                 ? `${fmt(revenue.interestFees, 4)} USDfr`
                 : "–"
             }
           />
+          {revenue.phase === "ready" && revenue.unissuedInterestFees > 0n ? (
+            <Row
+              k="Unissued accrued interest fees"
+              val={`${fmt(revenue.unissuedInterestFees, 4)} USDfr`}
+            />
+          ) : null}
           <Row
             k="Performance fees"
             val={
@@ -725,14 +1123,23 @@ export function TransparencyDashboard() {
           ) : null}
         </Panel>
 
-        <Panel title="Provenance" eyebrow="Source & freshness" kind="provenance" addr={CONTRACTS.MintRedeemController!}>
+        <Panel
+          title="Provenance"
+          eyebrow="Source & freshness"
+          kind="provenance"
+          provenance="Metadata"
+          addr={CONTRACTS.MintRedeemController!}
+        >
           <Row k="Network" val={NETWORK_NAME} />
-          <Row k="As of block" val={blockNumber?.toString() ?? "–"} />
-          <Row k="History through block" val={historyBlock?.toString() ?? "–"} />
+          <Row k="Multicall snapshot block" val={snapshotBlock?.toString() ?? "–"} />
+          <Row k="Cached history through block" val={historyBlock?.toString() ?? "–"} />
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
-            Every figure on this page is a direct contract read
+            Live balances and parameters are read via on-chain multicall pinned to the snapshot
+            block above; ratios are derived from those reads; cumulative credit outcomes and
+            protocol revenue come from server-cached contract event history through the history
+            block shown
             {EXPLORER
-              ? ". Click any panel's address to reconcile it on Etherscan. "
+              ? ". Click any panel's contract address to reconcile it on Etherscan. "
               : ". This local fork has no block explorer. "}
             {IS_TESTNET ? "Test tokens; no real value." : "Live Ethereum mainnet state."}
           </p>
@@ -746,6 +1153,7 @@ type TransparencyPanelKind =
   | "reserves"
   | "backstop"
   | "queue"
+  | "curator"
   | "vault"
   | "book"
   | "history"
@@ -756,12 +1164,16 @@ function Panel({
   title,
   eyebrow,
   kind,
+  provenance,
+  liveDot = false,
   addr,
   children,
 }: {
   title: string;
   eyebrow: string;
   kind: TransparencyPanelKind;
+  provenance: string;
+  liveDot?: boolean;
   addr: string;
   children: React.ReactNode;
 }) {
@@ -770,7 +1182,7 @@ function Panel({
       <header className="transparency-module__head">
         <div className="transparency-module__meta">
           <p>{eyebrow}</p>
-          <span><i aria-hidden="true" /> Live read</span>
+          <span>{liveDot ? <i aria-hidden="true" /> : null} {provenance}</span>
         </div>
         <div className="transparency-module__title">
           <h3 className="font-display text-[17px] font-semibold tracking-tight">{title}</h3>

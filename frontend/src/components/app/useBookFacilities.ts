@@ -3,16 +3,24 @@
 import {useMemo} from "react";
 import {parseAbi} from "viem";
 import {useReadContract, useReadContracts} from "wagmi";
-import {CONTRACTS} from "@/config/contracts";
+import {CONTRACTS, IS_MAINNET} from "@/config/contracts";
 import {ATTESTATION_ORACLE_ABI, BRIDGE_ABI, RESERVES_ABI} from "@/lib/abi";
 import {
   decodeFacilityCollateral,
   decodeFacilityEconomics,
+  resolveFacilityPrincipal,
 } from "@/lib/book";
 import {PROTOCOL_POLL} from "@/lib/polling";
 
 const POLL = PROTOCOL_POLL;
 export const MAX_CLIENT_FACILITIES = 1_000n;
+/**
+ * Bounds inner callData bytes per Multicall3 `aggregate3` batch so outer encoded calldata stays
+ * strictly below `/api/rpc`'s 32,768-byte calldata cap and 160-subcall cap AND aligns chunk
+ * boundaries to exact whole facilities (4 + 24 * 4 * 36 = 3,460 bytes = 24 full facilities per
+ * batch, never splitting Facility #25 across two multicalls; WEB-12 / R044a / I-01).
+ */
+export const BOOK_FACILITIES_MULTICALL_BATCH_SIZE = 3_460;
 const MULTICALL3_ADDRESS = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
 const MULTICALL3_TIMESTAMP_ABI = parseAbi([
   "function getCurrentBlockTimestamp() view returns (uint256 timestamp)",
@@ -25,7 +33,7 @@ export type DecodedBookFacility = {
   ltvBps: bigint;
   interestRateBps: bigint;
   state: number;
-  /** True principal outstanding (accruedDebt.principal when available, falling back to deployedTo). */
+  /** Contractual coupon-bearing principal (`accruedDebt.principal` on V2 mainnet; fails closed if missing). */
   outstandingPrincipal: bigint;
   valuation: bigint;
   valuationAsOf: bigint;
@@ -46,21 +54,11 @@ function decodeValuation(result: unknown): {value: bigint; asOf: bigint} | null 
   return {value: BigInt(value), asOf: BigInt(asOf)};
 }
 
-function decodeAccruedDebtPrincipal(result: unknown): bigint | null {
-  if (!result || typeof result !== "object") return null;
-  const named = result as {principal?: bigint | number; known?: boolean};
-  const positional = result as readonly unknown[];
-  const known = named.known ?? (Array.isArray(result) ? positional[8] : undefined);
-  if (known !== true) return null;
-  const principal = named.principal ?? (Array.isArray(result) ? positional[0] : undefined);
-  if (typeof principal !== "bigint" && typeof principal !== "number") return null;
-  return BigInt(principal);
-}
-
-function decodeBookFacilities(
+export function decodeBookFacilities(
   facilityCount: bigint | undefined,
   capped: boolean,
   data: readonly {status: "success" | "failure"; result?: unknown}[] | undefined,
+  isMainnet: boolean = IS_MAINNET,
 ): {
   facilityCount: bigint | undefined;
   blockTimestamp: bigint | null;
@@ -96,15 +94,20 @@ function decodeBookFacilities(
     const economics = decodeFacilityEconomics(facilityEntry.result);
     const collateral = decodeFacilityCollateral(facilityEntry.result);
     const deployed = deployedEntry.result as bigint | undefined;
-    const accruedPrincipal =
-      accruedEntry?.status === "success" ? decodeAccruedDebtPrincipal(accruedEntry.result) : null;
     const valuation = decodeValuation(valuationEntry.result);
     if (!economics || !collateral || deployed === undefined || !valuation) {
       return {facilityCount, blockTimestamp, facilities: null, capped};
     }
-    // Prefer ReserveManager.accruedDebt(tokenId).principal when available & known so continuous
-    // interest accrual does not inflate principal-derived collateral reference or coupon weight.
-    const outstandingPrincipal = accruedPrincipal !== null ? accruedPrincipal : deployed;
+    // Fail closed on V2 mainnet if `accruedDebt` fails or is unknown for a non-zero facility,
+    // never substituting `deployedTo` (which includes uncapitalized/frozen accrued interest; WEB-05 / D017).
+    const outstandingPrincipal = resolveFacilityPrincipal({
+      deployed,
+      accruedEntry,
+      isMainnet,
+    });
+    if (outstandingPrincipal === null) {
+      return {facilityCount, blockTimestamp, facilities: null, capped};
+    }
     decoded.push({
       tokenId: BigInt(index + 1),
       ...collateral,
@@ -117,12 +120,53 @@ function decodeBookFacilities(
   return {facilityCount, blockTimestamp, facilities: decoded, capped};
 }
 
+/** Builds the enumerable facility multicall contract descriptor list (exported for batch-bound tests). */
+export function buildBookFacilityContracts(facilityCount: bigint) {
+  if (facilityCount > MAX_CLIENT_FACILITIES) return [];
+  const perFacility = Array.from({length: Number(facilityCount)}, (_, index) => {
+    const tokenId = BigInt(index + 1);
+    return [
+      {
+        address: CONTRACTS.ClaimBridge!,
+        abi: BRIDGE_ABI,
+        functionName: "facility" as const,
+        args: [tokenId] as const,
+      },
+      {
+        address: CONTRACTS.ReserveManager!,
+        abi: RESERVES_ABI,
+        functionName: "deployedTo" as const,
+        args: [tokenId] as const,
+      },
+      {
+        address: CONTRACTS.ReserveManager!,
+        abi: RESERVES_ABI,
+        functionName: "accruedDebt" as const,
+        args: [tokenId] as const,
+      },
+      {
+        address: CONTRACTS.AttestationOracle!,
+        abi: ATTESTATION_ORACLE_ABI,
+        functionName: "latestValuation" as const,
+        args: [tokenId] as const,
+      },
+    ];
+  }).flat();
+  return [
+    {
+      address: MULTICALL3_ADDRESS,
+      abi: MULTICALL3_TIMESTAMP_ABI,
+      functionName: "getCurrentBlockTimestamp" as const,
+    },
+    ...perFacility,
+  ];
+}
+
 /**
  * Shared multicall over enumerable facility NFTs. Used by both `useBookEconomics` and
- * `useCollateralValue` so React Query deduplicates all facility reads into one atomic multicall,
+ * `useCollateralValue` so React Query deduplicates all facility reads into bounded multicall batches,
  * including `Multicall3.getCurrentBlockTimestamp()` (eliminating block-vs-multicall timestamp skew)
- * and `ReserveManager.accruedDebt(tokenId)` (using principal-only outstanding balance rather than
- * accrued-interest-inflated `deployedTo`).
+ * and `ReserveManager.accruedDebt(tokenId)` (failing closed on mainnet if principal cannot be read).
  */
 export function useBookFacilities(knownFacilityCount?: bigint) {
   const {data: fetchedFacilityCount} = useReadContract({
@@ -139,51 +183,13 @@ export function useBookFacilities(knownFacilityCount?: bigint) {
 
   const contracts = useMemo(() => {
     if (facilityCount === undefined || facilityCount > MAX_CLIENT_FACILITIES) return [];
-    const perFacility = Array.from({length: Number(facilityCount)}, (_, index) => {
-      const tokenId = BigInt(index + 1);
-      return [
-        {
-          address: CONTRACTS.ClaimBridge!,
-          abi: BRIDGE_ABI,
-          functionName: "facility" as const,
-          args: [tokenId] as const,
-        },
-        {
-          address: CONTRACTS.ReserveManager!,
-          abi: RESERVES_ABI,
-          functionName: "deployedTo" as const,
-          args: [tokenId] as const,
-        },
-        {
-          address: CONTRACTS.ReserveManager!,
-          abi: RESERVES_ABI,
-          functionName: "accruedDebt" as const,
-          args: [tokenId] as const,
-        },
-        {
-          address: CONTRACTS.AttestationOracle!,
-          abi: ATTESTATION_ORACLE_ABI,
-          functionName: "latestValuation" as const,
-          args: [tokenId] as const,
-        },
-      ];
-    }).flat();
-    return [
-      {
-        address: MULTICALL3_ADDRESS,
-        abi: MULTICALL3_TIMESTAMP_ABI,
-        functionName: "getCurrentBlockTimestamp" as const,
-      },
-      ...perFacility,
-    ];
+    return buildBookFacilityContracts(facilityCount);
   }, [facilityCount]);
 
   const {data} = useReadContracts({
     contracts,
     allowFailure: true,
-    // Keep the entire facility book + Multicall3.getCurrentBlockTimestamp() inside one atomic
-    // aggregate3 eth_call (viem defaults to 1,024 bytes, which splits at >=8 facilities).
-    batchSize: 65_536,
+    batchSize: BOOK_FACILITIES_MULTICALL_BATCH_SIZE,
     query: {
       ...POLL,
       enabled: facilityCount !== undefined && facilityCount <= MAX_CLIENT_FACILITIES,

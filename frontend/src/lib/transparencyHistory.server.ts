@@ -3,6 +3,8 @@ import {createPublicClient} from "viem";
 import {
   BRIDGE_HISTORY_ABI,
   DEFAULT_HISTORY_ABI,
+  RESERVE_HISTORY_ABI,
+  RESERVES_ABI,
   VAULT_HISTORY_ABI,
   WATERFALL_HISTORY_ABI,
 } from "@/lib/abi";
@@ -23,6 +25,7 @@ import {
   serializeTransparencyHistory,
   summarizeTransparencyHistory,
   type TransparencyHistoryWire,
+  type UnissuedAccrualSnapshot,
 } from "@/lib/transparencyHistory";
 
 const CACHE_TTL_MS = 60_000;
@@ -30,7 +33,7 @@ const STALE_IF_ERROR_MS = 600_000;
 const ARCHIVE_HISTORY_CONCURRENCY = 3;
 const MAX_SPLITS_PER_CHUNK = 64;
 const LOG_RESULT_LIMIT = 1_000;
-const SNAPSHOT_BLOB_PATH = `transparency-history/chain-${EXPECTED_CHAIN.id}-finalized-v1.json`;
+const SNAPSHOT_BLOB_PATH = `transparency-history/chain-${EXPECTED_CHAIN.id}-finalized-v2.json`;
 const SNAPSHOT_IO_TIMEOUT_MS = 4_000;
 const SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024;
 const SNAPSHOT_MAX_EVENTS = 100_000;
@@ -80,6 +83,8 @@ export interface TransparencyEventsBatch {
   losses: Array<{classId?: bigint; loss?: bigint}>;
   originationFees: Array<{fee?: bigint}>;
   distributions: Array<{fee?: bigint; toVault?: bigint}>;
+  /** Continuous-accrual physical deliveries (`ReserveManager.AccrualMaterialized`, WEB-04 / D005). */
+  materializations?: Array<{senior?: bigint; fee?: bigint}>;
   performanceFees: Array<{feeAssets?: bigint}>;
   managementFees: Array<{feeAssets?: bigint}>;
 }
@@ -95,6 +100,8 @@ export interface TransparencyHistoryDeps {
   getChainId: () => Promise<number>;
   getLatestAndFinalizedBlocks: () => Promise<{latest: bigint; finalized: bigint}>;
   readRange: (fromBlock: bigint, toBlock: bigint) => Promise<TransparencyEventsBatch>;
+  /** Optional pinned-block read of `ReserveManager.accrualSnapshot()` for unissued senior & fee claims. */
+  readUnissuedAccrual?: (asOfBlock: bigint) => Promise<UnissuedAccrualSnapshot>;
   snapshotKey?: string;
   snapshotStore?: TransparencyHistorySnapshotStore;
 }
@@ -154,6 +161,10 @@ function serializeBatch(events: TransparencyEventsBatch) {
       ...(e.fee !== undefined ? {fee: e.fee.toString()} : {}),
       ...(e.toVault !== undefined ? {toVault: e.toVault.toString()} : {}),
     })),
+    materializations: (events.materializations ?? []).map((e) => ({
+      ...(e.senior !== undefined ? {senior: e.senior.toString()} : {}),
+      ...(e.fee !== undefined ? {fee: e.fee.toString()} : {}),
+    })),
     performanceFees: events.performanceFees.map((e) => ({
       ...(e.feeAssets !== undefined ? {feeAssets: e.feeAssets.toString()} : {}),
     })),
@@ -179,6 +190,7 @@ function parseBatch(raw: unknown): TransparencyEventsBatch | null {
   const lossesRaw = list("losses");
   const originationFeesRaw = list("originationFees");
   const distributionsRaw = list("distributions");
+  const materializationsRaw = obj.materializations === undefined ? [] : list("materializations");
   const performanceFeesRaw = list("performanceFees");
   const managementFeesRaw = list("managementFees");
   if (
@@ -187,6 +199,7 @@ function parseBatch(raw: unknown): TransparencyEventsBatch | null {
     !lossesRaw ||
     !originationFeesRaw ||
     !distributionsRaw ||
+    !materializationsRaw ||
     !performanceFeesRaw ||
     !managementFeesRaw
   ) {
@@ -226,6 +239,13 @@ function parseBatch(raw: unknown): TransparencyEventsBatch | null {
     if (fee === null || toVault === null) return null;
     distributions.push({fee, toVault});
   }
+  const materializations: NonNullable<TransparencyEventsBatch["materializations"]> = [];
+  for (const item of materializationsRaw) {
+    const senior = parseRequiredBigInt(item.senior);
+    const fee = parseRequiredBigInt(item.fee);
+    if (senior === null || fee === null) return null;
+    materializations.push({senior, fee});
+  }
   const performanceFees: TransparencyEventsBatch["performanceFees"] = [];
   for (const item of performanceFeesRaw) {
     const feeAssets = parseRequiredBigInt(item.feeAssets);
@@ -238,7 +258,16 @@ function parseBatch(raw: unknown): TransparencyEventsBatch | null {
     if (feeAssets === null) return null;
     managementFees.push({feeAssets});
   }
-  return {originated, funded, losses, originationFees, distributions, performanceFees, managementFees};
+  return {
+    originated,
+    funded,
+    losses,
+    originationFees,
+    distributions,
+    materializations,
+    performanceFees,
+    managementFees,
+  };
 }
 
 function isBlobConflict(error: unknown): boolean {
@@ -408,6 +437,7 @@ function emptyBatch(): TransparencyEventsBatch {
     losses: [],
     originationFees: [],
     distributions: [],
+    materializations: [],
     performanceFees: [],
     managementFees: [],
   };
@@ -420,6 +450,7 @@ function mergeBatches(a: TransparencyEventsBatch, b: TransparencyEventsBatch): T
     losses: [...a.losses, ...b.losses],
     originationFees: [...a.originationFees, ...b.originationFees],
     distributions: [...a.distributions, ...b.distributions],
+    materializations: [...(a.materializations ?? []), ...(b.materializations ?? [])],
     performanceFees: [...a.performanceFees, ...b.performanceFees],
     managementFees: [...a.managementFees, ...b.managementFees],
   };
@@ -461,8 +492,25 @@ const COMBINED_HISTORY_ABI = [
   ...BRIDGE_HISTORY_ABI,
   ...DEFAULT_HISTORY_ABI,
   ...WATERFALL_HISTORY_ABI,
+  ...RESERVE_HISTORY_ABI,
   ...VAULT_FEE_EVENTS_ABI,
 ] as const;
+
+function decodeUnissuedAccrualSnapshot(raw: unknown): UnissuedAccrualSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return {seniorUnissued: 0n, feeUnissued: 0n};
+  }
+  const named = raw as {seniorUnissued?: bigint | number; feeUnissued?: bigint | number; enabled?: boolean};
+  const positional = raw as readonly unknown[];
+  const enabled = named.enabled ?? (Array.isArray(raw) ? positional[7] : undefined);
+  if (enabled === false) return {seniorUnissued: 0n, feeUnissued: 0n};
+  const senior = named.seniorUnissued ?? (Array.isArray(raw) ? positional[3] : undefined);
+  const fee = named.feeUnissued ?? (Array.isArray(raw) ? positional[4] : undefined);
+  return {
+    seniorUnissued: typeof senior === "bigint" || typeof senior === "number" ? BigInt(senior) : 0n,
+    feeUnissued: typeof fee === "bigint" || typeof fee === "number" ? BigInt(fee) : 0n,
+  };
+}
 
 function defaultDeps(): TransparencyHistoryDeps {
   const client = createPublicClient({
@@ -470,11 +518,15 @@ function defaultDeps(): TransparencyHistoryDeps {
     transport: createArchiveRpcTransport(archiveRpcUrl()),
   });
 
+  // Include ReserveManager + schema marker `v2` so existing v1 Blob snapshots without
+  // `AccrualMaterialized` events automatically rebuild cleanly on upgrade (WEB-04 / D005).
   const snapshotKey = [
+    "v2",
     EXPECTED_CHAIN.id.toString(),
     CONTRACTS.ClaimBridge!,
     CONTRACTS.DefaultManager!,
     CONTRACTS.WaterfallEngine!,
+    CONTRACTS.ReserveManager!,
     CONTRACTS.sUSDfr!,
     PROTOCOL_DEPLOYMENT_BLOCK.toString(),
   ]
@@ -498,20 +550,36 @@ function defaultDeps(): TransparencyHistoryDeps {
         : fallbackFinalized;
       return {latest, finalized};
     },
+    readUnissuedAccrual: async (asOfBlock) => {
+      if (!CONTRACTS.ReserveManager) return {seniorUnissued: 0n, feeUnissued: 0n};
+      try {
+        const snapshot = await client.readContract({
+          address: CONTRACTS.ReserveManager,
+          abi: RESERVES_ABI,
+          functionName: "accrualSnapshot",
+          blockNumber: asOfBlock,
+        });
+        return decodeUnissuedAccrualSnapshot(snapshot);
+      } catch (error) {
+        if (!IS_MAINNET) return {seniorUnissued: 0n, feeUnissued: 0n};
+        throw error;
+      }
+    },
     readRange: async (fromBlock, toBlock) => {
       const bridgeAddress = CONTRACTS.ClaimBridge!.toLowerCase();
       const defaultAddress = CONTRACTS.DefaultManager!.toLowerCase();
       const waterfallAddress = CONTRACTS.WaterfallEngine!.toLowerCase();
+      const reserveAddress = CONTRACTS.ReserveManager!.toLowerCase();
       const vaultAddress = CONTRACTS.sUSDfr!.toLowerCase();
       const addresses = [
         CONTRACTS.ClaimBridge!,
         CONTRACTS.DefaultManager!,
         CONTRACTS.WaterfallEngine!,
+        CONTRACTS.ReserveManager!,
         CONTRACTS.sUSDfr!,
       ];
 
-      // Read all 4 protocol contracts in one multi-address eth_getLogs call per chunk (4x fewer
-      // RPC calls and 8x lower burst concurrency than 4 parallel streams x 6 workers).
+      // Read all 5 protocol contracts in one multi-address eth_getLogs call per chunk.
       const logs = await readBlockRangeChunked(
         fromBlock,
         toBlock,
@@ -542,6 +610,7 @@ function defaultDeps(): TransparencyHistoryDeps {
       const funded: TransparencyEventsBatch["funded"] = [];
       const originationFees: TransparencyEventsBatch["originationFees"] = [];
       const distributions: TransparencyEventsBatch["distributions"] = [];
+      const materializations: NonNullable<TransparencyEventsBatch["materializations"]> = [];
       const performanceFees: TransparencyEventsBatch["performanceFees"] = [];
       const managementFees: TransparencyEventsBatch["managementFees"] = [];
 
@@ -557,6 +626,8 @@ function defaultDeps(): TransparencyHistoryDeps {
           originationFees.push(log.args);
         } else if (log.eventName === "Distributed" && addr === waterfallAddress) {
           distributions.push(log.args);
+        } else if (log.eventName === "AccrualMaterialized" && addr === reserveAddress) {
+          materializations.push(log.args);
         } else if (log.eventName === "PerformanceFeeAccrued" && addr === vaultAddress) {
           performanceFees.push(log.args);
         } else if (log.eventName === "ManagementFeeAccrued" && addr === vaultAddress) {
@@ -570,6 +641,7 @@ function defaultDeps(): TransparencyHistoryDeps {
         losses,
         originationFees,
         distributions,
+        materializations,
         performanceFees,
         managementFees,
       };
@@ -666,6 +738,10 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
       ? mergeBatches(baseEvents, await deps.readRange(tailFrom, effectiveAsOfBlock))
       : baseEvents;
 
+  const unissuedAccrual = deps.readUnissuedAccrual
+    ? await deps.readUnissuedAccrual(effectiveAsOfBlock)
+    : {seniorUnissued: 0n, feeUnissued: 0n};
+
   let wire: TransparencyHistoryWire;
   try {
     wire = serializeTransparencyHistory(
@@ -677,6 +753,8 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
         losses: allEvents.losses,
         originationFees: allEvents.originationFees,
         distributions: allEvents.distributions,
+        materializations: allEvents.materializations ?? [],
+        unissuedAccrual,
         performanceFees: allEvents.performanceFees,
         managementFees: allEvents.managementFees,
       }),

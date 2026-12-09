@@ -8,18 +8,42 @@ type FundedArgs = {tokenId?: bigint; principal?: bigint};
 type LossArgs = {classId?: bigint; loss?: bigint};
 type FeeArgs = {fee?: bigint};
 type DistributedArgs = {fee?: bigint; toVault?: bigint};
+type MaterializedArgs = {senior?: bigint; fee?: bigint};
 type VaultFeeArgs = {feeAssets?: bigint};
+
+export interface UnissuedAccrualSnapshot {
+  seniorUnissued: bigint;
+  feeUnissued: bigint;
+}
+
+export interface SeniorIncomeBreakdown {
+  /** Legacy pre-continuous-accrual `WaterfallEngine.Distributed.toVault` deliveries. */
+  legacyDelivered: bigint;
+  /** Continuous-accrual `ReserveManager.AccrualMaterialized.senior` physical deliveries. */
+  materializedDelivered: bigint;
+  /** Cumulative delivered senior tokens (`legacyDelivered + materializedDelivered`). */
+  totalDelivered: bigint;
+  /** Unissued senior accrual at `asOfBlock` (`ReserveManager.accrualSnapshot().seniorUnissued`), already reflected in NAV. */
+  unissuedSenior: bigint;
+  /** Unissued interest-fee accrual at `asOfBlock` (`ReserveManager.accrualSnapshot().feeUnissued`). */
+  unissuedInterestFees: bigint;
+  /** Cumulative accrued senior income (`totalDelivered + unissuedSenior`) with zero double-counting across deliveries. */
+  cumulativeAccruedSenior: bigint;
+}
 
 export interface TransparencyHistory {
   asOfBlock: bigint;
   revenue: {
     originationFees: bigint;
+    /** Cumulative delivered interest fees (`WaterfallEngine.Distributed.fee + ReserveManager.AccrualMaterialized.fee`). */
     interestFees: bigint;
     performanceFees: bigint;
     managementFees: bigint;
   };
-  /** Cumulative senior interest delivered to sUSDfr via WaterfallEngine.Distributed.toVault. */
+  /** Cumulative delivered senior income to sUSDfr (`legacyDelivered + materializedDelivered`). */
   seniorIncome: bigint;
+  /** Disaggregated senior-income & unissued continuous-accrual accounting at `asOfBlock` (WEB-04 / D005). */
+  seniorIncomeBreakdown: SeniorIncomeBreakdown;
   credit: HistoricalNetDefaultMetrics;
 }
 
@@ -33,6 +57,14 @@ export interface TransparencyHistoryWire {
     managementFees: string;
   };
   seniorIncome: string;
+  seniorIncomeBreakdown: {
+    legacyDelivered: string;
+    materializedDelivered: string;
+    totalDelivered: string;
+    unissuedSenior: string;
+    unissuedInterestFees: string;
+    cumulativeAccruedSenior: string;
+  };
   credit: {
     fundedPrincipal: string;
     netLoss: string;
@@ -67,6 +99,8 @@ export function summarizeTransparencyHistory(input: {
   losses: readonly LossArgs[];
   originationFees: readonly FeeArgs[];
   distributions: readonly DistributedArgs[];
+  materializations?: readonly MaterializedArgs[];
+  unissuedAccrual?: UnissuedAccrualSnapshot;
   performanceFees: readonly VaultFeeArgs[];
   managementFees: readonly VaultFeeArgs[];
 }): TransparencyHistory {
@@ -88,17 +122,41 @@ export function summarizeTransparencyHistory(input: {
     classId: Number(required(event.classId, "LossRealized")),
     loss: required(event.loss, "LossRealized"),
   }));
-  const seniorIncome = input.distributions.reduce((sum, event) => sum + (event.toVault ?? 0n), 0n);
+  const legacyDelivered = input.distributions.reduce((sum, event) => sum + (event.toVault ?? 0n), 0n);
+  const materializations = input.materializations ?? [];
+  const materializedDelivered = materializations.reduce(
+    (sum, event) => sum + required(event.senior, "AccrualMaterialized"),
+    0n,
+  );
+  const materializedFees = materializations.reduce(
+    (sum, event) => sum + required(event.fee, "AccrualMaterialized"),
+    0n,
+  );
+  const totalDelivered = legacyDelivered + materializedDelivered;
+  const unissuedSenior = input.unissuedAccrual?.seniorUnissued ?? 0n;
+  const unissuedInterestFees = input.unissuedAccrual?.feeUnissued ?? 0n;
+  // On-chain delivery decrements `seniorUnissued` by the exact `AccrualMaterialized.senior`
+  // amount in the same transaction, so `totalDelivered + unissuedSenior` equals cumulative
+  // accrued senior income with zero double-counting across deliveries (WEB-04 / D005).
+  const cumulativeAccruedSenior = totalDelivered + unissuedSenior;
 
   return {
     asOfBlock: input.asOfBlock,
     revenue: {
       originationFees: sumFees(input.originationFees, "OriginationFeeCharged"),
-      interestFees: sumFees(input.distributions, "Distributed"),
+      interestFees: sumFees(input.distributions, "Distributed") + materializedFees,
       performanceFees: sumVaultFees(input.performanceFees, "PerformanceFeeAccrued"),
       managementFees: sumVaultFees(input.managementFees, "ManagementFeeAccrued"),
     },
-    seniorIncome,
+    seniorIncome: totalDelivered,
+    seniorIncomeBreakdown: {
+      legacyDelivered,
+      materializedDelivered,
+      totalDelivered,
+      unissuedSenior,
+      unissuedInterestFees,
+      cumulativeAccruedSenior,
+    },
     credit: calculateHistoricalNetDefaultMetrics(funded, losses, input.classIds),
   };
 }
@@ -114,6 +172,14 @@ export function serializeTransparencyHistory(history: TransparencyHistory): Tran
       managementFees: history.revenue.managementFees.toString(),
     },
     seniorIncome: history.seniorIncome.toString(),
+    seniorIncomeBreakdown: {
+      legacyDelivered: history.seniorIncomeBreakdown.legacyDelivered.toString(),
+      materializedDelivered: history.seniorIncomeBreakdown.materializedDelivered.toString(),
+      totalDelivered: history.seniorIncomeBreakdown.totalDelivered.toString(),
+      unissuedSenior: history.seniorIncomeBreakdown.unissuedSenior.toString(),
+      unissuedInterestFees: history.seniorIncomeBreakdown.unissuedInterestFees.toString(),
+      cumulativeAccruedSenior: history.seniorIncomeBreakdown.cumulativeAccruedSenior.toString(),
+    },
     credit: {
       fundedPrincipal: history.credit.fundedPrincipal.toString(),
       netLoss: history.credit.netLoss.toString(),
@@ -166,6 +232,37 @@ export function parseTransparencyHistoryResponse(value: unknown): TransparencyHi
       rateBps: nullableDecimal(slice.rateBps, "credit class rateBps"),
     });
   }
+  const seniorIncome = root.seniorIncome === undefined ? 0n : decimal(root.seniorIncome, "seniorIncome");
+  let seniorIncomeBreakdown: SeniorIncomeBreakdown;
+  if (root.seniorIncomeBreakdown !== undefined) {
+    const b = record(root.seniorIncomeBreakdown, "seniorIncomeBreakdown");
+    seniorIncomeBreakdown = {
+      legacyDelivered: decimal(b.legacyDelivered, "seniorIncomeBreakdown.legacyDelivered"),
+      materializedDelivered: decimal(
+        b.materializedDelivered,
+        "seniorIncomeBreakdown.materializedDelivered",
+      ),
+      totalDelivered: decimal(b.totalDelivered, "seniorIncomeBreakdown.totalDelivered"),
+      unissuedSenior: decimal(b.unissuedSenior, "seniorIncomeBreakdown.unissuedSenior"),
+      unissuedInterestFees: decimal(
+        b.unissuedInterestFees,
+        "seniorIncomeBreakdown.unissuedInterestFees",
+      ),
+      cumulativeAccruedSenior: decimal(
+        b.cumulativeAccruedSenior,
+        "seniorIncomeBreakdown.cumulativeAccruedSenior",
+      ),
+    };
+  } else {
+    seniorIncomeBreakdown = {
+      legacyDelivered: seniorIncome,
+      materializedDelivered: 0n,
+      totalDelivered: seniorIncome,
+      unissuedSenior: 0n,
+      unissuedInterestFees: 0n,
+      cumulativeAccruedSenior: seniorIncome,
+    };
+  }
   return {
     asOfBlock: decimal(root.asOfBlock, "asOfBlock"),
     revenue: {
@@ -174,7 +271,8 @@ export function parseTransparencyHistoryResponse(value: unknown): TransparencyHi
       performanceFees: decimal(revenue.performanceFees, "performanceFees"),
       managementFees: decimal(revenue.managementFees, "managementFees"),
     },
-    seniorIncome: root.seniorIncome === undefined ? 0n : decimal(root.seniorIncome, "seniorIncome"),
+    seniorIncome,
+    seniorIncomeBreakdown,
     credit: {
       fundedPrincipal: decimal(credit.fundedPrincipal, "fundedPrincipal"),
       netLoss: decimal(credit.netLoss, "netLoss"),

@@ -28,7 +28,7 @@ export default function PointsPage() {
           <div className="min-w-0">
             <p className="scene-kicker"><i /> On-chain participation</p>
             <h1 className="display mt-7 max-w-[10ch] text-[clamp(2.1rem,8.5vw,5.3rem)] leading-[1.04]">Participation, <span className="display-accent">measured</span> over time.</h1>
-            <p className="mt-7 max-w-[48ch] text-[17px] leading-relaxed text-ink-muted">Points track how long capital stays in the vault. USDfr held, sUSDfr staked and curator first-loss capital accrue every block at their own multiple.</p>
+            <p className="mt-7 max-w-[48ch] text-[17px] leading-relaxed text-ink-muted">Points track how long capital stays in the vault. USDfr held, sUSDfr staked and curator first-loss capital accrue continuously at their own multiple (curator accrual pauses after a class loss—permanently forfeiting the frozen interval—until permissionless reconciliation).</p>
             <div className="mt-8 flex flex-wrap items-center gap-4">
               <a href="#wallet-ledger" className="rounded-pill bg-navy px-6 py-3 text-[13px] font-semibold text-white transition-transform hover:-translate-y-0.5">Check my points</a>
               <a href="#accrual" className="u-link inline-flex min-h-[24px] items-center text-[13px] font-semibold text-ink">See how points accrue →</a>
@@ -54,7 +54,7 @@ export default function PointsPage() {
         <div className="mx-auto max-w-6xl px-5 py-20 md:py-28">
           <p className="scene-kicker"><i /> Accrual model</p>
           <h2 className="display mt-6 max-w-[17ch] text-[clamp(2rem,5vw,4.3rem)] leading-[1.06]">Forgone yield and first loss earn more.</h2>
-          <p className="mt-6 max-w-[64ch] text-[16px] leading-relaxed text-ink-muted">Each position begins at its base multiple and climbs in a straight line for 365 days, ending at double. Move the timeline to inspect the exact relationship.</p>
+          <p className="mt-6 max-w-[64ch] text-[16px] leading-relaxed text-ink-muted">Each position begins at its base multiple and climbs in a straight line over the fixed 365-day maturity ramp, ending at double. In PointsModule, sUSDfr&apos;s 1× relative weight and the 365-day ramp are fixed constants, while the base rate, USDfr multiple, and curator multiple are governance-tunable within bounds. If a collateral class realizes a loss, surviving curator positions in that class freeze accrual—permanently forfeiting points during the frozen interval—until reconciled.</p>
           <div className="points-accrual__grid mt-14">
             <div className="points-position-list">
               {positions.map((position)=><div key={position.name}><p><strong>{position.name}</strong><span>{position.range}</span></p><small>{position.copy}</small></div>)}
@@ -93,7 +93,7 @@ export default function PointsPage() {
       <section className="points-why">
         <div className="mx-auto grid max-w-6xl gap-12 px-5 py-20 lg:grid-cols-[.8fr_1.2fr] md:py-24">
           <h2 className="display text-[clamp(1.95rem,4vw,3.6rem)] leading-[1.08]">Why USDfr earns more than sUSDfr.</h2>
-          <div className="points-why__copy"><p>sUSDfr stakers already receive the protocol’s variable yield, so their points start at the 1× base and mature to 2×. USDfr holders forgo that yield. They hold the transferable credit-backed unit, so points compensate at a governance-set source multiple—3× to 6× today—in lieu of yield. Curator first-loss capital absorbs the first dollar of loss and earns the most.</p><aside><strong>One linear formula.</strong><span>Adding capital partially restarts the clock in proportion to the amount added. Withdrawing never resets what remains; moving capital to a fresh wallet starts it at day zero.</span></aside></div>
+          <div className="points-why__copy"><p>sUSDfr stakers already receive the protocol’s variable yield, so their points use a fixed 1× base weight maturing to 2× over the fixed 365-day ramp. USDfr holders forgo that yield and earn a governance-tunable source multiple (<code className="font-mono text-[13px]">usdfrMult</code>, 3× to 6× today) in lieu of yield. Curator first-loss capital absorbs the first dollar of loss and earns a governance-tunable multiple (<code className="font-mono text-[13px]">curatorMult</code>, 5× to 10× today); after a class loss, surviving curator positions pause accrual and forfeit the frozen interval until permissionless reconciliation. Governance may also tune the global accrual <code className="font-mono text-[13px]">rate</code> prospectively.</p><aside><strong>One linear formula.</strong><span>Adding capital partially restarts the clock in proportion to the amount added. Withdrawing never resets what remains; moving capital to a fresh wallet starts it at day zero.</span></aside></div>
         </div>
       </section>
 

@@ -11,11 +11,13 @@ export type ClassView = {
   posted: bigint;
   /** Every curator's capital in the class. */
   pool: bigint;
-  /** What live facilities in the class require the pool to hold. */
+  /** Governance-configured first-loss target for the class (`CuratorModule.firstLossTarget`). */
+  target: bigint;
+  /** What live facilities in the class require the pool to hold (`max(min(exposure, firstLossTarget), declared defaulted + past-due exposure)`, failing closed if the credit book is unreadable). */
   required: bigint;
   /** Pool capital above the requirement, the most any curator may withdraw. */
   headroom: bigint;
-  /** Non-zero while a facility in the class is in an unresolved default. */
+  /** Non-zero while a per-class default freeze counter remains open (each requires explicit governance `liftDefaultFreeze`). */
   unresolvedDefaults: bigint;
 };
 
@@ -39,7 +41,7 @@ export function needsAllowance(amount: bigint | null, allowance: bigint | undefi
 /** Sentence for the class's state, or null when there is nothing to flag. */
 export function classNotice(view: Pick<ClassView, "unresolvedDefaults" | "headroom" | "posted">): string | null {
   if (view.unresolvedDefaults !== 0n) {
-    return "A facility in this class is in default; withdrawals reopen when governance resolves the workout.";
+    return "A facility in this class is in default (default freeze active); withdrawals reopen only after timelocked governance executes an explicit liftDefaultFreeze call for each freeze increment (separate from borrower workout resolution).";
   }
   if (view.posted > 0n && view.headroom === 0n) {
     return "Live facilities require everything posted in this class; nothing is withdrawable until they repay or more capital is posted.";

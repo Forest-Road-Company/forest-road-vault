@@ -50,4 +50,39 @@ describe("lot-based share basis tracking (H10)", () => {
     ]);
     expect(walletDirectDepositBasis(state, 99n * E24)).toBeNull();
   });
+
+  it("WEB-09 (D053): covers all 4 wallet cost-basis cases (self-funded, third-party-funded, external transfer, full-exit reset)", () => {
+    // Case 1: Pure self-funded direct deposit (sender === owner -> thirdPartyFunded: false)
+    const selfFunded = applyShareBasisEvents(INITIAL_SHARE_BASIS_STATE, [
+      {kind: "deposit", blockNumber: 10n, logIndex: 0, assets: 500n * E18, shares: 500n * E24, thirdPartyFunded: false},
+    ]);
+    expect(selfFunded.hasThirdPartyDeposit).toBe(false);
+    expect(selfFunded.hasExternalShareTransfer).toBe(false);
+    expect(walletDirectDepositBasis(selfFunded, 500n * E24)).toBe(500n * E18);
+
+    // Case 2: Third-party-funded deposit (sender !== owner -> thirdPartyFunded: true) MUST withhold personal basis
+    const thirdParty = applyShareBasisEvents(INITIAL_SHARE_BASIS_STATE, [
+      {kind: "deposit", blockNumber: 10n, logIndex: 0, assets: 500n * E18, shares: 500n * E24, thirdPartyFunded: false},
+      {kind: "deposit", blockNumber: 15n, logIndex: 0, assets: 250n * E18, shares: 250n * E24, thirdPartyFunded: true},
+    ]);
+    expect(thirdParty.hasThirdPartyDeposit).toBe(true);
+    expect(thirdParty.trackedShares).toBe(750n * E24);
+    expect(walletDirectDepositBasis(thirdParty, 750n * E24)).toBeNull();
+
+    // Case 3: External ERC-20 share transfer in MUST withhold personal basis
+    const externalIn = applyShareBasisEvents(selfFunded, [
+      {kind: "transfer_in", blockNumber: 20n, logIndex: 0, shares: 100n * E24},
+    ]);
+    expect(externalIn.hasExternalShareTransfer).toBe(true);
+    expect(walletDirectDepositBasis(externalIn, 600n * E24)).toBeNull();
+
+    // Case 4: Full exit to 0 followed by fresh self-funded deposit resets both flags cleanly
+    const resetAfterThirdParty = applyShareBasisEvents(thirdParty, [
+      {kind: "transfer_out", blockNumber: 30n, logIndex: 0, shares: 750n * E24},
+      {kind: "deposit", blockNumber: 40n, logIndex: 0, assets: 120n * E18, shares: 100n * E24, thirdPartyFunded: false},
+    ]);
+    expect(resetAfterThirdParty.hasThirdPartyDeposit).toBe(false);
+    expect(resetAfterThirdParty.hasExternalShareTransfer).toBe(false);
+    expect(walletDirectDepositBasis(resetAfterThirdParty, 100n * E24)).toBe(120n * E18);
+  });
 });

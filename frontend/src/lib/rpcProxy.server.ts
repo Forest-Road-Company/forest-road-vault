@@ -96,6 +96,7 @@ export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
 export const RPC_PROXY_MAX_MULTICALL_CALLS = 160;
 const MULTICALL3_AGGREGATE3_SELECTOR = toFunctionSelector("aggregate3((address,bool,bytes)[])").toLowerCase();
 const MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR = toFunctionSelector("getCurrentBlockTimestamp()").toLowerCase();
+const MULTICALL3_GET_BLOCK_NUMBER_SELECTOR = toFunctionSelector("getBlockNumber()").toLowerCase();
 const V4_PM_MULTICALL_SELECTOR = toFunctionSelector("multicall(bytes[])").toLowerCase();
 const V4_PM_INIT_POOL_SELECTOR = toFunctionSelector(
   "initializePool((address,address,uint24,int24,address),uint160)",
@@ -213,6 +214,8 @@ const PROTOCOL_CONTRACT_SELECTORS: Readonly<Record<string, ReadonlySet<string>>>
   ]),
   ReserveManager: selectorSet([
     "idleReserve()",
+    "idleCustodyShortfall()",
+    "observeIdleUSDC()",
     "deployedPrincipal()",
     "deployedTo(uint256)",
     "totalBackingValue()",
@@ -230,6 +233,7 @@ const PROTOCOL_CONTRACT_SELECTORS: Readonly<Record<string, ReadonlySet<string>>>
     "currentEpoch()",
     "epochEndsAt()",
     "isSettling()",
+    "settlementBudgetRemaining()",
     "redeemCooldown()",
     "minRedemptionValue()",
     "eligibleToSettleAt(uint256)",
@@ -1537,10 +1541,14 @@ function targetCallDataAllowed(
         if (totalInnerBytes > outerBytes || totalInnerBytes > RPC_PROXY_MAX_CALL_DATA_BYTES) {
           return false;
         }
-        // Permit only the non-recursive 4-byte getCurrentBlockTimestamp() leaf used by
-        // useBookFacilities to pin valuation freshness to the exact multicall block.
+        // Permit only the non-recursive 4-byte Multicall3 metadata leaves used by
+        // useBookFacilities (getCurrentBlockTimestamp) and TransparencyDashboard (getBlockNumber).
         if (innerTarget === MULTICALL3_MAINNET) {
-          return innerData.toLowerCase() === MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR;
+          const innerLower = innerData.toLowerCase();
+          return (
+            innerLower === MULTICALL3_GET_CURRENT_BLOCK_TIMESTAMP_SELECTOR ||
+            innerLower === MULTICALL3_GET_BLOCK_NUMBER_SELECTOR
+          );
         }
         return targetCallDataAllowed(innerTarget, innerData, chainId, allowedCallAddresses, selectorMap, depth + 1, undefined, method);
       });

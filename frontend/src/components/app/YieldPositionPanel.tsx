@@ -34,9 +34,9 @@ import {
 import {useBookEconomics} from "@/components/app/useBookEconomics";
 import {ACCOUNT_POLL} from "@/lib/polling";
 import {
-  computeNetApyBps,
   estimateAnnualYieldUsd,
   formatYieldPercent,
+  resolveDisplayNetApyBps,
 } from "@/lib/liveYield";
 import {useLiveYield} from "@/components/site/useLiveYield";
 import {
@@ -59,7 +59,13 @@ const NON_DEPOSITOR_ESTIMATE_PRESETS = [1_000, 10_000, 50_000, 100_000] as const
 
 type ProtocolHistoryState =
   | {phase: "loading"}
-  | {phase: "ready"; recordedIncome: bigint; observedSeconds: bigint}
+  | {
+      phase: "ready";
+      deliveredSeniorIncome: bigint;
+      unissuedSeniorIncome: bigint;
+      cumulativeAccruedSenior: bigint;
+      observedSeconds: bigint;
+    }
   | {phase: "error"};
 
 type WalletHistoryCursor = {
@@ -181,7 +187,9 @@ export function YieldPositionPanel() {
           endBlock.timestamp > startTimestamp ? endBlock.timestamp - startTimestamp : 0n;
         setProtocolHistory({
           phase: "ready",
-          recordedIncome: parsed.seniorIncome ?? 0n,
+          deliveredSeniorIncome: parsed.seniorIncomeBreakdown.totalDelivered,
+          unissuedSeniorIncome: parsed.seniorIncomeBreakdown.unissuedSenior,
+          cumulativeAccruedSenior: parsed.seniorIncomeBreakdown.cumulativeAccruedSenior,
           observedSeconds,
         });
       } catch {
@@ -250,6 +258,7 @@ export function YieldPositionPanel() {
         ),
       ]);
 
+      const ownerLower = address.toLowerCase();
       const events: ShareBasisEvent[] = [];
       // Count minted shares paired with a Deposit in each transaction so unmatched zero-address
       // mints (e.g. fee shares minted directly without Deposit) are treated as external transfers.
@@ -258,18 +267,22 @@ export function YieldPositionPanel() {
         if (log.removed || log.blockNumber === null || log.logIndex === null) continue;
         const assets = log.args.assets ?? 0n;
         const shares = log.args.shares ?? 0n;
+        const sender = (log.args.sender as Address | undefined)?.toLowerCase();
+        // WEB-09 / D053 / L-02: separate third-party-funded deposits (sender !== owner) and fail
+        // closed if `sender` is absent so unattributed assets are never counted as personal cost basis.
+        const thirdPartyFunded = sender === undefined || sender !== ownerLower;
         events.push({
           kind: "deposit",
           blockNumber: log.blockNumber,
           logIndex: log.logIndex,
           assets,
           shares,
+          thirdPartyFunded,
         });
         const key = `${log.transactionHash ?? ""}:${shares.toString()}`;
         depositMintCounts.set(key, (depositMintCounts.get(key) ?? 0) + 1);
       }
 
-      const ownerLower = address.toLowerCase();
       const zeroLower = zeroAddress.toLowerCase();
       for (const log of incomingLogs) {
         if (log.removed || log.blockNumber === null || log.logIndex === null) continue;
@@ -504,25 +517,19 @@ export function YieldPositionPanel() {
 
   // Prefer live on-chain reads when present; fall back to CDN-cached `/api/yield` so non-depositors
   // immediately see expected yield before connecting a wallet or while wagmi multicalls hydrate.
+  // WEB-01 / W1: when vault fee accounting is supported and either fee read is undefined, fail
+  // closed to verified `/api/yield` net APY or `null` ("–") — NEVER display gross yield as net.
   const onChainGrossApyBps =
     metrics.projectedYieldBps !== null ? Number(metrics.projectedYieldBps) : null;
-  const onChainNetApyBpsBig =
-    metrics.projectedYieldBps !== null
-      ? computeNetApyBps(
-          metrics.projectedYieldBps,
-          BigInt(managementFeeBps ?? 0),
-          BigInt(performanceFeeBps ?? 0),
-          SUPPORTS_VAULT_FEE_ACCOUNTING &&
-            managementFeeBps !== undefined &&
-            performanceFeeBps !== undefined,
-        )
-      : null;
   const fallbackYield = liveYield.phase === "ready" ? liveYield.data : null;
   const displayGrossApyBps = onChainGrossApyBps ?? fallbackYield?.grossSeniorApyBps ?? null;
-  const displayNetApyBps =
-    onChainNetApyBpsBig !== null
-      ? Number(onChainNetApyBpsBig)
-      : (fallbackYield?.netApyBps ?? displayGrossApyBps);
+  const displayNetApyBps = resolveDisplayNetApyBps({
+    onChainGrossApyBps: metrics.projectedYieldBps,
+    managementFeeBps,
+    performanceFeeBps,
+    feeAccountingSupported: SUPPORTS_VAULT_FEE_ACCOUNTING,
+    fallbackNetApyBps: fallbackYield?.netApyBps,
+  });
   const estimatedAnnualUsdfr = estimateAnnualYieldUsd(estimateDepositUsd, displayNetApyBps);
 
   return (
@@ -573,11 +580,13 @@ export function YieldPositionPanel() {
             </div>
           )}
           <p className="mt-4 max-w-xl text-[13px] leading-relaxed text-on-navy/65">
-            Your pro-rata share of the current performing book&apos;s contractual annual
-            interest after the Waterfall interest fee but before the global-HWM
-            performance fee and time-based management fee. It changes with your
-            position, repayments, delinquencies, defaults, recoveries, and the
-            composition of the book; it is indicative, not guaranteed.
+            Nominal coupon projection: your pro-rata share of the current performing
+            book&apos;s contractual annual interest on live contractual principal
+            (uncompounded nominal rate; 365-day annual basis; after the Waterfall
+            interest fee and before the global-HWM performance fee and 365-day
+            management fee). It changes with your position, repayments, delinquencies,
+            defaults, recoveries, and the composition of the book; it is indicative,
+            not guaranteed.
           </p>
           {observedDays !== null && observedDays < 30 ? (
             <p className="mt-3 text-[13px] leading-relaxed text-warn">
@@ -589,13 +598,17 @@ export function YieldPositionPanel() {
 
           <div className="mt-7 grid gap-4 sm:grid-cols-3">
             <DarkMetric
-              label="Historical income"
+              label="Historical senior income (delivered)"
               value={
                 protocolHistory.phase === "ready"
-                  ? `${fmtAmount(protocolHistory.recordedIncome, 18, 4)} USDfr`
+                  ? `${fmtAmount(protocolHistory.deliveredSeniorIncome, 18, 4)} USDfr`
                   : "–"
               }
-              note="after interest fee; before vault fees"
+              note={
+                protocolHistory.phase === "ready" && protocolHistory.unissuedSeniorIncome > 0n
+                  ? `+ ${fmtAmount(protocolHistory.unissuedSeniorIncome, 18, 4)} USDfr unissued accrual in NAV (${fmtAmount(protocolHistory.cumulativeAccruedSenior, 18, 4)} total accrued; after interest fee, before vault fees)`
+                  : "delivered to sUSDfr; after interest fee, before vault fees"
+              }
             />
             <DarkMetric
               label="History observed"
@@ -707,9 +720,12 @@ export function YieldPositionPanel() {
                         : walletHistory.phase === "ready" &&
                             walletHistory.value.hasExternalShareTransfer
                           ? "incoming shares have no on-chain cost basis"
-                          : SUPPORTS_VAULT_FEE_ACCOUNTING
-                            ? "fee-net exit value vs direct-deposit basis"
-                            : "legacy exit value vs direct-deposit basis"
+                          : walletHistory.phase === "ready" &&
+                              walletHistory.value.hasThirdPartyDeposit
+                            ? "third-party-funded deposits (sender ≠ owner) excluded from wallet basis"
+                            : SUPPORTS_VAULT_FEE_ACCOUNTING
+                              ? "fee-net exit value vs self-funded deposit basis"
+                              : "legacy exit value vs self-funded deposit basis"
                   }
                 />
                 <DarkMetric
@@ -751,8 +767,10 @@ export function YieldPositionPanel() {
               </div>
               <p className="mt-6 border-t border-white/10 pt-4 text-[13px] leading-relaxed text-on-navy/70">
                 Position gain is not lifetime tax P&amp;L: it covers shares still in this
-                wallet and uses proportional direct-deposit cost basis. Queue positions,
-                exited shares, and externally transferred-in shares are excluded.
+                wallet and uses proportional self-funded direct-deposit cost basis
+                (where deposit sender equals this wallet). Queue positions, exited shares,
+                externally transferred-in shares, and third-party-funded deposits
+                (sender ≠ owner) are excluded.
                 {SUPPORTS_VAULT_FEE_ACCOUNTING
                   ? " Current exit value simulates fees due now. Projected book income is contractual after the Waterfall interest fee but before the global-HWM performance fee, annual management fee, payment timing, delinquencies, defaults, recoveries, and book changes; it is not guaranteed. The HWM is global, not your personal entry basis."
                   : " This legacy Sepolia deployment predates the global-HWM performance and management fee implementation; those selectors and fee claims are disabled in this build."}
@@ -765,7 +783,7 @@ export function YieldPositionPanel() {
                 <DarkMetric
                   label="Current expected net APY"
                   value={formatYieldPercent(displayNetApyBps)}
-                  note="after Waterfall & vault fees · variable"
+                  note="nominal coupon projection · after Waterfall & 365d vault fees · variable"
                 />
                 <DarkMetric
                   label="Gross senior APY"

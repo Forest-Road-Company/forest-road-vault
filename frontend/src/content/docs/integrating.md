@@ -11,15 +11,19 @@ of these are invisible in the ABI and will surface as unexplained reverts.
 signatures, both `Deposit` and `Withdraw` events, and the complete ERC-20 share surface.
 
 **But `withdraw()` and `redeem()` are not synchronous and are not callable by holders.** Senior exit
-runs through the `RedemptionQueue`, where each request waits out a 21-day minimum hold before it can
+runs through the `RedemptionQueue`, where each request waits out a governed admission cooldown
+(`RedemptionQueue.redeemCooldown`, configurable 21–180 days, currently 21 days from `requestedAt`,
+distinct from `ReserveManager`'s separate 21-day primary USDC deposit seasoning clock) before it can
 fill. Both functions are gated so that the only workable
 combination is `owner == msg.sender == redemptionQueue`. Concretely:
 
 - An ordinary holder calling `redeem()` reverts. So does a contract holding shares on a user's behalf.
 - The ERC-4626 approval flow, a spender redeeming an owner's shares under an allowance, has **no**
   satisfying combination, because the guard tests the caller rather than the owner.
-- `maxWithdraw()` and `maxRedeem()` correctly return `0` for every address except the queue, so a
-  well-behaved integrator that checks limits first will see the restriction rather than revert.
+- In healthy operation, `maxWithdraw()` and `maxRedeem()` return `0` for every address except the
+  queue (note that both can still revert for any caller — including ordinary holders — if the
+  configured impairment source is unreadable, because `unresolvedPastDueExposure()` runs before the
+  `owner == redemptionQueue()` check; see **Conversion views can revert** below).
 
 To exit, a holder requests through the queue and claims after settlement. If you are building on
 top of `sUSDfr`, treat it as an asynchronous-redemption vault (the shape ERC-7540 describes) rather
@@ -48,17 +52,18 @@ default declaration or keeper checkpoint.
 FRV-007 (executed 30 September 2026) replaced the earlier fixed 500,000-gas floor with
 `PointsHookGas`:
 
-- **Epilogue reserve (`30,000` gas):** the token reserves `30,000` gas for its own post-hook
-  epilogue and forwards the remaining budget (subject to EIP-150's 63/64 rule) to `PointsModule`.
-  If `30,000` gas or less remains when entering the hook, the transfer reverts with
-  `PointsHook_InsufficientGas`.
-- **Empty-failure classifier (`2,000,000` gas):** if the points hook fails with empty return data
-  (out-of-gas), the token classifies the failure as caller gas starvation and reverts with
-  `PointsHook_InsufficientGas` whenever the total gas available on entering the hook (forwarded
-  budget plus the `30,000` epilogue reserve) was below `2,000,000` gas. Genuine typed reverts from
-  `PointsModule`—or empty failures with at least `2,000,000` gas available on entry—emit
-  `PointsHookFailed` and allow the transfer to complete so a degraded points module cannot freeze
-  ERC-20 transfers.
+- **Retained budget & forwarding cap (`PointsHookGas.sol:20-66`):** on entering the hook, the token
+  retains `retained = POST_HOOK_RESERVE (30,000) + followingReserve + CALL_PREPARATION_GAS (5,000)`
+  gas and reverts with `PointsHook_InsufficientGas(available, retained + 1)` if `gasleft() <= retained`.
+  Otherwise it computes `afterCallCost = available - 5,000`, `eip150 = afterCallCost - afterCallCost / 64`,
+  and forwards `hookGas = min(available - retained, eip150, MAX_HOOK_GAS (2,500,000))` to `PointsModule`.
+- **Empty-failure classifier (`FAILURE_CLASSIFICATION_GAS = 2,000,000`):** if the points hook fails
+  with empty return data (`returnSize == 0`), `requireSafeFailure(hookGas, returnSize)` tests the
+  forwarded `hookGas` alone (excluding retained epilogue/preparation reserves) and reverts with
+  `PointsHook_InsufficientGas` whenever `hookGas < 2,000,000`. Genuine typed reverts from
+  `PointsModule` (`returnSize > 0`) — or empty failures where `hookGas >= 2,000,000` was actually
+  offered — emit `PointsHookFailed` and allow the transfer to complete so a degraded points module
+  cannot freeze ERC-20 transfers.
 
 The practical consequence for integrators:
 
@@ -93,10 +98,12 @@ against `sUSDfr` share amounts should be derived from `decimals()`.
 
 ## Conversion views can revert
 
-`convertToShares()`, `convertToAssets()` and `maxWithdraw()` can revert when the impairment source
-is unreadable or returns a semantically invalid ordering. ERC-4626 requires the conversions not to
-revert except on overflow, and requires `maxWithdraw` not to revert at all, so this is a genuine
-deviation rather than a documented design choice.
+`convertToShares()`, `convertToAssets()`, `maxWithdraw()`, and `maxRedeem()` can revert when the
+impairment source is unreadable or returns a semantically invalid ordering (for `maxWithdraw()` and
+`maxRedeem()`, `unresolvedPastDueExposure()` executes before the `owner == redemptionQueue()` check,
+so ordinary holders also revert if the source is unreadable). ERC-4626 requires the conversions not
+to revert except on overflow, and requires `maxWithdraw` and `maxRedeem` not to revert at all, so
+this is a genuine deviation rather than a documented design choice.
 
 It is reachable only in a degraded state: the protocol provides
 `clearUnreadableImpairmentSource()` to recover, but if you price off `convertToAssets()`, handle

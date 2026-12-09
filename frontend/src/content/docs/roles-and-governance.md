@@ -2,9 +2,10 @@
 
 **Audience:** external auditors. Derived from `src/libraries/Roles.sol`, the V2 deployment
 handover and `script/ValidateMainnetProductionV2.s.sol`, which asserts the live topology,
-positive and negative holdings. All roles are admin'd by
-`DEFAULT_ADMIN_ROLE`; there is **no `_setRoleAdmin` override anywhere**, so no role can
-grant itself (no escalation loop).
+positive and negative holdings. All non-admin roles are admin'd by
+`DEFAULT_ADMIN_ROLE`; there is **no `_setRoleAdmin` override anywhere**, so no non-admin role can
+grant itself (under standard OpenZeppelin `AccessControl`, `DEFAULT_ADMIN_ROLE` — held solely by the
+governance timelock on mainnet — is its own role admin across all 17 contracts).
 
 > **Mainnet.** In Ethereum V2, `DEFAULT_ADMIN_ROLE` and `UPGRADER_ROLE` are held **only** by
 > the governance timelock (`KEEP_OPS_ADMIN=false`), and the deployment validator rejects any
@@ -17,7 +18,7 @@ grant itself (no escalation loop).
 |---|---|---|
 | `DEFAULT_ADMIN_ROLE` (0x00) | Governance **timelock** | Admin of all roles (grant/revoke); every parameter setter. |
 | `UPGRADER_ROLE` | Governance **timelock** | `_authorizeUpgrade` on the clean deployment's role-gated UUPS modules, including `AssessedImpairmentSource`. `FRGovernor` authorizes upgrades through `onlyGovernance`; `GroveVotesAggregator` remains immutable and role-less. An `SGrove` upgrade can rewrite a vote source, so this authority is security-critical. |
-| `GUARDIAN_ROLE` | Operations Safe and explicitly validated operational holders | Pause/unpause **user paths only**, never the cascade. |
+| `GUARDIAN_ROLE` | Operations Safe and explicitly validated operational holders | Pause/unpause **user paths only** (never loss allocation), plus `ReserveManager.armReserveLossFreeze` and `CuratorModule` bounded custody withdrawal pre-arm (can arm only; cannot ratify write-downs or clear a genuine custody freeze). |
 | `RESERVE_ADMIN_ROLE` | Governance **timelock** | Ratify bounded reserve losses and account for physically recovered reserve capital. |
 | `MINTER_ROLE` | MintRedeemController | Mint USDfr (on `USDfr`). |
 | `CONTROLLER_ROLE` | MintRedeemController | `ReserveManager.{depositUSDC, releaseUSDC}` (mint custody-in and redemption custody-out). |
@@ -41,7 +42,7 @@ hence the timelock + (prod) no-EOA rule.
 | CollateralRegistry | `setClass`, `setBorrowerLimit`, `setBorrowerLimitOverride`, `clearBorrowerLimitOverride`, `setStateLimit`, `setPastDueWeight`, `setConcentrationFloor` |
 | ComplianceRegistry | `setProtocolExempt`, `setFundingRecipientAllowed` (transfers are sanctions-only, no per-token transfer allow-list) |
 | ClaimBridge | `setRequiredMintAttestations` |
-| sUSDfr | `setRedemptionQueue`, `setPointsModule`, `setImpairmentSource` (validated normal path), `clearUnreadableImpairmentSource` (recovery-only clear), `clearStaleFeeOperation` (evented trusted-module lock recovery), `setYieldVestingPeriod` (launch zero; optional smoothing), `setPerformanceFee` (0–20%, prospective), `setManagementFee` (0–2% annual, prospective), `setFeeRecipient` |
+| sUSDfr | `setRedemptionQueue`, `setPointsModule`, `setImpairmentSource` (validated normal path), `clearUnreadableImpairmentSource` (recovery-only clear), `clearStaleFeeOperation` (evented trusted-module lock recovery), `setYieldVestingPeriod` *(legacy/unavailable for any non-zero period in Ethereum V2's permanently bound continuous-accrual mode — reverts `SUSDfr_AccrualVestingConflict`)*, `setPerformanceFee` (0–20%, prospective), `setManagementFee` (0–2% annual, prospective), `setFeeRecipient` |
 | ReserveManager | `recognizePrincipalImpairment`, `releasePrincipalImpairment`, custody-incident and continuous-accrual wiring/controls; no asset-list, reserve-instrument or DSRA setter exists (canonical USDC is immutable deployment wiring) |
 | USDfr | `setComplianceModule`, `setPointsModule` |
 | CuratorModule | `setCuratorApproved`, `setFirstLossTarget`, **`liftDefaultFreeze`** (audit R4-EC2) |
@@ -120,10 +121,18 @@ Forest Road treasury Safe holds the GROVE supply, proposes, and decides outcomes
 decentralization is a later roadmap item, not a launch commitment.
 
 ### Guardian (emergency)
-`GUARDIAN_ROLE` may `pause`/`unpause` the **user-facing** paths of every pausable module
-(mint/redeem, stake/unstake/claims, deposit, the permissionless MTM triggers). It can
-**never** pause `absorbLoss`, `coverShortfall`, `burnLoss`, or `realizeLoss`. The cascade
-is always reachable (ADR-0017 §4).
+`GUARDIAN_ROLE` may:
+- `pause`/`unpause` the **user-facing** paths of every pausable module (mint/redeem,
+  stake/unstake/claims, deposit, `AttestationOracle.attest`, and the permissionless MTM triggers);
+- call `ReserveManager.armReserveLossFreeze` during a suspected custody shortfall; and
+- activate `CuratorModule`'s bounded custody withdrawal pre-arm (one-way only; clearing a pre-arm
+  requires timelocked governance and cannot override a genuine reserve custody freeze).
+
+It can **never** pause `absorbLoss`, `coverShortfall`, `burnLoss`, `realizeLoss`, or
+`AttestationOracle.consume`. Loss allocation itself is therefore unpausable for any already-accepted
+`LossRealized` fact; note, however, that admitting a **new** `LossRealized` attestation through
+`AttestationOracle.attest` requires `AttestationOracle` to be unpaused (`whenNotPaused`,
+`AttestationOracle.sol:130`).
 
 ## Verification
 - **Static:** unit tests exercise every role-gated function with an authorized AND an

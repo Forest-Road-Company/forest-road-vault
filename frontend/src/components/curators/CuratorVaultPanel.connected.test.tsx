@@ -317,4 +317,14 @@ describe("connected Solana curator controls", () => {
     fireEvent.change(screen.getByLabelText("Amount (USDC)"), {target: {value: "2"}});
     expect(screen.getByRole("button", {name: "Deposit"})).toBeEnabled();
   });
+
+  it("D029 (DOC-10): revoked wallet notice clarifies treasury draws, separate coupon holds, and cash/undrawn limits continue to apply", async () => {
+    harness.position = {...harness.position, allowlisted: false};
+    render(<CuratorVaultPanel />);
+    await waitForBook();
+    expect(screen.getByText(/Solana devnet preview \(not mainnet\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Revocation closes new deposits only/i)).toBeInTheDocument();
+    expect(screen.getByText(/remains subject to treasury draws/i)).toBeInTheDocument();
+    expect(screen.getByText(/undrawn principal and available vault cash/i)).toBeInTheDocument();
+  });
 });

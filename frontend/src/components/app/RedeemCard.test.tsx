@@ -394,4 +394,32 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
       flowStatus = {phase: "idle"};
     }
   });
+
+  it("WEB-11 (D066) & D024 (DOC-08): shows remaining epoch budget alongside liquidity cap during settling and clarifies sub-par conservative floor", async () => {
+    const E18 = 10n ** 18n;
+    reads = baseReads({
+      isSettling: true,
+      settlementBudgetRemaining: 110_000n * E18,
+      availableLiquidity: 120_000n * E18,
+      // Sub-par previewRedeem tuple [usdcOut, hairCutUsdfr] -> 950 USDC for 1,000 USDfr
+      previewRedeem: [950_000_000n, 1_000n * E18],
+    });
+    const user = userEvent.setup();
+    render(<RedeemCard writesEnabled chainOk />);
+
+    // Direct USDfr redemption tab: enter 1000 USDfr to surface sub-par conservative floor notice & inline L-03 label
+    const usdfrInput = screen.getByRole("textbox", {name: /Amount in USDfr/i});
+    await user.type(usdfrInput, "1000");
+    expect(screen.getByText(/\(undrawn floor below 1:1 par\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/pro-rata below 1:1 par/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/conservative lower bound/i)).toBeInTheDocument();
+    expect(screen.getByText(/junior protection/i)).toBeInTheDocument();
+
+    // Queue tab: settling epoch displays both remaining epoch budget (110,000 USDfr) and current liquidity cap (120,000 USDfr)
+    await openQueueMode(user);
+    expect(screen.getByText(/Remaining epoch budget/i)).toBeInTheDocument();
+    expect(screen.getByText(/110,000 USDfr/)).toBeInTheDocument();
+    expect(screen.getByText(/Current epoch liquidity cap/i)).toBeInTheDocument();
+    expect(screen.getByText(/120,000 USDfr/)).toBeInTheDocument();
+  });
 });

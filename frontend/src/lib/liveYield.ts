@@ -23,6 +23,8 @@ export interface LiveVaultYieldWire {
   readonly chainId: number;
   readonly asOfBlock: string;
   readonly asOfIso: string;
+  /** True when `/api/yield` served a stale-if-error cached snapshot after an upstream failure. */
+  readonly stale?: boolean;
   /** Contractual annual performing-book yield after Waterfall protocolFeeBps, before ADR-0031 vault fees (bps). */
   readonly grossSeniorApyBps: number | null;
   /** Conservative indicative net APY after Waterfall protocolFeeBps, annual managementFeeBps, and performanceFeeBps (bps). */
@@ -54,23 +56,65 @@ function formatWadDecimal(value: bigint, decimals: number): string {
  * Computes conservative net indicative APY (in bps) from gross senior APY (after Waterfall fee)
  * and ADR-0031 vault management + global-HWM performance fees.
  *
+ * When `feeAccountingSupported` is true and either fee read is missing (`null`/`undefined`),
+ * fails closed and returns `null` rather than reporting gross yield as net (WEB-01 / W1).
+ *
  * Formula:
  *   afterManagement = max(0, grossSeniorApyBps - managementFeeBps)
  *   netApyBps = floor(afterManagement * (10_000 - performanceFeeBps) / 10_000)
  */
 export function computeNetApyBps(
   grossSeniorApyBps: bigint | null,
-  managementFeeBps: bigint,
-  performanceFeeBps: bigint,
+  managementFeeBps: bigint | null | undefined,
+  performanceFeeBps: bigint | null | undefined,
   feeAccountingSupported: boolean,
 ): bigint | null {
   if (grossSeniorApyBps === null) return null;
   if (grossSeniorApyBps <= 0n) return 0n;
   if (!feeAccountingSupported) return grossSeniorApyBps;
+  if (managementFeeBps == null || performanceFeeBps == null) return null;
   const mgmt = managementFeeBps < 0n ? 0n : managementFeeBps > BPS ? BPS : managementFeeBps;
   const perf = performanceFeeBps < 0n ? 0n : performanceFeeBps > BPS ? BPS : performanceFeeBps;
   const afterMgmt = grossSeniorApyBps > mgmt ? grossSeniorApyBps - mgmt : 0n;
   return (afterMgmt * (BPS - perf)) / BPS;
+}
+
+/**
+ * Resolves the displayed net APY (bps) for UI components: uses on-chain net APY when all
+ * required fee parameters are present, falls back to a verified `/api/yield` net APY, and
+ * returns `null` (renders "–") instead of substituting gross APY whenever vault fee accounting
+ * is enabled (WEB-01 / W1).
+ */
+export function resolveDisplayNetApyBps(params: {
+  onChainGrossApyBps: bigint | null;
+  managementFeeBps: number | bigint | undefined;
+  performanceFeeBps: number | bigint | undefined;
+  feeAccountingSupported: boolean;
+  fallbackNetApyBps: number | null | undefined;
+}): number | null {
+  const onChainNet = computeNetApyBps(
+    params.onChainGrossApyBps,
+    params.managementFeeBps !== undefined ? BigInt(params.managementFeeBps) : null,
+    params.performanceFeeBps !== undefined ? BigInt(params.performanceFeeBps) : null,
+    params.feeAccountingSupported,
+  );
+  if (onChainNet !== null) return Number(onChainNet);
+  if (
+    typeof params.fallbackNetApyBps === "number" &&
+    Number.isFinite(params.fallbackNetApyBps) &&
+    params.fallbackNetApyBps >= 0
+  ) {
+    return params.fallbackNetApyBps;
+  }
+  return null;
+}
+
+/** Formats an ISO-8601 snapshot timestamp as `YYYY-MM-DD HH:MM UTC` for compact freshness labels. */
+export function formatAsOfUtcLabel(asOfIso: string | null | undefined): string | null {
+  if (!asOfIso) return null;
+  const ms = Date.parse(asOfIso);
+  if (!Number.isFinite(ms)) return null;
+  return `${new Date(ms).toISOString().replace("T", " ").slice(0, 16)} UTC`;
 }
 
 /**
@@ -156,6 +200,7 @@ export function parseLiveVaultYieldWire(raw: unknown): LiveVaultYieldWire | null
     return null;
   }
   if (obj.sharePriceUsd !== null && typeof obj.sharePriceUsd !== "string") return null;
+  if (obj.stale !== undefined && typeof obj.stale !== "boolean") return null;
   return obj as unknown as LiveVaultYieldWire;
 }
 

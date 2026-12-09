@@ -3,8 +3,10 @@ import {
   computeLiveVaultYield,
   computeNetApyBps,
   estimateAnnualYieldUsd,
+  formatAsOfUtcLabel,
   formatYieldPercent,
   parseLiveVaultYieldWire,
+  resolveDisplayNetApyBps,
   WAD,
 } from "@/lib/liveYield";
 import {resetLiveYieldCacheForTests, serveLiveVaultYield} from "@/lib/liveYield.server";
@@ -67,6 +69,64 @@ describe("liveYield pure calculations & wire parser", () => {
     expect(computeNetApyBps(950n, 100n, 1_000n, false)).toBe(950n);
     expect(parseLiveVaultYieldWire({ok: false})).toBeNull();
     expect(parseLiveVaultYieldWire(null)).toBeNull();
+  });
+
+  it("WEB-01: fails closed (returns null, never gross as net) when vault fee accounting is enabled and a fee read is missing", () => {
+    // Missing managementFeeBps or performanceFeeBps MUST return null rather than gross (1200 bps).
+    expect(computeNetApyBps(1_200n, undefined, 1_000n, true)).toBeNull();
+    expect(computeNetApyBps(1_200n, 100n, undefined, true)).toBeNull();
+    expect(computeNetApyBps(1_200n, null, null, true)).toBeNull();
+
+    // Display resolver falls back to verified /api/yield net APY (849 bps), never gross (1200 bps).
+    expect(
+      resolveDisplayNetApyBps({
+        onChainGrossApyBps: 1_200n,
+        managementFeeBps: undefined,
+        performanceFeeBps: 1_000,
+        feeAccountingSupported: true,
+        fallbackNetApyBps: 849,
+      }),
+    ).toBe(849);
+    expect(
+      resolveDisplayNetApyBps({
+        onChainGrossApyBps: 1_200n,
+        managementFeeBps: 100,
+        performanceFeeBps: undefined,
+        feeAccountingSupported: true,
+        fallbackNetApyBps: 849,
+      }),
+    ).toBe(849);
+
+    // When both on-chain fee reads and /api/yield fallback are unavailable, returns null ("–"), never gross.
+    expect(
+      resolveDisplayNetApyBps({
+        onChainGrossApyBps: 1_200n,
+        managementFeeBps: undefined,
+        performanceFeeBps: undefined,
+        feeAccountingSupported: true,
+        fallbackNetApyBps: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("WEB-02: parses optional stale flag and formats UTC snapshot timestamps", () => {
+    const sample = computeLiveVaultYield({
+      chainId: 1,
+      asOfBlock: 26_510_000n,
+      asOfIso: "2026-12-09T09:15:30.000Z",
+      loans: [{outstandingPrincipal: 100_000n * WAD, interestRateBps: 1_200n, state: 1}],
+      protocolFeeBps: 1_000n,
+      totalVaultAssets: 100_000n * WAD,
+      shareExchangeRate: WAD,
+      managementFeeBps: 0n,
+      performanceFeeBps: 1_000n,
+      feeAccountingSupported: true,
+    });
+    expect(parseLiveVaultYieldWire({...sample, stale: true})?.stale).toBe(true);
+    expect(parseLiveVaultYieldWire({...sample, stale: false})?.stale).toBe(false);
+    expect(parseLiveVaultYieldWire({...sample, stale: "yes"})).toBeNull();
+    expect(formatAsOfUtcLabel("2026-12-09T09:15:30.000Z")).toBe("2026-12-09 09:15 UTC");
+    expect(formatAsOfUtcLabel("not-a-date")).toBeNull();
   });
 });
 

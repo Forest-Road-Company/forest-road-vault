@@ -217,6 +217,30 @@ describe("BSC actual source GUID and destination receipt tracking",()=>{
     expect(()=>parseBuyProgress({...raw,asset:"USDC"})).toThrow(/asset is inconsistent/);
     expect(()=>parseBuyProgress({...raw,phase:"refunded"})).toThrow(/asset is inconsistent/);
   });
+  it("D042 (XCH-06): returns exact canonical composeBlock and destinationBlock distinct from scan cursors",async()=>{
+    const x=await setup();
+    // Terminal received: compose at ETH block 500, destination credit at BSC block 800,
+    // distinct from initial scan cursors ethereumCursor=480, bscCursor=580.
+    const received=await trackBscBuy(x.b,x.input,x.reader);
+    expect(received).toMatchObject({phase:"received",composeHash:COMPOSE,composeBlock:500n,destinationHash:DESTINATION,destinationBlock:800n});
+    expect(received.composeBlock).not.toBe(received.ethereumCursor);
+    expect(received.destinationBlock).not.toBe(received.bscCursor);
+
+    // Terminal refunded: compose at ETH block 500, BSC refund receipt at block 812.
+    const refundOutcome=log(x.b.buyComposer,COMPOSER_EVENTS,"Refunded",{guid:GUID,srcEid:30102,composeFrom:recipientWord(ALICE),token:BRIDGE.usdc,amountLD:x.q.amountArrivingEthereum,refundGuid:RETURN,reason:"0x1234"},COMPOSE,500n);
+    const refundSent=log(BSC_ASSETS.USDC.ethereumPool,STARGATE_ABI,"OFTSent",{guid:RETURN,dstEid:30102,fromAddress:x.b.buyComposer,amountSentLD:x.q.amountArrivingEthereum,amountReceivedLD:99_800_000n},COMPOSE,500n);
+    const refundCredit=log(BSC_ASSETS.USDC.pool,STARGATE_ABI,"OFTReceived",{guid:RETURN,srcEid:30101,toAddress:ALICE,amountReceivedLD:99_800_000n*10n**12n},DESTINATION,812n);
+    x.receipts.set(COMPOSE,receipt(COMPOSE,500n,[refundOutcome,refundSent]));
+    x.receipts.set(DESTINATION,receipt(DESTINATION,812n,[refundCredit]));
+    x.setLogs([refundOutcome,refundCredit]);
+    const refunded=await trackBscBuy(x.b,x.input,x.reader);
+    expect(refunded).toMatchObject({phase:"refunded",composeBlock:500n,destinationBlock:812n});
+
+    // Wire round-trip preserves optional composeBlock and destinationBlock
+    const parsed=parseBuyProgress(JSON.parse(bridgeJson(received)));
+    expect(parsed.composeBlock).toBe(500n);
+    expect(parsed.destinationBlock).toBe(800n);
+  });
 });
 
 describe("actual Endpoint verification and delivery stages",()=>{

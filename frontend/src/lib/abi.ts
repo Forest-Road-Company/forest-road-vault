@@ -317,6 +317,7 @@ export const QUEUE_ABI = [
   {type: "function", name: "currentEpoch", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "epochEndsAt", stateMutability: "view", inputs: [], outputs: [{type: "uint64"}]},
   {type: "function", name: "isSettling", stateMutability: "view", inputs: [], outputs: [{type: "bool"}]},
+  {type: "function", name: "settlementBudgetRemaining", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "redeemCooldown", stateMutability: "view", inputs: [], outputs: [{type: "uint64"}]},
   {type: "function", name: "eligibleToSettleAt", stateMutability: "view", inputs: [{name: "requestId", type: "uint256"}], outputs: [{type: "uint256"}]},
   {type: "function", name: "availableLiquidity", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
@@ -333,11 +334,45 @@ export const COMPLIANCE_ABI = [
 
 export const RESERVES_ABI = [
   {type: "function", name: "idleReserve", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "idleCustodyShortfall", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {
+    type: "function",
+    name: "observeIdleUSDC",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      {name: "recorded", type: "uint256"},
+      {name: "live", type: "uint256"},
+      {name: "shortfall", type: "uint256"},
+    ],
+  },
   {type: "function", name: "deployedPrincipal", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "deployedTo", stateMutability: "view", inputs: [{name: "tokenId", type: "uint256"}], outputs: [{type: "uint256"}]},
   {type: "function", name: "totalBackingValue", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "recognizedBackingValue", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   {type: "function", name: "reserveLossExitsLocked", stateMutability: "view", inputs: [], outputs: [{type: "bool"}]},
+  {
+    type: "function",
+    name: "accrualSnapshot",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      {
+        type: "tuple",
+        components: [
+          {name: "gross", type: "uint256"},
+          {name: "unposted", type: "uint256"},
+          {name: "unissued", type: "uint256"},
+          {name: "seniorUnissued", type: "uint256"},
+          {name: "feeUnissued", type: "uint256"},
+          {name: "feeRecipient", type: "address"},
+          {name: "accruedThrough", type: "uint64"},
+          {name: "enabled", type: "bool"},
+          {name: "fresh", type: "bool"},
+        ],
+      },
+    ],
+  },
   {
     type: "function",
     name: "accruedDebt",
@@ -358,6 +393,22 @@ export const RESERVES_ABI = [
           {name: "known", type: "bool"},
         ],
       },
+    ],
+  },
+] as const;
+
+/** Continuous-accrual physical delivery events emitted by ReserveManager (`ReserveAccrualLib.materialize`). */
+export const RESERVE_HISTORY_ABI = [
+  {
+    type: "event",
+    name: "AccrualMaterialized",
+    anonymous: false,
+    inputs: [
+      {name: "nonce", type: "uint256", indexed: true},
+      {name: "at", type: "uint64", indexed: true},
+      {name: "legs", type: "uint8", indexed: false},
+      {name: "senior", type: "uint256", indexed: false},
+      {name: "fee", type: "uint256", indexed: false},
     ],
   },
 ] as const;

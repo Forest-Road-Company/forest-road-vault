@@ -245,5 +245,10 @@ describe("Vercel Blob CAS conflict recovery across all three snapshot stores", (
     const advanced = await store.save(key, {finalizedBlock: 1080n, events: emptyEvents});
     expect(advanced).toBe(true);
     expect(putBlobMock.mock.calls[1]?.[2]).toMatchObject({allowOverwrite: true, ifMatch: "E2"});
+
+    // M-03: v2 schema MUST read/write isolated `...-finalized-v2.json` blob path so v1 and v2 lambdas never collide.
+    expect(getBlobMock.mock.calls[0]?.[0]).toMatch(/^transparency-history\/chain-\d+-finalized-v2\.json$/);
+    expect(putBlobMock.mock.calls[0]?.[0]).toMatch(/^transparency-history\/chain-\d+-finalized-v2\.json$/);
+    expect(putBlobMock.mock.calls[1]?.[0]).toMatch(/^transparency-history\/chain-\d+-finalized-v2\.json$/);
   });
 });
