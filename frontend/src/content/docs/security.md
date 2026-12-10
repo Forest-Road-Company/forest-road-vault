@@ -42,8 +42,8 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV remediation release live on Ethereum mainnet (updated 6 December 2026).** Commit `ee9b228a`
-(`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-18`, and the smart-contract
+**LMV remediation release live on Ethereum mainnet (updated 10 December 2026).** Commit `ee9b228a`
+(`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-14`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
 `66/66` green; `Persisted counterexample gate` Run #664, green). All 15 Stage 1 release-monitor
@@ -56,7 +56,7 @@ and **Stage 2 governance proposal `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b1
 executed on 6 December 2026 at 05:35:59 UTC** at block `26,569,101`
 ([execution tx](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
 upgrading all 11 core UUPS proxies, activating `ConservativeExitImpairmentSource` (`0x4385…e8CC`),
-and closing `LMV-09` and `LMV-18` on live Ethereum mainnet proxies.
+and closing `LMV-09`, `LMV-14`, and `LMV-18` on live Ethereum mainnet proxies.
 
 ## Continuous adversarial testing
 
@@ -254,7 +254,9 @@ the remaining loan book with zero headroom, but the funding gate still activated
 **15.68m USDC**. This is not available to an external attacker: it needs the Operations Safe,
 valid attestation packages for all eight facilities, substantial future liquidity and departure
 from the required atomic origination/funding procedure. It can nevertheless expose future
-depositor capital to excess single-borrower concentration, so it remains open below High.
+depositor capital to excess single-borrower concentration, so it remained open below High at that
+September snapshot (subsequently remediated on live Ethereum mainnet proxies via Stage 2 on
+6 December 2026; see [Live deployment status](/docs/status)).
 
 Round 53 tested whether an ordinary holder could enter immediately before genuine facility
 funding and capture the borrower's separately capitalized origination fee. The production path
@@ -528,7 +530,9 @@ create a separate price jump against deployed external liquidity. A genuine loan
 entirely by curator and sGROVE protection. Fee-adjusted vault pricing had already included the
 pending shares: the sUSDfr rate and independent depositor claim were exact across issuance, all
 seven tested transaction-local routes failed before and after it, and the caller gained no asset.
-No new finding opened; the underlying LMV-18 accounting overcharge remains Medium/Open.
+No new finding opened; the underlying LMV-18 accounting overcharge remained Medium/Open at that
+September snapshot and was subsequently remediated on live Ethereum mainnet proxies via Stage 2 on
+6 December 2026.
 
 Round 92 tested public execution of an approved prospective fee change immediately before versus
 between two chunks of the same in-progress withdrawal settlement. Both schedules produced exact

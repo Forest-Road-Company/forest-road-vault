@@ -81,7 +81,7 @@ export default function AuditRegisterPage() {
             {
               value: openCount,
               label: "Open (all historical rounds)",
-              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09 and LMV-18 were remediated on live Ethereum mainnet proxies via Stage 2 on 6 December 2026, see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
+              note: `${v2OpenCount} live V2 structured item (FRV-NEW-02; LMV-09, LMV-14, and LMV-18 were remediated on live Ethereum mainnet proxies via Stage 2 on 6 December 2026, see Status) plus ${historicalOpenCount} preserved historical V1/pre-V2 entries; ${acceptedDeferredCount} additional entries are accepted or deferred.`,
             },
           ]}
         />
@@ -422,7 +422,8 @@ export default function AuditRegisterPage() {
             attestation packages for all eight facilities, and departure from
             the mandatory atomic origination/funding procedure. It can expose
             depositor capital to excess borrower concentration if those
-            controls fail, so it remains open despite being below High.
+            controls fail, so it remained open at that September snapshot despite being below High
+            (subsequently remediated on live Ethereum mainnet proxies via Stage 2 on 6 December 2026).
             Round 53 then tested whether an ordinary holder could front-run a
             real facility funding and capture its 2,000-USDfr origination fee.
             Genuine two-signer facility facts, the approved 98,000-USDC net
@@ -717,7 +718,8 @@ export default function AuditRegisterPage() {
             independent depositor claim were exact across issuance, all seven
             transaction-local routes failed before and after it, and the caller
             gained no asset. No new finding opened; the underlying LMV-18
-            accounting overcharge remains Medium/Open.
+            accounting overcharge remained Medium/Open at that September snapshot (subsequently
+            remediated on live Ethereum mainnet proxies via Stage 2 on 6 December 2026).
             Round 92 then tested public execution of an approved prospective
             fee change immediately before versus between two chunks of the
             same in-progress withdrawal settlement. Both schedules produced
@@ -1041,7 +1043,10 @@ export default function AuditRegisterPage() {
             the zero-capital route reverted atomically and still needed $63.81
             of outside capital. The partial liquidation caused no lender loss.
             No finding opened, and the campaign is paused at this reproducible
-            checkpoint.
+            checkpoint (historical Morpho deployment notes above reflect the
+            29 September 2026 snapshot; the Ethereum Morpho Blue USDC/sUSDfr
+            market subsequently launched in October 2026 after pre-launch gates
+            closed, see Live Deployment Status).
             Open findings and accepted
             risks elsewhere in the register still matter, and their assumptions
             are continuously challenged as the deployed state changes.

@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 10 December 2026 Documentation, Audit Index & Post-Stage-2 Spec Sync (`14` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `audit-reports/README.md`, `README.md`, `SECURITY.md`, `PHASE_A_ARCHITECTURE.md`, `ADR/README.md`, `docs/{access-control-matrix,invariants,recovery-assessments-and-redemption-topups,threat-model}.md`, `frontend/src/app/docs/{addresses/page.tsx,audit/page.tsx}`, `frontend/src/content/{audits.ts,docs/security.md,docs/status.md}` (`14` files) | `ad34a987538741202771e776f2f3d8ac3248c5a6` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,117` allowlisted blobs scanned, `0` transformations; `audit-reports/README.md` now tracked and allowlisted alongside the two August 2026 PDFs while `288` private audit-report paths remain blocked). Updates `audit-reports/README.md` to reflect 6 December LMV Stage 2 remediation of `LMV-09`, `LMV-14`, and `LMV-18` plus December Corrovera reviews (retaining `FRV-NEW-02` as sole live V2 structured Open item), fixes shifted Ethereum Solana-bridge contract addresses in `status.md`, aligns `recovery-assessments-and-redemption-topups.md` and `access-control-matrix.md` with live Stage 2 `ConservativeExitImpairmentSource` and `USDfr` `C4-USDFR-02` pause semantics, clarifies September snapshot tense for remediated `LMV-14`/`LMV-18` in `security.md` and `audit/page.tsx`, and refreshes 10 December governance and keeper status across public docs. Private contracts/mobile/keepers/ops (`docs/operations/`, `tools/publish-public-repo.mjs`, etc.) remain withheld (`4,487` blocked paths, `0` leaks). |
+
 ## 9 December 2026 Yield Network Vault Off-Chain Points Mirror Sync (`frontend/`, `tools/frontend-env-from-manifest.mjs`)
 
 | Surface | Private Source Commit | Scope & Transformation |

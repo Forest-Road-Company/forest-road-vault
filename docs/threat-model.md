@@ -1,6 +1,6 @@
 # Threat Model — Forest Road Vault
 
-**Audience:** external auditors and Forest Road. **Updated:** 8 December 2026 (Ethereum V2 live
+**Audience:** external auditors and Forest Road. **Updated:** 10 December 2026 (Ethereum V2 live
 on mainnet since September 2026, block 26,006,832; **LMV Stage 2** <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->
 Corrovera re-audited 24 November 2026 and **executed on Ethereum mainnet 6 December 2026** at block
 26,569,101, tx <!-- tm-check:ignore-start tx hash -->`0xdd4b...00f3`<!-- tm-check:ignore-end -->).
@@ -228,7 +228,10 @@ Section 4 walks the value-moving path. These contracts sit off it and are modell
     unrelated actions that a liquidator can bundle ahead of `liquidate`. `markPastDue` on a late
     facility steps it down at once and its relief ramp lowers it further with no transaction; a
     published assessment is voided by any change to the impairment revision or to a curator pool
-    balance, reverting the mark to zero recovery until governance republishes; and exit draws taken
+    balance, reverting the mark to zero recovery until governance republishes (note: since LMV Stage 2
+    on 6 December 2026, `ConservativeExitImpairmentSource` always routes `pendingSeniorImpairment()`
+    to `DefaultManager`'s zero-recovery mark, so published assessments no longer shift `previewRedeem`
+    or `SUSDfrExitValueOracle` exit pricing); and exit draws taken
     while a reserve mark stands are not netted from `pendingSeniorImpairment`. These mis-price sUSDfr
     exits themselves, not only this oracle; the LLTV, the liquidation bot and the runbook must allow
     for them.
@@ -392,8 +395,9 @@ Section 4 walks the value-moving path. These contracts sit off it and are modell
   Regression tests attack the underlying-token,
   share-token, and mint-to-notify windows.
 - *Mandatory-streaming complexity* → launch vesting is zero. Realized interest enters
-  NAV immediately and Pendle compatibility does not depend on a stream. The capped
-  non-zero branch remains tested as an optional governance policy.
+  NAV immediately and Pendle compatibility does not depend on a stream. On continuous-accrual
+  Ethereum V2, any non-zero `setYieldVestingPeriod` call reverts `SUSDfr_AccrualVestingConflict`
+  (the capped non-zero branch remains tested on non-accrual fixtures only).
 - *Assessment timing / donation classification* → fees use the live professional
   conservative mark. A timelocked assessment change between checkpoints can defer or
   expose feeable gain; direct USDfr donations are indistinguishable from gain. These
@@ -531,7 +535,7 @@ controls. Full remediation detail is on the [audit register](https://forestroadv
 | PROD-V1-FLOW | Deployment identity / operator integrity | A replacement could overwrite the v4 receipt, validate the wrong manifest, or omit <!-- tm-check:ignore-start describes the DEPLOYMENT MANIFEST of this tree, not its src/ symbols -->`queueKeeper`<!-- tm-check:ignore-end --> from frontend receipt reconstruction. | **Implemented; current default/heavy/focused/cold-build and clean local source-freeze evidence green.** Dedicated production script/validator/receipt names and `1-production-v1.json`; completed-v4 records/manifest immutable while shared base source remains in scope; zero/substituted keeper rejected. No production tag/manifest exists; pinned CI/RPC/Slither, formal review and regenerated authorization remain open. |
 | GOV-TL-V1 | Governance liveness / authority integrity | Inherited `updateTimelock` changes only the Governor pointer and could orphan roles on the old Timelock. | **Fixed for v1; focused/current default/heavy evidence green.** Endpoint is governance-only and terminally reverts; future migration requires an independently reviewed Governor upgrade plus atomic role transfer. |
 | **R7-SM1** | Historical Low | An originated-but-unfunded facility in `Pending` previously had no cancellation transition, stranding concentration exposure and curator first-loss headroom. | **Remediated in V2:** `ClaimBridge.cancelPending` is deployed on Ethereum V2 (`ORIGINATOR_ROLE`) to retire unfunded `Pending` facilities cleanly and release stranded exposure. |
-| ADR27-VAL1 | High (governance trust) | A malicious or unsupported `AssessedImpairmentSource.setAssessment` can reduce the queue haircut to zero while a real senior loss remains likely, allowing early redeemers to shift that loss to stayers. | Timelock-only; amount can never exceed the zero-recovery base, expires after at most 30 days, commits to a published evidence hash, and automatically fails back to zero recovery. It is also bound to `DefaultManager`'s monotonic revision and to the live **risk-state** hash, so every new default/past-due/recovery/realization or curator first-loss change invalidates it immediately. **sGROVE backstop capacity is deliberately excluded from that hash and compared directionally instead (RC-01 era fix for FRV-FS-04): a capacity DECREASE invalidates, a capacity INCREASE does not.** An increase can only make a published assessment more conservative, whereas an exact-match rule let anyone void a depositor-favourable assessment with a dust `fundCoverage` donation, since that entry point is permissionless. Independent valuation-policy and monitoring sign-off remain mainnet gates. |
+| ADR27-VAL1 | High (governance trust; exit vector closed by Stage 2) | Pre-Stage-2, a malicious or unsupported `AssessedImpairmentSource.setAssessment` could reduce the queue haircut to zero while a real senior loss remained likely, allowing early redeemers to shift that loss to stayers. | **Stage 2 cutover (6 December 2026):** `sUSDfr` now routes exits through immutable `ConservativeExitImpairmentSource`, so `pendingSeniorImpairment()` always returns `DefaultManager`'s zero-recovery mark and published assessments affect strictly `performanceFeeImpairment()` (floored at the conservative senior mark). Assessments remain timelock-only, bounded by the zero-recovery base, expire after at most 30 days, commit to a published evidence hash, and invalidate on every new default/past-due/recovery/realization, curator first-loss change, or sGROVE backstop capacity decrease (increases do not invalidate, RC-01 era fix for FRV-FS-04). |
 | ADR31-EQ1 | Medium (economic) | A single global HWM is not a depositor tax lot: someone entering during a drawdown shares fee-free recovery to the old protocol peak and may share a later fee on pre-entry gains deferred by performance impairment, even while junior support makes queued-exit impairment zero. There is no clawback of crystallized fees after a later loss. | Deliberate scalable design; the Stake surface independently warns whenever `feeExchangeRate() < highWaterMark()`, monitor both values, and obtain economic/legal acceptance. Per-investor lots/share classes are a future redesign, not a parameter change. |
 | ADR31-EQ2 | Medium (economic under-collection, accepted 2026-07-30) | After serving the 21-day queue cooldown, an incumbent can exit and redeposit during a junior-covered fee deferral. Basis-additive entry plus the holder-protective pro-rata exit law can then reduce the protocol's later performance fee even though assets return. | Forest Road explicitly accepted this direction and declined a launch exit-equalization fee. The per-share HWM cannot fall across the exit, so the residual under-collects protocol revenue rather than charging stayers on non-profit. A composed production-wired regression pins the behavior; monitor material round trips and reopen only as a lot/equalization/share-class economic redesign. |
 | ADR31-VAL1 | Medium (governance/economic) | Professional assessment timing can alter performance-fee NAV between lazy checkpoints; direct USDfr donations are fee-bearing gain. | Timelocked/evidenced assessment policy, permissionless checkpoints, junior-credit snapshotting, event monitoring, and external audit. Live on Ethereum V2. |
@@ -580,19 +584,20 @@ candidate <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:igno
 on 24 November alongside 66/66 green hosted CI security gates), and the Core Ethereum Keeper
 Upgrade Wave (Fix-Check #3 GO_FOR_MERGE, 6 December 2026).
 
-**Post-Stage-2 Upgrade Posture (8 December 2026):** Both Stage 1 (29 November 2026, tx
+**Post-Stage-2 Upgrade Posture (10 December 2026):** Both Stage 1 (29 November 2026, tx
 <!-- tm-check:ignore-start tx hash -->`0x8344...6b3e`<!-- tm-check:ignore-end -->) and Stage 2
 (6 December 2026, block 26,569,101, tx <!-- tm-check:ignore-start tx hash -->`0xdd4b...00f3`<!-- tm-check:ignore-end -->)
 have **executed on Ethereum mainnet**, upgrading all 11 core UUPS proxies to Corrovera re-audited
 <!-- tm-check:ignore-start commit hash -->`ee9b228a`<!-- tm-check:ignore-end -->, activating
 `ConservativeExitImpairmentSource`, and closing <!-- tm-check:ignore-start audit ids -->`LMV-09`, `LMV-14`, and `LMV-18`<!-- tm-check:ignore-end -->
 on live proxies. Off-chain keepers (including the Core Ethereum Keeper Upgrade Wave rolled out
-6 December, Base/BSC/Solana cross-chain keepers live in send mode, and `yn-checkpoint-keeper` live
-in watch mode with provisioned AWS KMS signer) are healthy across all 20 production Railway
-services. Off-chain <!-- tm-check:ignore-start audit id -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
-remains explicitly Open pending independent confirmation, and three post-Stage-2 Ethereum
-governance proposals (US 30/360 accrual, ReserveManager/sUSDfr v4.5 prep, and YieldNetworkVault
-v4.5 protocol-exemption) are queued for execution on 12 December 2026.
+6 December, the 10 December keeper gas-optimization rollout, Base/BSC/Solana cross-chain keepers
+live in send mode, and `yn-checkpoint-keeper` live in watch mode with provisioned AWS KMS signer)
+are healthy across all production Railway services. Off-chain <!-- tm-check:ignore-start audit id -->`FRV-NEW-02`<!-- tm-check:ignore-end -->
+remains explicitly Open pending independent confirmation. Three post-Stage-2 Ethereum governance
+proposals are advancing toward conditional execution on 12 December 2026: US 30/360 accrual is
+queued on-chain (Timelock ETA 12 December 09:34 UTC), while sUSDfr v4.5 preparation and
+YieldNetworkVault v4.5 protocol-exemption conclude voting on 10 December ahead of queueing.
 
 The round-4 ADR-0031 review found no High issue and confirmed the holder-harming exit
 defect closed. Forest Road accepted the remaining protocol-under-collection tradeoff.

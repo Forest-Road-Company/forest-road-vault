@@ -1,8 +1,10 @@
 # Phase A — Restatement & Architecture (Historical Baseline)
 
-> **HISTORICAL BASELINE NOTICE (updated 25 November 2026):** This document is the original
+> **HISTORICAL BASELINE NOTICE (updated 10 December 2026):** This document is the original
 > Phase-A design baseline. Several launch parameters and contract mechanics evolved through later
-> ADRs and are now live on **Ethereum V2 mainnet** (`https://forestroadvault.com/docs/status`):
+> ADRs and are now live on **Ethereum V2 mainnet** (`https://forestroadvault.com/docs/status`),
+> including the **LMV Stage 2** upgrade executed on 6 December 2026 (`ConservativeExitImpairmentSource`
+> active, closing `LMV-09`, `LMV-14`, and `LMV-18`):
 > - **sGROVE backstop:** `ADR/0035` removed the 50% per-event cap (live sGROVE absorbs from its
 >   entire live USDfr coverage reserve, currently `10,000 USDfr`, not a `$5M` seed).
 > - **Token decimals & idle reserves:** `sUSDfr` uses **24 decimals** (`1e24` share unit, not
@@ -13,8 +15,9 @@
 > - **Accrual, payout & integrations:** Continuous per-second cash/PIK accrual (`ADR/0038`),
 >   mixed cash+PIK facilities (`ADR/0039`), Timelock-only borrower payout allowlist (`ADR/0040`),
 >   protocol-level fees (`ADR/0031`), a live Morpho Blue USDC/sUSDfr market (`ADR/0041`, `ADR/0043`),
->   Uniswap v4 pools, Pendle SY wrappers, and an Ethereum↔BSC LayerZero `SUSDfrOFT` token bridge
->   (`ADR/0045`) are live on Ethereum mainnet.
+>   Uniswap v4 pools, Pendle SY wrappers, and live Ethereum-to-BSC (`ADR/0045`), Base, and Solana
+>   LayerZero V2 `SUSDfrOFT` token bridges and rate feeds (website multi-chain switches remain OFF
+>   pending final web sign-off) are live on Ethereum mainnet.
 > - Read `ADR/README.md`, `docs/invariants.md`, `docs/access-control-matrix.md` and
 >   `https://forestroadvault.com/docs/status` for current live behavior.
 >
