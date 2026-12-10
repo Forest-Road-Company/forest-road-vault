@@ -1,6 +1,6 @@
 # Invariant Specification — Forest Road Vault
 
-**Audience:** external auditors and reviewers. **Status (updated 8 December 2026):** the properties
+**Audience:** external auditors and reviewers. **Status (updated 10 December 2026):** the properties
 below are the normative **Ethereum V2** safety specification (live on Ethereum mainnet since
 September 2026, block `26,006,832`, with **LMV Stage 2 (`ee9b228a`) executed on Ethereum mainnet
 6 December 2026** at block `26,569,101`, `0xdd4b...00f3`). Their named Foundry suites must pass at
@@ -194,7 +194,8 @@ deterministically in read previews and are minted only through explicit ADR-0031
 **Enforcement.** Ethereum V2 supports continuous per-second cash and PIK interest accrual
 (ADR-0038) and mixed cash+PIK facilities (ADR-0039) from frozen contractual bases, accruing into
 `sUSDfr` NAV as earned while stopping immediately on default or maturity; optional governance-enabled
-vesting defaults to zero (instant recognition). A cascade burn is paired with a recorded loss. ERC-4626 conversions simulate the management and
+vesting is permanently zero on continuous-accrual Ethereum V2 (any non-zero `setYieldVestingPeriod`
+call reverts `SUSDfr_AccrualVestingConflict`). A cascade burn is paired with a recorded loss. ERC-4626 conversions simulate the management and
 performance shares due at the current timestamp, so a quote immediately before a
 checkpoint matches the post-checkpoint state; the later
 `ManagementFeeAccrued` / `PerformanceFeeAccrued` mint leaves vault assets unchanged and

@@ -10,7 +10,7 @@
 > staking (`sUSDfr`), swaps and Morpho lending/borrowing are open to non-blocked addresses. Treat
 > every defect affecting deployed contracts, bridges, keepers or the web interface as live.
 >
-> **Upgrade & open-finding status (8 December 2026):** **LMV Stage 1** (29 November 2026,
+> **Upgrade & open-finding status (10 December 2026):** **LMV Stage 1** (29 November 2026,
 > `0x8344...6b3e`) and **LMV Stage 2** (6 December 2026, block `26,569,101`, `0xdd4b...00f3`) have
 > **executed on Ethereum mainnet**, upgrading all 11 core UUPS proxies to Corrovera re-audited
 > commit `ee9b228a`, activating `ConservativeExitImpairmentSource` (`0x4385...e8CC`), and

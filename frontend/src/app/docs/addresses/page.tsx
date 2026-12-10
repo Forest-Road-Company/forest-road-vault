@@ -79,7 +79,7 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
     name: "Solana Mainnet (Native Bridge)",
     status: "Bridge & keepers live on-chain · website switches off",
     description:
-      "Native SPL sUSDfr mint, LayerZero V2 OFT and rate-receiver programs (upgrade authority and 5-day timelock held by Squads v4 Vault), and four Ethereum composers. FRV-SOL-01 and Solana Squads #3 executed 8 Dec 2026, unpausing susdfr_oft and all four Ethereum composers with live LayerZero V2 rate pushes and all four Solana keepers active; website routes remain off pending final web sign-off.",
+      "Native SPL sUSDfr mint, LayerZero V2 OFT and rate-receiver programs (upgrade authority and 5-day timelock held by Squads v4 Vault), and four Ethereum Solana-bridge contracts (three pausable composers plus non-pausable SolanaRateSender). FRV-SOL-01 and Solana Squads #3 executed 8 Dec 2026, unpausing susdfr_oft and the three pausable Ethereum composers with live LayerZero V2 rate pushes and all four Solana keepers active; website routes remain off pending final web sign-off.",
     entries: [
       {label: "SPL sUSDfr mint (Solana)", address: "9NEJopisdEHQzvhx5KDtmQGNaFo3TvbjnvhbQoFwvufu", explorerBase: "https://solscan.io", pathPrefix: "token"},
       {label: "susdfr_oft program (Solana, live)", address: "9sdSA6pd3cdUWDqpgx2PBCv8DdLzzk6p1GPLT4FpPd87", explorerBase: "https://solscan.io", pathPrefix: "account"},
@@ -131,7 +131,7 @@ const ROLE: Record<ContractName, string> = {
   DefaultManager:
     "Marks loans past due, declares defaults, runs liquidations and the loss cascade, and computes the impairment that prices vault exits during a default.",
   AssessedImpairmentSource:
-    "Carries any timelocked professional recovery assessment used to value an impaired loan. Since LMV Stage 2 (6 December 2026), ConservativeExitImpairmentSource wraps it as the active sUSDfr impairment source.",
+    "Carries any timelocked professional recovery assessment. Since LMV Stage 2 (6 December 2026), ConservativeExitImpairmentSource wraps it so assessments apply strictly to performance-fee accounting (floored at the conservative senior mark) and never lower queued exit impairment.",
   MtmAtomicExecutor:
     "Protects digital-asset loans: relays a signed collateral valuation and, in the same transaction, applies the liquidation, margin call or cure the on-chain rules require. Anyone can call it; it holds no authority of its own.",
   CuratorModule:
@@ -273,7 +273,7 @@ export default function AddressesPage() {
                   <span className="text-[13px] leading-relaxed text-ink-muted">
                     Active Stage 2 sUSDfr exit-pricing source (activated 6 December 2026). Holds
                     share-destroying exits whenever unresolved past-due exposure is non-zero and
-                    enforces conservative impairment pricing.
+                    always prices queued exits at DefaultManager&apos;s zero-recovery mark.
                   </span>
                   <span className="min-w-0">
                     <AddressLink address={LIVE_MAINNET_INTEGRATIONS.conservativeExitImpairmentSource} />

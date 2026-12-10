@@ -1,7 +1,7 @@
 # Access-Control Matrix — Forest Road Vault
 
 > **LIVE MAINNET PRINCIPALS (Ethereum V2, chain 1, deployed block 26,006,832, September 2026;
-> LMV Stage 2 executed 6 December 2026 at block 26,569,101; verified 8 December 2026).** This matrix
+> LMV Stage 2 executed 6 December 2026 at block 26,569,101; verified 10 December 2026).** This matrix
 > describes roles abstractly; these are the live Ethereum V2 principals actually holding them, so a
 > reader can check the matrix directly against chain state. Full live contract list:
 > `https://forestroadvault.com/docs/addresses`.
@@ -98,7 +98,7 @@ hence the timelock + (prod) no-EOA rule.
 | CollateralRegistry | `setClass`, `setBorrowerLimit`, **`setBorrowerLimitOverride`**, **`clearBorrowerLimitOverride`**, `setStateLimit`, `setPastDueWeight`, `setComplianceModule`, `setConcentrationFloor` |
 | ComplianceRegistry | `setProtocolExempt`, **`setFundingRecipientAllowed`** (ADR-0040 Timelock-only borrower payout allowlist; live on V2) |
 | ClaimBridge | `setRequiredMintAttestations`, **`enableMixedInterest`** (ADR-0039 mixed cash/PIK facility activation; the oracle is wired once at `initialize` and is immutable thereafter) |
-| sUSDfr | `setRedemptionQueue`, `setPointsModule`, **`setImpairmentSource`** (ADR-0022 Option Y — validates and wires both impairment views; zero = exits price at realized NAV), **`clearUnreadableImpairmentSource`** (recovery-only clear after a bounded source read demonstrably fails; cannot replace a readable source), **`clearStaleFeeOperation`** (evented recovery of a lock left by a faulty trusted module), **`setYieldVestingPeriod`** (ADR-0023 — optional senior-yield smoothing, capped at `MAX_YIELD_VESTING_PERIOD`; launch default zero = instant recognition), **`setPerformanceFee`** (ADR-0031 — prospective global-HWM rate, 0–2,000 bps; old rate crystallizes first), **`setManagementFee`** (ADR-0031 — prospective annual rate, 0–200 bps; old rate crystallizes first), **`setFeeRecipient`** (replacement must already be protocol-exempt; it is installed before the checkpoint so a blocked old recipient cannot prevent recovery and any pending shares mint to the replacement) |
+| sUSDfr | `setRedemptionQueue`, `setPointsModule`, **`setImpairmentSource`** (ADR-0022 Option Y: validates and wires both impairment views; zero = exits price at realized NAV), **`clearUnreadableImpairmentSource`** (recovery-only clear after a bounded source read demonstrably fails; cannot replace a readable source), **`clearStaleFeeOperation`** (evented recovery of a lock left by a faulty trusted module), **`setYieldVestingPeriod`** (ADR-0023: legacy/unavailable for any non-zero period in Ethereum V2's permanently bound continuous-accrual mode; reverts `SUSDfr_AccrualVestingConflict`), **`setPerformanceFee`** (ADR-0031: prospective global-HWM rate, 0-2,000 bps; old rate crystallizes first), **`setManagementFee`** (ADR-0031: prospective annual rate, 0-200 bps; old rate crystallizes first), **`setFeeRecipient`** (replacement must already be protocol-exempt; it is installed before the checkpoint so a blocked old recipient cannot prevent recovery and any pending shares mint to the replacement) |
 | ReserveManager | `setLossController`, `setReserveLossModules`, `setGuardianReserveLossArmsEnabled`, `cancelAndDisable`, `finalizeAndDisable`, `recognizePrincipalImpairment`, `releasePrincipalImpairment`, plus continuous-accrual / mixed-interest wiring controls; no generic asset or reserve-instrument setter. The legacy `writeDownIdleUSDC` selector always reverts. |
 | USDfr | `setComplianceModule`, `setPointsModule` |
 | CuratorModule | `setCuratorApproved`, `setFirstLossTarget`, **`liftDefaultFreeze`** (audit R4-EC2) |
@@ -106,7 +106,7 @@ hence the timelock + (prod) no-EOA rule.
 | RedemptionQueue | `setEpochDuration` (the ADR-0022 settlement HEARTBEAT, not the hold), `setEpochLiquidityBps`, **`setRedeemCooldown`** (ADR-0022 Option X — the forced per-request holding period; applies uniformly to in-flight requests, so a lengthening is bounded by the timelock delay), `setMinRedemptionValue` |
 | WaterfallEngine | `setProtocolFee`, `setOriginationFee`, `setFeeRecipient`, **`setDefaultManager`** (ADR-0022 — wires the clean-resolve impairment hook; zero disables it) |
 | DefaultManager | `setRemedyRef`, `setCureWindow`, **`setGraceWindow`** (H-5 — per-class past-due grace, capped at `DEFAULT_REDEEM_COOLDOWN`), `setBackstop` |
-| AssessedImpairmentSource | `setAssessment`, `clearAssessment`, `setBaseSource` (ADR-0027 — time-limited professional senior-loss mark; assessment can only lower the live zero-recovery base and is invalidated by any revision/risk-state change or sGROVE capacity decrease) |
+| AssessedImpairmentSource | `setAssessment`, `clearAssessment`, `setBaseSource` (ADR-0027: wrapped by immutable `ConservativeExitImpairmentSource` `0x4385...e8CC` since Stage 2 on 6 December 2026 so assessments apply strictly to `performanceFeeImpairment()`, floored at the conservative senior exit mark, and never lower queued exit impairment; invalidated by any revision/risk-state change or sGROVE capacity decrease) |
 | SGrove | `setUnbondingPeriod`, **`setRewardsDuration`** (audit R4-EC1). ADR-0035 removes the per-event-cap setter. |
 | PointsModule | `setRate`, `setUSDfrMultiplier`, `setCuratorMultiplier`, `setCuratorModule` |
 
@@ -116,7 +116,7 @@ hence the timelock + (prod) no-EOA rule.
 |---|---|---|
 | `ORIGINATOR_ROLE` | `ClaimBridge.originate` | + full attestation mint-gate (m-of-n) + concentration limits |
 | `SERVICER_ROLE` | `WaterfallEngine.{fund, distribute}`, `DefaultManager.{declareDefault, accelerate, realizeLoss, clearPastDue}` | funding is bound to the signed recipient; payment/default/loss/cure facts are exact, single-use attestations |
-| `MINTER_ROLE` | `USDfr.{mint, burn}` | held only by the controller; every mint is backing-asserted and burns remain live during an emergency pause |
+| `MINTER_ROLE` | `USDfr.{mint, burn}` | held only by the controller; every mint is backing-asserted, and during `USDfr.pause()` only wholly protocol-internal module transfers and burns remain live (ordinary user redemption burns are closed per C4-USDFR-02) |
 | `CONTROLLER_ROLE` | `ReserveManager.{depositUSDC, releaseUSDC}` | held only by the controller; the only primary asset is configured USDC |
 | `RESERVE_ADMIN_ROLE` | `ReserveManager.{ratifyAndOpen, creditRecoveredIdleUSDC}` | ratification re-derives the canonical live shortfall and cannot exceed the voted maximum; recovery credit cannot exceed physical surplus or the arm's remaining write-down ceiling |
 | `COMPLIANCE_ADMIN_ROLE` | `ComplianceRegistry.{setAllowed, setAllowedBatch, setJurisdictionBlocked}` | cannot reach `protocolExempt` (that is governance) |
@@ -237,15 +237,15 @@ timelocked, evented and publicly readable.
 
 ### Guardian (emergency)
 `GUARDIAN_ROLE` may `pause`/`unpause` the **user-facing** paths of every pausable module
-(mint/redeem, stake/unstake/claims, deposit, the permissionless MTM triggers). No cascade
-FUNCTION carries `whenNotPaused` — `absorbLoss`, `coverShortfall`, `burnLoss`, `realizeLoss`
-are module-level unpausable (ADR-0017 §4). **Honest caveat (audit R5-PAUSE1):** because
-every cascade leg is ultimately a `USDfr` transfer/burn, a guardian `USDfr.pause()` (the
-token-level pause) DOES transitively halt `realizeLoss` — a full break-glass freeze, not a
-selective one (exits halt symmetrically, so no depositor escapes a loss; recoverable by
-unpause). A recommended hardening (exempt protocol-internal `_update`s from the token pause,
-exemption for protocol-internal `_update`s was tracked as R5-PAUSE1 on the
-[audit register](https://forestroadvault.com/docs/audit).
+(mint/redeem, stake/unstake/claims, deposit, `AttestationOracle.attest`, and the permissionless
+MTM triggers). No cascade FUNCTION carries `whenNotPaused`: `absorbLoss`, `coverShortfall`,
+`burnLoss`, `realizeLoss`, `AttestationOracle.consume`, and `ReserveManager.recordPrincipalWritedown`
+are module-level unpausable (ADR-0017 §4). In live Ethereum V2 (`USDfr.sol`, remediating
+`R5-PAUSE1` and `C4-USDFR-02`), `USDfr.pause()` exempts wholly protocol-internal transfers and
+burns between `protocolExempt` modules (while closing all user transfers, ordinary mints, and
+user redemption burns), so a token pause does **not** halt `realizeLoss` for any already-accepted
+`LossRealized` attestation; note, however, that admitting a **new** `LossRealized` attestation
+through `AttestationOracle.attest` requires `AttestationOracle` to be unpaused (`whenNotPaused`).
 
 ## Compiler-derived role surface and probe disposition
 

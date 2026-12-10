@@ -7,7 +7,7 @@ challengeable on technical grounds), **Accepted** (made during implementation), 
 to Forest Road for decision; not accepted; binds nothing). References to "CLAUDE.md", "the
 operating rules" and "brief Part n" point at internal governing documents that are not published.
 
-*Index refreshed 8 December 2026.*
+*Index refreshed 10 December 2026.*
 
 | ADR | Title | Status |
 |---|---|---|
@@ -36,7 +36,7 @@ operating rules" and "brief Part n" point at internal governing documents that a
 | [0023](0023-streamed-senior-yield-vesting.md) | Optional senior-yield vesting (launch default zero = immediate recognition) | Accepted / Deployed |
 | [0025](0025-internal-idle-stable-accounting.md) | Internal idle-stable accounting (`idleReserve()` reads storage, measured-delta deposits) | Accepted / Deployed |
 | [0026](0026-staked-grove-voting.md) | Staked GROVE voting via immutable `GroveVotesAggregator` (quorum denominator GROVE-only) | Accepted / Deployed |
-| [0027](0027-assessed-recovery-and-discretionary-topups.md) | Professionally assessed recovery marks (`AssessedImpairmentSource` deployed; `RecoveryTopUpDistributor` undeployed) | Deployed (assessment source only; sGROVE directional in V2) |
+| [0027](0027-assessed-recovery-and-discretionary-topups.md) | Professionally assessed recovery marks (`AssessedImpairmentSource` deployed; `RecoveryTopUpDistributor` undeployed) | Deployed (performance-fee accounting only post-Stage-2 via `ConservativeExitImpairmentSource`; queued exits always use zero-recovery) |
 | [0028](0028-retire-self-funded-dsra.md) | Historical transition: retire self-funded DSRA | Superseded by ADR-0030 |
 | [0029](0029-mainnet-v1-feature-scope.md) | Mainnet scope: Points required; all five classes active; USDC-only; recovery top-up distributor deferred | Locked / Deployed |
 | [0030](0030-clean-mainnet-v1-contract-surface.md) | Clean mainnet contract surface: exact attestations, USDC-only custody, no DSRA, pause-safe internal loss paths | Locked / Deployed |
