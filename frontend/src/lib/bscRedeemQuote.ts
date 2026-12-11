@@ -3,7 +3,7 @@
 import {decodeErrorResult, encodePacked, formatUnits, keccak256, parseAbi, type Address, type Hex} from "viem";
 import {BRIDGE, BRIDGE_VIEW_ABI, MAINNET_VAULT_PROXY_CODE_HASH, STARGATE_ABI, address, recipientWord, uint, type BridgeBindings, type SendParam} from "./bscBridge";
 import {BRIDGE_V3_QUOTER_ABI, bridgeJson, type BridgeHead, type BridgeReader} from "./bscBuyQuote";
-import {OFT_OPTIONS_ABI, OptionsNotEnforced, REDEEM, REDEEM_COMPOSER_BINDINGS, REDEEM_ERRORS_ABI, REDEEM_QUEUE_ABI, REDEEM_VIEW_ABI, assertComposerRecipient, assertMinReturnCredit, assertTerms,
+import {OFT_OPTIONS_ABI, OptionsNotEnforced, REDEEM, REDEEM_COMPOSER_BINDINGS, REDEEM_ERRORS_ABI, REDEEM_FREEZE_READS, REDEEM_QUEUE_ABI, REDEEM_VIEW_ABI, assertComposerRecipient, assertMinReturnCredit, assertTerms,
   ethereumShares, floorUsdt, parAdvice, pricePerUsdfr, redeemOptionsFor, redeemSendParam, redeemableShares, type RedeemOptions, type RedeemTerms} from "./bscRedeem";
 import {assertSettlement, parseSettlement, readSettlementFreeze, type SettlementFreeze} from "./bscRedeemFreeze";
 import {isValidSharePriceUsd18} from "./chainSmartRouter";
@@ -13,6 +13,7 @@ export const CAPACITY_ABI = parseAbi([
   "function outboundCapacity(uint32 eid) view returns (uint256 inFlightSD, uint256 availableSD)",
   "function inboundCapacity(uint32 eid) view returns (uint256 inFlightSD, uint256 availableSD)",
 ]);
+const REDEEM_ACCRUAL_ABI = parseAbi(["function requireAccrualFresh() view"]);
 export type RedeemInput = {account: Address; amount: bigint} & RedeemTerms;
 /** Version 3 (round E). Version 2 (FA-X3-01) added the composer's `minReturnCredit` and the OFT's enforced SEND_AND_CALL
  *  options as read at the quote's blocks. Version 3: the site adds no options of its own (W-D1), and the quote carries
@@ -260,6 +261,19 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
   requireThat(!adapterPaused && !oftPaused, "The sUSDfr bridge is paused. Nothing was prepared.");
   requireThat(!jurisdictionBlocked && !blockedBsc, "This wallet is subject to a compliance hold. Nothing was prepared.");
   requireThat(kycOwner, "This wallet is not KYC-verified on Ethereum. The redemption contract admits only KYC-verified owners to the queue, so it would hold your sUSDfr instead. Complete KYC before redeeming this way.");
+  const [queuePaused, vaultPaused] = await Promise.all([
+    eth.read<boolean>(B.queue, REDEEM_QUEUE_ABI, "paused", [], e.number),
+    ev<boolean>(B.vault, "paused"),
+  ]);
+  requireThat(!queuePaused, "The Ethereum redemption queue is paused. Nothing was prepared.");
+  requireThat(!vaultPaused, "Ethereum sUSDfr transfers are paused. Nothing was prepared.");
+  try {await eth.read<void>(REDEEM_FREEZE_READS.reserves, REDEEM_ACCRUAL_ABI, "requireAccrualFresh", [], e.number);}
+  catch (error) {
+    if (revertDataOf(error) || (error instanceof Error && /AccrualNotFresh|execution reverted/i.test(error.message))) {
+      throw new RedeemRefusal("Ethereum reserve accrual is stale (AccrualNotFresh); redemption admission is temporarily closed.");
+    }
+    throw error;
+  }
   const {minReturnCredit} = await verifyComposer(eth, composer, config.redeem.composerCodeHash, b, e.number);
   // CRV-FC-08 / CRV-FC2-12: Verify EOA bytecode on BOTH BNB Chain and Ethereum plus pinned mainnet vault proxy codehash.
   const [adapterCode, oftCode, vaultCode, bscAccountCode, ethAccountCode] = await Promise.all([

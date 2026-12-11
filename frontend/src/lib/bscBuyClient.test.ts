@@ -135,6 +135,22 @@ describe("BSC browser reads and actual wallet boundary",()=>{
     const p=provider();await switchToBsc(p);expect(p.request).toHaveBeenCalledWith({method:"wallet_switchEthereumChain",params:[{chainId:"0x38"}]});
     p.request.mockResolvedValue("0x1");await expect(switchToBsc(p)).rejects.toThrow(/did not switch/);
   });
+  it("falls back to wallet_addEthereumChain when BNB Chain is not yet configured in the wallet (error 4902, M-5)",async()=>{
+    for(const missingErr of [{code:4902,message:"Unrecognized chain ID"},{data:{originalError:{code:4902}}}]){
+      let switched=false;
+      const p={request:vi.fn(async({method}:{method:string})=>{
+        if(method==="wallet_switchEthereumChain"){if(!switched)throw missingErr;return null;}
+        if(method==="wallet_addEthereumChain"){switched=true;return null;}
+        if(method==="eth_chainId")return switched?"0x38":"0x1";
+        return null;
+      })};
+      await expect(switchToBsc(p)).resolves.toBeUndefined();
+      expect(p.request).toHaveBeenCalledWith({
+        method:"wallet_addEthereumChain",
+        params:[expect.objectContaining({chainId:"0x38",chainName:"BNB Smart Chain",nativeCurrency:{name:"BNB",symbol:"BNB",decimals:18}})],
+      });
+    }
+  });
   it("never falls back to a second wallet submission method after an ambiguous RPC error",async()=>{
     const p=provider();p.request.mockImplementation(async({method})=>{if(method==="eth_chainId")return "0x38";if(method==="eth_accounts")return [ALICE];throw {code:-32602,message:"Invalid params after dispatch"};});
     const guard=vi.fn();await expect(bscWalletPort(p,ALICE,"USDC").send(BSC_ASSETS.USDC.pool,"0x1234",1n,guard)).rejects.toMatchObject({code:-32602});expect(guard).toHaveBeenCalledTimes(1);

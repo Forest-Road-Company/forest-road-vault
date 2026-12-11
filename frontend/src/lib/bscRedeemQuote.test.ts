@@ -83,10 +83,16 @@ describe("redemption quote preparation", () => {
     await refusal(({eth}) => eth.set(B.compliance, "isJurisdictionBlocked", true), /compliance hold/);
     await refusal(({bsc, config}) => bsc.set(config.bindings.oft, "isBlocked", true), /compliance hold/);
   });
-  it("refuses while the composer, adapter or OFT is paused", async () => {
+  it("refuses while the composer, adapter, OFT, Ethereum queue or vault is paused, or when accrual is stale (H-5)", async () => {
     await refusal(({eth}) => eth.set(COMPOSER, "paused", true), /redemption is paused/);
     await refusal(({eth, config}) => eth.set(config.bindings.adapter, "paused", true), /bridge is paused/);
     await refusal(({bsc, config}) => bsc.set(config.bindings.oft, "paused", true), /bridge is paused/);
+    await refusal(({eth}) => eth.set(B.queue, "paused", true), /redemption queue is paused/);
+    await refusal(({eth}) => eth.set(B.vault, "paused", true), /sUSDfr transfers are paused/);
+    await refusal(({eth}) => eth.set(REDEEM_FREEZE_READS.reserves, "requireAccrualFresh", new Error("execution reverted: AccrualNotFresh")), /AccrualNotFresh/);
+    // A transport failure on requireAccrualFresh must NOT be mislabelled as AccrualNotFresh.
+    const t = healthyChains(); t.eth.set(REDEEM_FREEZE_READS.reserves, "requireAccrualFresh", new Error("provider down"));
+    await expect(prepareRedeemQuote(t.config, input(), t.eth, t.bsc, () => NOW)).rejects.toThrow(/provider down/);
   });
   it("refuses a composer whose code or wiring differs from the reviewed deployment", async () => {
     await refusal(({eth}) => eth.codes.set(COMPOSER.toLowerCase(), "0x60016001"), /code changed/);

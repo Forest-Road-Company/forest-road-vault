@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 11 December 2026 BSC Pre-Announcement Hardening & Docs Sync (`30` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md` (`1` file), `frontend/src/` (`29` files) | `ad109cbf5015e98ddba0e838c1d6017c2dbb3417` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,117` allowlisted blobs scanned, `0` transformations). Synchronizes BSC pre-announcement hardening across `/api/bsc/buy/read` (per-target 4-byte selectors, gas cap, latest-only write simulations, Morpho MarketParams + empty callback guards, and LayerZero/Stargate `send(...)` pinning + async `eth_getCode` EOA check), quote preconditions (`maxDeposit`, queue/vault pause, reserve `requireAccrualFresh`), +20% compose native-fee buffer, bounded redeem status timestamp search, BSC Buy/Redeem/Morpho UX defaults, EIP-3326 wallet fallback, and 11 December BNB Smart Chain public documentation (`README.md`, `/docs/addresses`, `/docs/status`, `/docs/audit/[slug]`). Private bridges, keepers, and deployment manifests remain withheld (`4,487` blocked paths, `0` leaks). |
+
 ## 11 December 2026 BSC Phase 2 Manifest Pin Sync (`tools/lib/bsc-manifest-pin.mjs`)
 
 | Surface | Private Source Commit | Scope & Transformation |

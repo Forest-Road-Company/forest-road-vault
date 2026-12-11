@@ -86,7 +86,7 @@ const CLIENT_CALLS: Record<string, readonly string[] | typeof WALLET | "none"> =
  */
 const BSC_OFF_PROXY_RAW: Record<string, readonly string[]> = {
   // eth_getTransactionCount (Corrovera BP-W2-01): the guarded release reads this wallet's count through /api/bsc/buy/read.
-  [path.join("lib", "bscBuyClient.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_getTransactionCount", "eth_sendTransaction", "wallet_switchEthereumChain"],
+  [path.join("lib", "bscBuyClient.ts")]: ["eth_accounts", "eth_chainId", "eth_getCode", "eth_getTransactionCount", "eth_sendTransaction", "wallet_addEthereumChain", "wallet_switchEthereumChain"],
   [path.join("lib", "bscWrite.ts")]: ["eth_accounts", "eth_call", "eth_chainId", "eth_getCode", "eth_sendTransaction"],
   [path.join("lib", "bscWalletNetworkSetup.ts")]: ["wallet_addEthereumChain"],
   // Base mainnet (chain 8453): wallet-session calls go to EIP-1193 wallet provider; read calls go to /api/base/read.

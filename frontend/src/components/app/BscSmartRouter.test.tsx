@@ -100,7 +100,7 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
     const bindings = fixtureBindings();
     const amount = 50n * 10n ** 18n;
     const curveOut = 47_720_000_000_000_000_000n;
-    const curveMin = curveMinOut(curveOut, 5n);
+    const curveMin = curveMinOut(curveOut, 50n);
     const curveCall = buildCurveSwapCalldata({
       pool: BSC_CURVE_MAINNET.pool,
       i: 0,
@@ -116,7 +116,7 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
       pool: BSC_CURVE_MAINNET.pool, adapter: BSC_CURVE_MAINNET.adapter,
       tokenIn: BSC_ASSETS.USDT.token, tokenOut: bindings.oft,
       tokenInDecimals: 18, tokenOutDecimals: 18, tokenInSymbol: "USDT", tokenOutSymbol: "sUSDfr",
-      i: 0, j: 1, amountIn: amount, expectedOut: curveOut, minOut: curveMin, slippageBps: 5n,
+      i: 0, j: 1, amountIn: amount, expectedOut: curveOut, minOut: curveMin, slippageBps: 50n,
       oracleRate18,
       poolInBalance: 1_000n * 10n ** 18n, poolOutBalance,
       poolOutLiquidityUsd18: sharesToUsd18(poolOutBalance, oracleRate18), poolFeeBps: 4,
@@ -130,7 +130,7 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
     bscFixture.set(BSC_ASSETS.USDT.pool, "quoteSend", {nativeFee: 5n * 10n ** 15n, lzTokenFee: 0n});
     const directQuote = await prepareBscBuy(
       bindings,
-      {account: ALICE, asset: "USDT", route: "direct", amount, slippageBps: 5n},
+      {account: ALICE, asset: "USDT", route: "direct", amount, slippageBps: 50n},
       new FixtureReader(1, bindings),
       bscFixture,
       () => NOW,
@@ -168,17 +168,25 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
     });
 
     render(<BscBuyPanel active />);
+    // H-2: Auto-selects USDT (matching live BSC Curve pool) and defaults slippage to 0.5% (50 bps).
     await waitFor(() => expect(screen.getByLabelText("Purchase route")).toHaveValue("auto"));
-    fireEvent.change(screen.getByLabelText("You pay"), {target: {value: "USDT"}});
+    await waitFor(() => expect(screen.getByLabelText("You pay")).toHaveValue("USDT"));
+    expect(screen.getByLabelText("Slippage limit")).toHaveValue("50");
     fireEvent.change(screen.getByLabelText("Amount on BNB Chain"), {target: {value: "50"}});
     fireEvent.click(screen.getByRole("button", {name: "Get quote"}));
 
     await screen.findByTestId("smart-route-comparison");
     expect(screen.getByRole("button", {name: "Swap on BSC Curve"})).toBeEnabled();
 
-    // User can manually switch to Stargate Direct and see Stargate fees
+    // M-3 / R1-MED-2: Clicking a venue card under Auto selects it without locking the dropdown,
+    // and Refresh quote preserves the manual card selection while inputs stay unchanged.
     fireEvent.click(screen.getByTestId("smart-route-direct"));
+    expect(screen.getByLabelText("Purchase route")).toHaveValue("auto");
     expect(screen.getByText("Message fee you pay")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Buy on BNB Chain"})).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", {name: "Refresh quote"}));
+    await screen.findByTestId("smart-route-comparison");
+    expect(screen.getByLabelText("Purchase route")).toHaveValue("auto");
     expect(screen.getByRole("button", {name: "Buy on BNB Chain"})).toBeEnabled();
 
     // Switch back to Curve and execute instant swap
@@ -186,6 +194,41 @@ describe("BSC Smart Router UI integration (BscBuyPanel & BscRedeemPanel with Nat
     fireEvent.click(screen.getByRole("button", {name: "Swap on BSC Curve"}));
     await waitFor(() => expect(h.run).toHaveBeenCalledTimes(1));
     expect(h.run.mock.calls[0]![0].call).toEqual({to: BSC_CURVE_MAINNET.pool, data: curveCall.data, value: 0n});
+  });
+
+  it("shows explicit unavailableReason when user selects an unavailable non-Curve route (M-2)", async () => {
+    const bindings = fixtureBindings();
+    const ranking = rankSmartRoutes(
+      [
+        {
+          venue: "curve", label: "BSC Curve Pool (sUSDfr/USDT)", speed: "instant", speedLabel: "Instant",
+          available: true, expectedOut: 47n * 10n ** 18n, minOut: 46n * 10n ** 18n, outputDecimals: 18, outputSymbol: "sUSDfr",
+          grossOutUsd18: 50n * 10n ** 18n, nativeFeeWei: 0n, nativeSymbol: "BNB", feeUsd18: 0n,
+          netOutUsd18: 50n * 10n ** 18n, priceImpactBps: -4, poolLiquidityUsd18: 1_000n * 10n ** 18n, depthUtilizationBps: 500,
+        },
+        {
+          venue: "direct", label: "Stargate Direct", speed: "async", speedLabel: "Cross-chain",
+          available: false, unavailableReason: "Direct Ethereum sUSDfr/USDC pool liquidity is too thin for this amount.",
+          expectedOut: 0n, minOut: 0n, outputDecimals: 18, outputSymbol: "sUSDfr", grossOutUsd18: 0n,
+          nativeFeeWei: 0n, nativeSymbol: "BNB", feeUsd18: 0n, netOutUsd18: 0n,
+          priceImpactBps: null, poolLiquidityUsd18: null, depthUtilizationBps: null,
+        },
+      ],
+      "buy",
+    );
+    vi.mocked(bridgeRequest).mockImplementation(async (path, body) => {
+      if (path === "/api/bsc/buy" && !body) return {ok: true, bindings, curve: PUBLIC_CURVE};
+      if (path === "/api/bsc/buy/smart-quote") {
+        return JSON.parse(bridgeJson({ok: true, ranking, quotes: {curve: null, direct: null, stake: null}}));
+      }
+      throw new Error(`Unexpected path ${path}`);
+    });
+    render(<BscBuyPanel active />);
+    await waitFor(() => expect(screen.getByLabelText("Purchase route")).toHaveValue("auto"));
+    fireEvent.change(screen.getByLabelText("Purchase route"), {target: {value: "direct"}});
+    fireEvent.change(screen.getByLabelText("Amount on BNB Chain"), {target: {value: "50"}});
+    fireEvent.click(screen.getByRole("button", {name: "Get quote"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Direct Ethereum sUSDfr\/USDC pool liquidity is too thin/);
   });
 
   it("routes instant non-KYC sell on BscRedeemPanel through Native BSC Curve Pool without requiring Ethereum queue terms", async () => {

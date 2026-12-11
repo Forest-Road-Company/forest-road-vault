@@ -16,7 +16,7 @@ export const QUEUE_VIEW_ABI = parseAbi([
 ]);
 export const ENDPOINT_COMPOSE_ABI = parseAbi(["function composeQueue(address from, address to, bytes32 guid, uint16 index) view returns (bytes32)"]);
 export const BSC_CONFIRMATIONS = 20n;
-const BSC_LOG_WINDOW = 5_000n;
+const BSC_LOG_WINDOW = 2_000n;
 const BSC_LOG_WINDOWS_PER_READ = 4n;
 const ETH_LOG_WINDOW = 50_000n;
 
@@ -286,16 +286,38 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
   c.bscFrom = c.bscFrom! > nextBscFrom ? c.bscFrom! : nextBscFrom;
 }
 
-/** Binary search for the last BNB Chain block at or before `timestamp`; bounded to 40 reads. */
+/** Adaptive interpolation-seeded binary search for the last BNB Chain block at or before `timestamp`. */
 export async function bscBlockAtOrBefore(bsc: BridgeReader, timestamp: bigint, minBlock = 1n): Promise<bigint> {
   const head = await bsc.block();
   if (head.timestamp <= timestamp) return head.number;
   let low = minBlock > 1n ? minBlock : 1n;
   if (low >= head.number) return head.number;
   let high = head.number;
-  for (let i = 0; i < 40 && low < high; i++) {
-    const middle = (low + high + 1n) / 2n;
-    if ((await bsc.block(middle)).timestamp <= timestamp) low = middle; else high = middle - 1n;
+  let highTs = head.timestamp;
+  const lowHead = await bsc.block(low);
+  if (lowHead.timestamp > timestamp) return low;
+  let lowTs = lowHead.timestamp;
+  let useInterp = true;
+  for (let i = 0; i < 36 && high - low > 1n; i++) {
+    const prevSpan = high - low;
+    let probe: bigint;
+    if (useInterp && highTs > lowTs) {
+      const interp = low + ((timestamp - lowTs) * (high - low)) / (highTs - lowTs);
+      probe = interp <= low ? low + 1n : interp >= high ? high - 1n : interp;
+    } else {
+      probe = (low + high) / 2n;
+    }
+    const mid = await bsc.block(probe);
+    if (mid.timestamp <= timestamp) {
+      low = probe;
+      lowTs = mid.timestamp;
+    } else {
+      high = probe;
+      highTs = mid.timestamp;
+    }
+    if (useInterp && (high - low) * 2n > prevSpan) {
+      useInterp = false;
+    }
   }
   return low;
 }
@@ -347,7 +369,8 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
       } catch (error) {if (error instanceof TransactionReceiptNotFoundError) return null; throw error;}
     },
     async logs(chain, at, topics, from, to) {
-      if (to < from) throw new Error("Invalid log range.");
+      const maxRange = chain === "ethereum" ? ETH_LOG_WINDOW : BSC_LOG_WINDOW;
+      if (to < from || to - from >= maxRange) throw new Error("Invalid log range.");
       const client = pick(chain);
       if (await verifyChain(chain) !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
       const rows = await client.request({method: "eth_getLogs", params: [{address: at, fromBlock: toHex(from), toBlock: toHex(to), topics: topics as Hex[]}]});

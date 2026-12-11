@@ -61,7 +61,7 @@ describe('testnet source isolation and explicit bindings',()=>{
   it('requires both flags, correct core chain and complete bindings',()=>{
     for(const change of [{NEXT_PUBLIC_CROSS_CHAIN_BUY:'false'},{BSC_BUY_ENABLED:'false'},{NEXT_PUBLIC_CHAIN_ID:'1'},{BSC_BUY_DEPLOYMENT_JSON:'null'},{BSC_BUY_DEPLOYMENT_JSON:undefined},{NEXT_PUBLIC_BSC_BRIDGE_PROFILE:undefined}])expect(()=>loadBscBuyConfig({...env(),...change})).toThrow();
     const c=loadBscBuyConfig(env()),clients=bridgeClients(c);expect(clients.ethereum.chain.id).toBe(11155111);expect(clients.bsc.chain.id).toBe(97);
-    const call=(to:string)=>({method:'eth_call',params:[{to,data:'0x12345678'},'latest']});
+    const call=(to:string)=>({method:'eth_call',params:[{to,data:'0x313ce567'},'latest']});
     expect(validateBscReadRequest(call(TESTNET_ASSETS.USDT.token),c.bindings).method).toBe('eth_call');
     for(const to of [BSC_ASSETS.USDT.token,BSC_ASSETS.USDC.pool,BRIDGE.vault])expect(()=>validateBscReadRequest(call(to),c.bindings)).toThrow();
   });

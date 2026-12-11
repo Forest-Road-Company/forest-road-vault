@@ -40,10 +40,40 @@ export async function readBscTokenBalance(account:Address,asset:keyof typeof BSC
 }
 
 export type BscProvider={request:RpcRequest};
+function bscErrorHasCode4902(err:unknown):boolean{
+  let cur:unknown=err;
+  for(let depth=0;depth<8 && cur && typeof cur==="object";depth++){
+    const e=cur as {code?:unknown;cause?:unknown;error?:unknown;data?:{originalError?:unknown}};
+    if(e.code===4902 || e.code==="4902")return true;
+    cur=e.cause??e.error??e.data?.originalError;
+  }
+  return false;
+}
 export async function switchToBsc(provider:BscProvider){
   const network=getBridgeNetwork();
-  // No guessed RPC URL is added to the wallet. WalletConnect must have approved chain56 in its session.
-  await provider.request({method:"wallet_switchEthereumChain",params:[{chainId:toHex(network.bscChainId)}]});
+  const hexChainId=toHex(network.bscChainId);
+  try{
+    await provider.request({method:"wallet_switchEthereumChain",params:[{chainId:hexChainId}]});
+  }catch(err){
+    if(!network.testnet && bscErrorHasCode4902(err)){
+      await provider.request({
+        method:"wallet_addEthereumChain",
+        params:[{
+          chainId:hexChainId,
+          chainName:"BNB Smart Chain",
+          nativeCurrency:{name:"BNB",symbol:"BNB",decimals:18},
+          rpcUrls:["https://bsc-dataseed.binance.org"],
+          blockExplorerUrls:[network.bscExplorer],
+        }],
+      });
+      try{await provider.request({method:"wallet_switchEthereumChain",params:[{chainId:hexChainId}]});}catch{/* Verify active chain below. */}
+      if(walletChainId(await provider.request({method:"eth_chainId"}))!==BigInt(network.bscChainId)){
+        throw new Error(`${network.bscLabel} was added to your wallet. Switch to ${network.bscLabel} (${network.bscChainId}) to continue.`);
+      }
+      return;
+    }
+    throw err;
+  }
   if(walletChainId(await provider.request({method:"eth_chainId"}))!==BigInt(network.bscChainId))throw new Error(`The wallet did not switch to ${network.bscLabel}.`);
 }
 

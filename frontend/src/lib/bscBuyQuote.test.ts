@@ -14,7 +14,7 @@ describe("BSC two-hop quote",()=>{
     expect(q.amountArrivingEthereum).toBe(99_900_000n);
     expect(q.quotedUsdc).toBe(asset==="USDC"?99_900_000n:99_890_010n);
     expect(q.expectedBscShares).toBe(q.expectedShares/10n**6n);
-    expect(q.composeValueWei).toBe(2_000n);expect(q.nativeFee).toBe(30_000n);
+    expect(q.composeValueWei).toBe(2_400n);expect(q.nativeFee).toBe(30_000n);
     expect(q.sourceMinimum).toBe(99_900_000n*10n**12n);
     expect(q.send.dstEid).toBe(30101);expect(q.send.oftCmd).toBe("0x");
     expect(decodeAbiParameters([{type:"uint256"},{type:"bytes32"},{type:"uint256"}],q.send.composeMsg)[2]).toBe(q.minimumShares);
@@ -30,9 +30,13 @@ describe("BSC two-hop quote",()=>{
   it("leaves unbridgeable input dust in the source wallet",async()=>{
     const q=await quote(setup(),input({amount:100n*10n**18n+123n}));expect(q.amountIn).toBe(100n*10n**18n);expect(q.sourceDustRemainder).toBe(123n);
   });
-  it("funds the more expensive return rather than adding BNB and ETH units",async()=>{
+  it("funds the more expensive return with a 20% fee buffer rather than adding BNB and ETH units",async()=>{
     const x=setup();x.e.set(x.b.adapter,"quoteSend",{nativeFee:8_000n,lzTokenFee:0n});
-    expect((await quote(x)).composeValueWei).toBe(8_000n);
+    expect((await quote(x)).composeValueWei).toBe(9_600n);
+  });
+  it("refuses the stake route when sUSDfr maxDeposit cannot accept the quoted USDfr (H-5)",async()=>{
+    const x=setup();x.e.set(BRIDGE.vault,"maxDeposit",0n);
+    await expect(quote(x,input({route:"stake"}))).rejects.toThrow(/staking is temporarily/i);
   });
   it("serializes all integers without JSON precision loss",async()=>{const q=await quote();expect(JSON.parse(bridgeJson(q)).amountIn).toBe("100000000000000000000");});
   it("round-trips the HTTP quote independently of JSON property order",async()=>{
@@ -144,6 +148,8 @@ describe("BSC two-hop quote",()=>{
     expect(BROWSER_MAX_BUY_COMPOSE_VALUE).toBe(5n*10n**16n);
     const x=setup();x.e.set(x.b.adapter,"quoteSend",{nativeFee:BROWSER_MAX_BUY_COMPOSE_VALUE,lzTokenFee:0n});
     const q=await quote(x);expect(q.composeValueWei).toBe(BROWSER_MAX_BUY_COMPOSE_VALUE);
+    const clamped=setup();clamped.e.set(clamped.b.adapter,"quoteSend",{nativeFee:45_000_000_000_000_000n,lzTokenFee:0n});
+    expect((await quote(clamped)).composeValueWei).toBe(BROWSER_MAX_BUY_COMPOSE_VALUE);
     const y=setup();y.e.set(y.b.adapter,"quoteSend",{nativeFee:BROWSER_MAX_BUY_COMPOSE_VALUE+1n,lzTokenFee:0n});
     await expect(quote(y)).rejects.toThrow(/more ETH funding on Ethereum than this page will send/);
     // A server that names more is refused in the browser too, before any wallet request.

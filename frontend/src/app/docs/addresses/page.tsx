@@ -41,22 +41,25 @@ const CROSS_CHAIN_DEPLOYMENTS: readonly {
   name: string;
   status: string;
   description: string;
-  entries: readonly {label: string; address: string; explorerBase: string; pathPrefix?: string}[];
+  entries: readonly {label: string; address: string; explorerBase?: string; pathPrefix?: string}[];
 }[] = [
   {
     name: "BNB Smart Chain (Chain 56)",
-    status: "Contracts & keepers live on-chain · website switches off",
+    status: "Live on forestroadvault.com (Buy, Curve, 1:1 Primary Mint, 1:1 Redeem, Morpho Lending)",
     description:
-      "Bridged sUSDfr OFT, live LayerZero rate feed, Curve StableSwap-NG pool, and Morpho Blue market oracle on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. FRV-BSC-REDEEM-01 executed 7 Dec (unpausing BscRedeemComposer with all BSC keepers live in send mode); website routes remain off pending final web sign-off.",
+      "Bridged sUSDfr OFT, live LayerZero rate feed, seeded Curve StableSwap-NG sUSDfr/USDT pool, and Morpho Blue 86% LLTV lending market on BNB Smart Chain, paired with Ethereum buy, deposit, and redemption composers. FRV-BSC-REDEEM-01 executed 7 Dec (unpausing BscRedeemComposer with all BSC keepers live in send mode), and BNB Chain Buy, Curve, 1:1 Primary Mint, 1:1 Redeem, and Morpho Lending opened live on forestroadvault.com on 11 Dec 2026 (Morpho Borrowing remains off pending USDT seed and liquidation float).",
     entries: [
       {label: "sUSDfr OFT (BSC)", address: "0xde6dDBFEbbEe79B5261A728d227ab3068fb21794", explorerBase: "https://bscscan.com"},
       {label: "BscDepositComposer (ETH)", address: "0x7756A05d04ff368E8A3fC46d97395dB7e5306dE1", explorerBase: "https://etherscan.io"},
       {label: "BscBuyComposer (ETH)", address: "0xAEb2bb8604315143B86A5A9518655B3A3A0A67e7", explorerBase: "https://etherscan.io"},
       {label: "BscRedeemComposer (ETH, live)", address: "0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C", explorerBase: "https://etherscan.io"},
-      {label: "Curve sUSDfr/USDT pool (BSC)", address: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec", explorerBase: "https://bscscan.com"},
+      {label: "SUSDfrRateSender (ETH, live)", address: "0x14F3E387805D36718D36611f7184e7dED9b03820", explorerBase: "https://etherscan.io"},
+      {label: "Curve sUSDfr/USDT pool (BSC, seeded)", address: "0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec", explorerBase: "https://bscscan.com"},
       {label: "Curve rate adapter (BSC)", address: "0x9d8092C415AEa957C91f8DA7DA4BD179f3E7fA29", explorerBase: "https://bscscan.com"},
+      {label: "Morpho Blue (BSC)", address: "0x01b0Bd309AA75547f7a37Ad7B1219A898E67a83a", explorerBase: "https://bscscan.com"},
       {label: "Morpho oracle (BSC, live)", address: "0x1A3150863f5D95630847b540D276987496BbB645", explorerBase: "https://bscscan.com"},
       {label: "Rate feed (BSC, live)", address: "0x5E89ccd6002c2782498156A34f090a033f12b869", explorerBase: "https://bscscan.com"},
+      {label: "Morpho Market ID (BSC, sUSDfr/USDT 86% LLTV)", address: "0x4392098484a0af395564cd4dec00d9bb6cbfb6866790c76f69915ce29e41de8d"},
     ],
   },
   {
@@ -434,14 +437,20 @@ export default function AddressesPage() {
                         <span className="block text-[10.5px] uppercase tracking-[0.12em] text-ink-faint">
                           {entry.label}
                         </span>
-                        <a
-                          href={`${entry.explorerBase}/${entry.pathPrefix ?? "address"}/${entry.address}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="u-link inline-flex min-h-[24px] items-center break-all font-mono text-[11.5px] leading-relaxed text-ink-muted hover:text-accent"
-                        >
-                          {entry.address}
-                        </a>
+                        {entry.explorerBase ? (
+                          <a
+                            href={`${entry.explorerBase}/${entry.pathPrefix ?? "address"}/${entry.address}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="u-link inline-flex min-h-[24px] items-center break-all font-mono text-[11.5px] leading-relaxed text-ink-muted hover:text-accent"
+                          >
+                            {entry.address}
+                          </a>
+                        ) : (
+                          <span className="block break-all font-mono text-[11.5px] leading-relaxed text-ink-muted">
+                            {entry.address}
+                          </span>
+                        )}
                       </span>
                     ))}
                   </span>

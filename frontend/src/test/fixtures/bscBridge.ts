@@ -60,6 +60,7 @@ export class FixtureReader implements BridgeReader {
       case "tokenOut":value=same(at,this.b.directRoute)?bridge.vault:bridge.usdfr;break;
       case "stake":value=same(at,this.b.stakeRoute);break;
       case "previewDeposit":case "convertToShares":value=(args[0] as bigint)*10n**6n;break;
+      case "maxDeposit":value=(1n<<256n)-1n;break;
       case "convertToAssets":case "previewRedeem":value=(args[0] as bigint)/10n**6n;break;
       case "quoteExactInputSingle":value=p.poolKey?[p.exactAmount!*(same(p.poolKey.currency0,bridge.vault)||same(p.poolKey.currency1,bridge.vault)?10n**18n:10n**12n),50_000n]:[p.amountIn!*9999n/10_000n,1n,0,50_000n];break;
       case "quoteOFT":{

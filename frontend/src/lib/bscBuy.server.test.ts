@@ -1,7 +1,10 @@
-import {encodeFunctionResult,parseAbi} from "viem";
+import {encodeFunctionData,encodeFunctionResult,parseAbi} from "viem";
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {BRIDGE,BRIDGE_VIEW_ABI,BSC_ASSETS} from "./bscBridge";
-import {bridgeClients,bridgeReader,bridgeFetch,loadBscBuyConfig,readBridgeBody,validateBscReadRequest} from "./bscBuy.server";
+import {BRIDGE,BRIDGE_VIEW_ABI,BSC_ASSETS,buyPayload,depositPayload,executorOptions,plainSend,sendCalldata} from "./bscBridge";
+import {BSC_READ_MAX_CALL_GAS,BSC_READ_MAX_SEND_NATIVE_FEE_WEI,BSC_READ_SELECTORS,bridgeClients,bridgeReader,bridgeFetch,extractBscSendSimulationFrom,loadBscBuyConfig,readBridgeBody,validateBscReadRequest} from "./bscBuy.server";
+import {BSC_MORPHO} from "./bscMorphoMarket";
+import {redeemPayload,REDEEM} from "./bscRedeem";
+import {MORPHO_MARKET_ABI} from "./morphoMarket";
 import {fixtureBindings,ALICE} from "@/test/fixtures/bscBridge";
 
 const env=()=>({NEXT_PUBLIC_CROSS_CHAIN_BUY:"true",NEXT_PUBLIC_CHAIN_ID:"1",BSC_BUY_ENABLED:"true",BSC_BUY_DEPLOYMENT_JSON:JSON.stringify(fixtureBindings()),BSC_BUY_ETHEREUM_RPC_URL:"https://ethereum.invalid/private-key",BSC_BUY_BSC_RPC_URL:"https://bsc.invalid/private-key"});
@@ -24,8 +27,125 @@ describe("BSC server configuration and RPC boundary",()=>{
   });
   it("allows only bounded source reads needed for alignment, simulation and receipt waiting",()=>{
     const b=fixtureBindings();
-    const reads=[{method:"eth_chainId",params:[]},{method:"eth_blockNumber",params:[]},{method:"eth_getBlockByNumber",params:["latest",false]},{method:"eth_getBlockByHash",params:[`0x${"ab".repeat(32)}`,false]},{method:"eth_getBalance",params:[ALICE,"latest"]},{method:"eth_getTransactionReceipt",params:[`0x${"ab".repeat(32)}`]},{method:"eth_getTransactionByHash",params:[`0x${"ab".repeat(32)}`]},{method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:"0x12345678",value:"0x1"},"latest"]}];
+    const validSend=sendCalldata({
+      ...plainSend(30101,b.buyComposer,100n*10n**18n,99n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },1n,ALICE);
+    const defaultGas=`0x${BSC_READ_MAX_CALL_GAS.toString(16)}`;
+    const reads=[
+      {method:"eth_chainId",params:[]},
+      {method:"eth_blockNumber",params:[]},
+      {method:"eth_getBlockByNumber",params:["latest",false]},
+      {method:"eth_getBlockByHash",params:[`0x${"ab".repeat(32)}`,false]},
+      {method:"eth_getBalance",params:[ALICE,"latest"]},
+      {method:"eth_getTransactionReceipt",params:[`0x${"ab".repeat(32)}`]},
+      {method:"eth_getTransactionByHash",params:[`0x${"ab".repeat(32)}`]},
+    ];
     for(const r of reads)expect(validateBscReadRequest(r,b)).toEqual(r);
+    const validated=validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:validSend,value:"0x1"},"latest"]},b);
+    expect(validated).toEqual({
+      method:"eth_call",
+      params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:validSend,value:"0x1",gas:defaultGas},"latest"],
+    });
+    expect(extractBscSendSimulationFrom(validated)).toBe(ALICE);
+  });
+  it("enforces per-target 4-byte selectors, gas bounds, latest-only write simulations, strict send pinning, and Morpho callback/market guards (H-1, R1-HIGH-1)",()=>{
+    const b=fixtureBindings();
+    const oracle="0x1000000000000000000000000000000000000001" as const;
+    const redeemComposer="0x3bbef9a3dd57861Cdae35E1C88254BC5bf91530C" as const;
+    const context={
+      selectorsByTarget:new Map<string,ReadonlySet<string>>([
+        [BSC_MORPHO.address.toLowerCase(),BSC_READ_SELECTORS.morphoBlue],
+        [oracle.toLowerCase(),BSC_READ_SELECTORS.oracle],
+        [b.oft.toLowerCase(),BSC_READ_SELECTORS.oftRedeem],
+      ]),
+      approveSpenders:new Set<string>([BSC_MORPHO.address.toLowerCase()]),
+      morphoOracle:oracle,
+      redeemComposer,
+    };
+    const pinnedParams={loanToken:BSC_MORPHO.loanToken,collateralToken:BSC_MORPHO.collateralToken,oracle,irm:BSC_MORPHO.irm,lltv:BSC_MORPHO.lltv};
+    const validBalance=encodeFunctionData({abi:BRIDGE_VIEW_ABI,functionName:"balanceOf",args:[ALICE]});
+    const validApprove=encodeFunctionData({abi:BRIDGE_VIEW_ABI,functionName:"approve",args:[BSC_ASSETS.USDC.pool,100n]});
+    const badApprove=encodeFunctionData({abi:BRIDGE_VIEW_ABI,functionName:"approve",args:["0x000000000000000000000000000000000000dead",100n]});
+    const validDepositSend=sendCalldata({
+      ...plainSend(30101,b.depositComposer,100n*10n**18n,99n*10n**18n),
+      composeMsg:depositPayload(ALICE,90n*10n**24n,98_000_000n),
+      extraOptions:executorOptions(2_400n),
+    },1n,ALICE);
+    const positiveRewardSend=sendCalldata({
+      ...plainSend(30101,b.buyComposer,100n*10n**18n,101n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },1n,ALICE);
+    const excessiveRewardSend=sendCalldata({
+      ...plainSend(30101,b.buyComposer,100n*10n**18n,103n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },1n,ALICE);
+    const validRedeemSend=sendCalldata({
+      ...plainSend(30101,redeemComposer,10n*10n**18n,10n*10n**18n),
+      composeMsg:redeemPayload({swapBps:50n,bridgeBps:50n,floor:REDEEM.minFloor}),
+      extraOptions:"0x",
+    },3_000n,ALICE);
+    const wrongRefundSend=sendCalldata({
+      ...plainSend(30101,b.buyComposer,100n*10n**18n,99n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },1n,"0x000000000000000000000000000000000000dead");
+    const zeroAmountRedeem=sendCalldata({
+      ...plainSend(30101,redeemComposer,0n,0n),
+      composeMsg:redeemPayload({swapBps:50n,bridgeBps:50n,floor:REDEEM.minFloor}),
+      extraOptions:"0x",
+    },3_000n,ALICE);
+    const wrongEidSend=sendCalldata({
+      ...plainSend(30184,b.buyComposer,100n*10n**18n,99n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },1n,ALICE);
+    const overMaxFeeSend=sendCalldata({
+      ...plainSend(30101,b.buyComposer,100n*10n**18n,99n*10n**18n),
+      composeMsg:buyPayload(1n,ALICE,90n*10n**24n),
+      extraOptions:executorOptions(2_400n),
+    },BSC_READ_MAX_SEND_NATIVE_FEE_WEI+1n,ALICE);
+    const validMorphoSupply=encodeFunctionData({abi:MORPHO_MARKET_ABI,functionName:"supply",args:[pinnedParams,100n,0n,ALICE,"0x"]});
+    const callbackMorphoSupply=encodeFunctionData({abi:MORPHO_MARKET_ABI,functionName:"supply",args:[pinnedParams,100n,0n,ALICE,"0x01"]});
+    const callbackMorphoCollateral=encodeFunctionData({abi:MORPHO_MARKET_ABI,functionName:"supplyCollateral",args:[pinnedParams,100n,ALICE,"0xdead"]});
+    const wrongMarketSupply=encodeFunctionData({abi:MORPHO_MARKET_ABI,functionName:"supply",args:[{...pinnedParams,oracle:ALICE},100n,0n,ALICE,"0x"]});
+    const morphoFlashLoan=encodeFunctionData({abi:parseAbi(["function flashLoan(address,uint256,bytes)"]),functionName:"flashLoan",args:[BSC_MORPHO.loanToken,100n,"0x01"]});
+
+    // Valid read-only view at pinned historical block >= 40M and explicit valid gas pass.
+    const validRead=validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,gas:"0x100000"},"0x8440588"]},b);
+    expect(validRead).toEqual({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,gas:"0x100000"},"0x8440588"]});
+    expect(extractBscSendSimulationFrom(validRead)).toBeNull();
+    // Valid approve, primary deposit send, OFT redeem send (with redeem enabled), and Morpho supply pass at latest.
+    expect(validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,from:ALICE,data:validApprove},"latest"]},b,undefined,context).method).toBe("eth_call");
+    expect(validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:validDepositSend,value:"0x1"},"latest"]},b,undefined,context).method).toBe("eth_call");
+    expect(validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:positiveRewardSend,value:"0x1"},"latest"]},b,undefined,context).method).toBe("eth_call");
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:excessiveRewardSend,value:"0x1"},"latest"]},b,undefined,context)).toThrow(/bounds are invalid/i);
+    expect(validateBscReadRequest({method:"eth_call",params:[{to:b.oft,from:ALICE,data:validRedeemSend,value:`0x${(3_000n).toString(16)}`},"latest"]},b,undefined,context).method).toBe("eth_call");
+    expect(validateBscReadRequest({method:"eth_call",params:[{to:BSC_MORPHO.address,from:ALICE,data:validMorphoSupply},"latest"]},b,[BSC_MORPHO.address,oracle],context).method).toBe("eth_call");
+
+    // OFT send is blocked when redeem is disabled (default BSC_READ_SELECTORS.oft omits send).
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:b.oft,from:ALICE,data:validRedeemSend,value:`0x${(3_000n).toString(16)}`},"latest"]},b)).toThrow(/selector/i);
+
+    // Blocked selectors, write simulations at historical blocks, non-zero value on non-send, non-string value, gas bounds, unallowlisted spender, send bypasses, Morpho flashLoan/callbacks/wrong market.
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,data:"0x12345678"},"latest"]},b)).toThrow(/selector/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validApprove},"0x8440588"]},b)).toThrow(/latest/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,value:"0x1"},"latest"]},b)).toThrow(/Non-zero BNB value/);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,value:1},"latest"]},b)).toThrow(/not available/);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,gas:"0x100"},"latest"]},b)).toThrow(/not available/);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:validBalance,gas:"0x4c4b41"},"latest"]},b)).toThrow(/not available/);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.token,data:badApprove},"latest"]},b,undefined,context)).toThrow(/spender/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:wrongRefundSend,value:"0x1"},"latest"]},b)).toThrow(/parameter validation/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:validDepositSend,value:"0x2"},"latest"]},b)).toThrow(/parameter validation/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:overMaxFeeSend,value:`0x${(BSC_READ_MAX_SEND_NATIVE_FEE_WEI+1n).toString(16)}`},"latest"]},b)).toThrow(/parameter validation/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:b.oft,from:ALICE,data:zeroAmountRedeem,value:`0x${(3_000n).toString(16)}`},"latest"]},b,undefined,context)).toThrow(/parameter validation/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_ASSETS.USDC.pool,from:ALICE,data:wrongEidSend,value:"0x1"},"latest"]},b)).toThrow(/parameter validation/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_MORPHO.address,data:morphoFlashLoan},"latest"]},b,[BSC_MORPHO.address],context)).toThrow(/selector/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_MORPHO.address,data:callbackMorphoSupply},"latest"]},b,[BSC_MORPHO.address],context)).toThrow(/callback/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_MORPHO.address,data:callbackMorphoCollateral},"latest"]},b,[BSC_MORPHO.address],context)).toThrow(/callback/i);
+    expect(()=>validateBscReadRequest({method:"eth_call",params:[{to:BSC_MORPHO.address,data:wrongMarketSupply},"latest"]},b,[BSC_MORPHO.address],context)).toThrow(/pinned sUSDfr\/USDT market/i);
   });
   it.each([
     {method:"eth_sendRawTransaction",params:["0x1234"]}, {method:"eth_sendTransaction",params:[{}]},
