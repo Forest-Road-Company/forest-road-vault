@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 11 December 2026 BSC Phase 2 Manifest Pin Sync (`tools/lib/bsc-manifest-pin.mjs`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `tools/lib/bsc-manifest-pin.mjs` (`1` file) | `93fb5cac2b7bb604ebd4a837ccafa60b782522d9` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,117` allowlisted blobs scanned, `0` transformations). Updates `BSC_MAINNET_MANIFEST_SHA256` to `b84fc5d33869db5c216980f6ced0801199156caa5df48b5568cc2b16de2809ac` after activating the committed BSC mainnet Phase 2 manifest (`ValidateRedeem STAGE=active` at finalized Ethereum block `26,604,980`) and re-pinning the Stage-2 Ethereum core proxy implementations for BSC 1:1 Primary Mint. Private `bsc-bridge/`, deployment records, and operational scripts remain withheld (`4,487` blocked paths, `0` leaks). |
+
 ## 10 December 2026 Documentation, Audit Index & Post-Stage-2 Spec Sync (`14` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |
