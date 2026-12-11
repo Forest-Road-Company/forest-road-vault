@@ -69,7 +69,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const [error,setError]=useState<string|null>(null);const [trackingError,setTrackingError]=useState<string|null>(null);
   const [asset,setAsset]=useState<BscAsset>(()=>supportedBscAssets()[0]);
   const [route,setRoute]=useState<BuyRoute|"auto"|"curve">(mintMode?"mint":"direct");
-  const [amount,setAmount]=useState("");const [slippage,setSlippage]=useState("5");
+  const [amount,setAmount]=useState("");const [slippage,setSlippage]=useState("50");
   const [quote,setQuote]=useState<BscBuyQuote|null>(null);
   const [smart,setSmart]=useState<BscSmartBuyState|null>(null);
   const [selectedVenue,setSelectedVenue]=useState<SmartRouteVenue|null>(null);
@@ -85,6 +85,8 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const submittingRef=useRef(false);
   const submitGenRef=useRef(0);
   const bindingsLoadedRef=useRef(false);
+  const assetTouchedRef=useRef(false);
+  const manualVenueRef=useRef<{venue:SmartRouteVenue;asset:BscAsset;amount:string;slippage:string}|null>(null);
   const curveFlow=useBscWriteFlow(owner,chainId);
 
   const walletScope=`${owner?.toLowerCase()??""}:${chainId??""}`;
@@ -116,6 +118,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
     ownerRef.current=owner;
     submitGenRef.current++;
     submittingRef.current=false;
+    manualVenueRef.current=null;
   },[owner,chainId]);
   useEffect(()=>{
     const invalidate=()=>{generation.current++;quoteAbortRef.current?.abort();historyAbortRef.current?.abort();};
@@ -155,6 +158,9 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
         setCurveConfig(parsedCurve);
         if(parsedCurve && !mintMode){
           setRoute(prev=>prev==="direct"?"auto":prev);
+          if(!assetTouchedRef.current && supportedBscAssets().includes(parsedCurve.stableAsset)){
+            setAsset(parsedCurve.stableAsset);
+          }
         }
         setServerAvailability(a && a.available===false?{available:false,message:typeof a.message==="string"?a.message.slice(0,300):"New purchases are closed."}:{available:true});
       }}
@@ -173,7 +179,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   const intentNetwork=bridgeNetworkFor(ownIntent?.profile);
   const progress=ownIntent?.progress?parseBuyProgress(ownIntent.progress):null;
   const sourceHash=ownIntent?.sourceHash;
-  const balance=useBscTokenBalance(owner,asset,active,`${sourceHash??""}:${progress?.phase??""}:${balanceNonce}`);
+  const balance=useBscTokenBalance(owner,asset,active && Boolean(bindings),`${sourceHash??""}:${progress?.phase??""}:${balanceNonce}`);
   const sourceStep=sourceAmountStep(asset);
   const maximum=balance.balance===undefined?null:balance.balance/sourceStep*sourceStep;
   useEffect(()=>{
@@ -233,7 +239,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
   useReportBusy(allBusy,onBusyChange);
   const movable=canMoveIntentToHistory(ownIntent);
   const ownHistory=history.filter(v=>v.account.toLowerCase()===owner?.toLowerCase());
-  const edit=(fn:()=>void)=>{generation.current++;quoteAbortRef.current?.abort();setQuoting(false);setQuote(null);setSmart(null);setSelectedVenue(null);setError(null);curveFlow.reset();fn();};
+  const edit=(fn:()=>void)=>{generation.current++;quoteAbortRef.current?.abort();manualVenueRef.current=null;setQuoting(false);setQuote(null);setSmart(null);setSelectedVenue(null);setError(null);curveFlow.reset();fn();};
   const provider=async():Promise<BscProvider>=>{
     const p=await connector?.getProvider() as BscProvider|undefined;
     if(!p || typeof p.request!=="function")throw new Error("Connect a supported wallet first.");return p;
@@ -293,15 +299,21 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
         setSmart({asset:i.asset,amount:i.amount,slippageBps:i.slippageBps,ranking,curve:curveQuote,direct:directQuote,stake:stakeQuote});
         const quoteFor=(v:SmartRouteVenue|null)=>v==="curve"?curveQuote:v==="direct"?directQuote:v==="stake"?stakeQuote:null;
         const fallbackVenue:SmartRouteVenue|null=curveQuote?"curve":directQuote?"direct":stakeQuote?"stake":null;
-        // CRV-WEB-23: when the user explicitly selects Curve, never silently fall back to Stargate if Curve is unavailable.
+        // CRV-WEB-23: when the user explicitly selects a route, never silently fall back if unavailable.
+        // Under Auto, preserve an explicit venue-card override across Refresh quote when inputs did not change.
+        const manual=manualVenueRef.current;
+        const manualOverride=route==="auto" && manual && manual.asset===asset && manual.amount===amount && manual.slippage===slippage && quoteFor(manual.venue) ? manual.venue : null;
         const preferred:SmartRouteVenue|null=
           route==="curve" ? (curveQuote ? "curve" : null)
           : route==="direct" ? (directQuote ? "direct" : null)
           : route==="stake" ? (stakeQuote ? "stake" : null)
-          : ranking.recommended && quoteFor(ranking.recommended) ? ranking.recommended : fallbackVenue;
+          : manualOverride ?? (ranking.recommended && quoteFor(ranking.recommended) ? ranking.recommended : fallbackVenue);
         setSelectedVenue(preferred);
-        if(route==="curve" && !curveQuote){
-          setError(ranking.routes.find(r=>r.venue==="curve")?.unavailableReason ?? "Native BSC Curve pool is unavailable for this asset or amount. Switch route to Auto or Ethereum to use Stargate.");
+        if(route!=="auto" && !preferred){
+          const fallbackMsg=route==="curve"
+            ? "Native BSC Curve pool is unavailable for this asset or amount. Switch route to Auto or Ethereum to use Stargate."
+            : "Selected purchase route is unavailable for this asset or amount. Switch route to Auto to compare available routes.";
+          setError(ranking.routes.find(r=>r.venue===route)?.unavailableReason ?? fallbackMsg);
         }
         setNow(checkedAt);
       }else{
@@ -484,14 +496,14 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
     </div>
     {!availability.available?<p role="status" className="mt-4 rounded-xl border border-line p-3 text-[12px] leading-relaxed text-warn">{availability.message}</p>:null}
     <div className="mt-5 grid min-w-0 grid-cols-2 gap-3">
-      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-asset`}>You pay<select id={`${id}-asset`} value={asset} disabled={allBusy||quoting||pending} onChange={e=>edit(()=>setAsset(e.target.value as BscAsset))} className="op-field mt-1 w-full px-3 py-2">{supportedBscAssets().map(asset=><option key={asset}>{asset}</option>)}</select></label>
+      <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-asset`}>You pay<select id={`${id}-asset`} value={asset} disabled={allBusy||quoting||pending} onChange={e=>{assetTouchedRef.current=true;edit(()=>setAsset(e.target.value as BscAsset));}} className="op-field mt-1 w-full px-3 py-2">{supportedBscAssets().map(asset=><option key={asset}>{asset}</option>)}</select></label>
       <label className="min-w-0 text-[12px] font-semibold" htmlFor={`${id}-slippage`}>Slippage limit<select id={`${id}-slippage`} value={slippage} disabled={allBusy||quoting||pending} onChange={e=>edit(()=>setSlippage(e.target.value))} className="op-field mt-1 w-full px-3 py-2"><option value="5">0.05%</option><option value="10">0.1%</option><option value="50">0.5%</option><option value="100">1%</option><option value="300">3%</option></select></label>
     </div>
     <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
       <label htmlFor={`${id}-amount`} className="text-[12px] font-semibold">Amount on {network.bscLabel}</label>
-      <button type="button" disabled={!active||allBusy||quoting||pending||maximum===null||maximum===0n} onClick={()=>{if(!allBusy&&!quoting&&!pending&&active&&maximum!==null&&maximum>0n)edit(()=>setAmount(formatUnits(maximum,sourceAsset(asset).decimals)));}} aria-label={`Use maximum ${asset} balance`} className="u-link min-h-8 px-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-40">Max</button>
+      <button type="button" disabled={!active||!bindings||allBusy||quoting||pending||maximum===null||maximum===0n} onClick={()=>{if(!allBusy&&!quoting&&!pending&&active&&bindings&&maximum!==null&&maximum>0n){assetTouchedRef.current=true;edit(()=>setAmount(formatUnits(maximum,sourceAsset(asset).decimals)));}}} aria-label={`Use maximum ${asset} balance`} className="u-link min-h-8 px-2 text-[12px] disabled:cursor-not-allowed disabled:opacity-40">Max</button>
     </div>
-    <input id={`${id}-amount`} value={amount} onChange={e=>edit(()=>setAmount(e.target.value))} disabled={allBusy||quoting||pending} inputMode="decimal" autoComplete="off" placeholder="0.00" className="op-field mt-1 min-w-0 w-full px-4 py-3 font-mono text-[16px]"/>
+    <input id={`${id}-amount`} value={amount} onChange={e=>{if(e.target.value.trim()!=="")assetTouchedRef.current=true;edit(()=>setAmount(e.target.value));}} disabled={allBusy||quoting||pending} inputMode="decimal" autoComplete="off" placeholder="0.00" className="op-field mt-1 min-w-0 w-full px-4 py-3 font-mono text-[16px]"/>
     <p role="status" aria-label={`${asset} balance on ${network.bscLabel}`} className="mt-1.5 text-[11.5px] text-ink-muted [overflow-wrap:anywhere]">
       Balance: {balance.balance!==undefined?`${formatUnits(balance.balance,sourceAsset(asset).decimals)} ${asset}`:balance.status==="loading"?"Loading…":balance.status==="unavailable"?"Unavailable":balance.status==="disconnected"?"Connect a wallet":"—"}
     </p>
@@ -504,7 +516,7 @@ export function BscBuyPanel({active,mode="buy",onBusyChange}:{active:boolean;mod
       <option value="stake">Buy USDfr and stake</option>
     </select>
     </>:null}
-    {useSmartQuote && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={v=>{setSelectedVenue(v);setError(null);if(v==="curve"||v==="direct"||v==="stake")setRoute(v);}} disabled={allBusy||quoting||pending} label="BNB Chain purchase routes"/> : null}
+    {useSmartQuote && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={v=>{setSelectedVenue(v);setError(null);if(route!=="auto" && (v==="curve" || v==="direct" || v==="stake")){setRoute(v);manualVenueRef.current=null;}else{manualVenueRef.current={venue:v,asset,amount,slippage};}}} disabled={allBusy||quoting||pending} label="BNB Chain purchase routes"/> : null}
     {activeSmartCurve?<dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
       <QuoteRow label="Selected venue" value={`BSC Curve Pool (sUSDfr/${curveConfig!.stableAsset})`}/>
       <QuoteRow label={`Expected on ${network.bscLabel}`} value={`${formatUnits(activeSmartCurve.expectedOut,18)} sUSDfr`}/>

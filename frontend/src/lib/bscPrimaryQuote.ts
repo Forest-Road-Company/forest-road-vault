@@ -1,7 +1,8 @@
 import {keccak256,parseAbi,zeroAddress,type Address,type Hex} from "viem";
 import {BRIDGE_VIEW_ABI,STARGATE_ABI,TESTNET_PROTOCOL_ROLES,bindingId,bridgeContext,bscShares,depositPayload,executorOptions,minimumShares,plainSend,recipientWord,roundedShares,sourceAsset,type BridgeBindings} from "./bscBridge";
-import {BRIDGE_V3_QUOTER_ABI,assertCurrentQuote,assertServerQuoteLive,parseBuyInput,type BridgeReader,type BscBuyQuote,type BuyInput} from "./bscBuyQuote";
+import {BRIDGE_V3_QUOTER_ABI,BROWSER_MAX_BUY_COMPOSE_VALUE,assertCurrentQuote,assertServerQuoteLive,parseBuyInput,type BridgeReader,type BscBuyQuote,type BuyInput} from "./bscBuyQuote";
 import {PRIMARY_CORE_ROLES,configuredPrimaryPolicyHash,primaryMintBuildEnabled,primaryPolicyHash,primaryUsdcMinimum,type PrimaryMintPolicy} from "./bscPrimaryPolicy";
+import {revertDataOf} from "./bscRevert";
 
 export class PrimaryMintUnavailable extends Error {}
 function requireMint(ok:unknown,message:string):asserts ok{if(!ok)throw new PrimaryMintUnavailable(message);}
@@ -54,7 +55,12 @@ export async function prepareBscPrimaryMint(b:BridgeBindings,raw:BuyInput,e:Brid
  const custodyShortfall=await er<bigint>(reserves,PRIMARY_ABI,"idleCustodyShortfall");
  requireMint(custodyShortfall===0n,"Primary minting is closed while reserve custody is under reconciliation.");
  try{await er<void>(reserves,PRIMARY_ABI,"requireAccrualFresh");}
- catch{throw new PrimaryMintUnavailable("Ethereum reserve accrual is stale (AccrualNotFresh); primary minting is temporarily closed.");}
+ catch(error){
+  if(revertDataOf(error) || (error instanceof Error && /AccrualNotFresh|execution reverted/i.test(error.message))){
+   throw new PrimaryMintUnavailable("Ethereum reserve accrual is stale (AccrualNotFresh); primary minting is temporarily closed.");
+  }
+  throw error;
+ }
  const amountIn=input.amount/ctx.sourceDust*ctx.sourceDust;const initial=plainSend(ctx.ethereumEid,b.depositComposer,amountIn);
  const [limit,,received]=await s.read<OftQuote>(asset.pool,STARGATE_ABI,"quoteOFT",[initial],sh.number);
  requireMint(amountIn>=limit.minAmountLD&&amountIn<=limit.maxAmountLD&&received.amountSentLD===amountIn&&received.amountReceivedLD>0n&&received.amountReceivedLD%ctx.sourceDust===0n,"Stargate cannot deliver the requested primary deposit.");
@@ -66,6 +72,8 @@ export async function prepareBscPrimaryMint(b:BridgeBindings,raw:BuyInput,e:Brid
   requireMint(usdc>=arriving*9950n/10000n,"The primary USDT conversion is below its approved floor.");
  }
  requireMint(usdc>0n,"The primary stablecoin delivery is empty.");
+ const maxDep=await ev<bigint>(ctx.vault,"maxDeposit",[b.depositComposer]);
+ requireMint(maxDep>=usdc*10n**12n,"Ethereum sUSDfr staking is temporarily unavailable (accrual stale or vault closed).");
  const shares=roundedShares(await ev<bigint>(ctx.vault,"previewDeposit",[usdc*10n**12n]));const minimum=minimumShares(shares,input.slippageBps);
  requireMint(shares/ctx.shareDust<1n<<64n&&shares/ctx.shareDust<=capacity[1],"The primary destination has insufficient capacity.");
  const returnParam=plainSend(ctx.bscEid,input.account,shares,minimum),refundParam=plainSend(ctx.bscEid,input.account,arriving);
@@ -75,7 +83,9 @@ export async function prepareBscPrimaryMint(b:BridgeBindings,raw:BuyInput,e:Brid
  requireMint(shares<=returnLimit.maxAmountLD&&returnReceipt.amountSentLD===shares&&returnReceipt.amountReceivedLD===shares,"The primary share return has insufficient capacity.");
  requireMint(arriving<=refundLimit.maxAmountLD&&refundReceipt.amountSentLD===arriving&&refundReceipt.amountReceivedLD>0n,"The primary refund route has insufficient capacity.");
  requireMint(returnFee.lzTokenFee===0n&&refundFee.lzTokenFee===0n,"Unexpected primary fee token.");
- const funding=returnFee.nativeFee>refundFee.nativeFee?returnFee.nativeFee:refundFee.nativeFee;
+ const rawFunding=returnFee.nativeFee>refundFee.nativeFee?returnFee.nativeFee:refundFee.nativeFee;
+ const bufferedFunding=(rawFunding*120n+99n)/100n;
+ const funding=rawFunding<=BROWSER_MAX_BUY_COMPOSE_VALUE&&bufferedFunding>BROWSER_MAX_BUY_COMPOSE_VALUE?BROWSER_MAX_BUY_COMPOSE_VALUE:bufferedFunding;
  const send={...initial,minAmountLD:received.amountReceivedLD,composeMsg:depositPayload(input.account,minimum,primaryUsdcMinimum(usdc,input.slippageBps)),extraOptions:executorOptions(funding)};
  const sourceFee=await s.read<Fee>(asset.pool,STARGATE_ABI,"quoteSend",[send,false],sh.number);requireMint(sourceFee.nativeFee>0n&&sourceFee.lzTokenFee===0n,"A native-only primary source fee is required.");
  const [ea,sa]=await Promise.all([e.block(eh.number),s.block(sh.number)]);requireMint(ea.hash===eh.hash&&sa.hash===sh.hash,"A primary quote block changed.");requireMint(clock()-started<ctx.quoteLifetimeMs,"The primary quote took too long.");

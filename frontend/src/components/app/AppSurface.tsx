@@ -383,7 +383,9 @@ export function AppSurface() {
         surface the contract&apos;s own error, decoded.{" "}
         {IS_TESTNET
           ? "Sepolia testnet tokens carry no value."
-          : "Transactions use real assets on Ethereum mainnet; verify every wallet prompt carefully."}{" "}
+          : bscBuyBuildEnabled() || bscRedeemBuildEnabled() || baseBuyBuildEnabled() || baseRedeemBuildEnabled()
+            ? "Transactions use real assets on mainnet; verify the active network and every wallet prompt carefully."
+            : "Transactions use real assets on Ethereum mainnet; verify every wallet prompt carefully."}{" "}
         Nothing here is legal, tax, or investment advice or an offer of securities.
       </p>
     </div>

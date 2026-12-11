@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 10 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 11 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -24,21 +24,25 @@ alongside non-pausable `SolanaRateSender`), completing Squads v4 Vault applicati
 (`OftStore`/`RateState`) acceptance (following the 2 December native program loader upgrade
 authority handoff), and launching all four Solana keepers in active send mode with verified
 LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`).
-Three post-Stage-2 Ethereum governance proposals are advancing toward conditional execution on
-**12 December 2026**: **`FRV-30360-01`** (US 30/360 accrual) is **`Queued`** on-chain via
-`FRGovernor` with Timelock `proposalEta` at **12 December 2026 `09:34:23 UTC`**, while
-**`FRV-YN-STEP0-01`** (`sUSDfr` v4.5 preparation) and **`FRV-YN-EXEMPT-01`** (`YieldNetworkVault`
-v4.5 protocol-exemption ahead of CREATE2 deployment, with `yn-checkpoint-keeper` live in watch
-mode and its AWS KMS signer provisioned and funded) conclude voting on **10 December 2026** ahead
-of queueing and the mandatory 2-day timelock delay. On 10 December, an off-chain keeper
+Three post-Stage-2 Ethereum governance proposals are **`Queued`** on-chain via `FRGovernor` ahead of
+conditional execution on **12-13 December 2026**: **`FRV-30360-01`** (US 30/360 accrual, Timelock
+`proposalEta` at **12 December 2026 `09:34:23 UTC`**), **`FRV-YN-STEP0-01`** (`sUSDfr` v4.5
+preparation), and **`FRV-YN-EXEMPT-01`** (`YieldNetworkVault` v4.5 protocol-exemption ahead of
+CREATE2 deployment, with `yn-checkpoint-keeper` live in watch mode and its AWS KMS signer
+provisioned and funded; both YN proposals passed voting on 10 December 2026 and entered the
+mandatory 2-day timelock delay). On 10 December, an off-chain keeper
 gas-optimization rollout also deployed across the Ethereum, Base, BSC, and Solana keeper fleet.
 On 8 December, live `sUSDfr` share price stood at `$1.050157` (`$8,050,249.04` vault assets,
 `15.96%` indicative net APY); detailed collateral, queue, and Morpho breakdown figures below reflect
 the finalized snapshot at block 26,530,474 (20:25 UTC, 30 November 2026, updated for Facility #1's
 full repayment on 7 December): `11,198,150 USDfr` supply, USD 37.88 million Gross Collateral &
 Reserves (`343.22%` of loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr market live with
-`50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. All Base, BSC, Solana, and `/yn`
-website switches remain held OFF pending final web sign-off and 12 December execution. The
+`50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. On **11 December 2026**, **BNB Smart
+Chain** opened live on `forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool
+(`0x0926…27ec`), cross-chain Buy, 1:1 Primary Mint, 1:1 Redeem, and Morpho Blue USDT Lending
+active (BNB Chain Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base,
+Solana, and `/yn` website switches remain held OFF pending final web sign-off and 12-13 December
+governance execution. The
 [transparency dashboard](/transparency) shows protocol figures live, and the
 [deployed-addresses page](/docs/addresses) lists every contract.
 
@@ -48,7 +52,7 @@ transferring and staking are open to any wallet that is not sanctions- or jurisd
 ## The loan book
 
 Fifteen active facilities (16 originated; Digital Assets pilot Facility #1 of `20 USDfr` principal
-and `0.527730 USDfr` accrued interest — `20.527730 USDfr` total face — was repaid in full on 7
+and `0.527730 USDfr` accrued interest, `20.527730 USDfr` total face, was repaid in full on 7
 December 2026) remain outstanding. Three distinct principal/balance bases are reported separately
 so portfolio tables reconcile without ambiguity:
 
@@ -95,8 +99,8 @@ screened off-chain against LTV thresholds and submitted directly to `Attestation
 (which records the signed valuation without running on-chain LTV threshold checks; all 31
 confirmed valuations across December blocks `26,533,872`–`26,584,271` were submitted via direct
 `AttestationOracle.attest()`). When a mark breaches the class's margin-call (`82.5%` LTV under
-executed `FRV-010`) or liquidation (`90%` under `FRV-010`) threshold — or cures an open margin
-call — keepers relay the signed valuation through the separate `MtmAtomicExecutor.execute()`
+executed `FRV-010`) or liquidation (`90%` under `FRV-010`) threshold (or cures an open margin
+call), keepers relay the signed valuation through the separate `MtmAtomicExecutor.execute()`
 route, which attests the mark and executes liquidation, margin call, or cure atomically in the
 same transaction (and intentionally reverts on a healthy mark with no open call). New lending in
 the class may start at no more than 75% loan-to-value. On 30 November (01:58 UTC), attested
@@ -195,7 +199,7 @@ stopping abruptly at day 60. Assuming all `203,400 USDC` is seasoned and every d
 is subsequently redeemed for USDC with no new cash inflows, cumulative 60-day settlements reach
 `~129,352 USDfr` (`63.6%`), leaving `~74,047.99 USDC` idle after day 60 and a day-61 settlement
 budget of `~1,236.60 USDfr` (`1.67% × 74,047.99`). Larger exits therefore depend on new cash
-inflows — deposits, scheduled coupons (starting 31 December 2026 and late January / early February
+inflows: deposits, scheduled coupons (starting 31 December 2026 and late January / early February
 2027), and principal repayments (with final Renewables maturity in May 2029). Direct
 USDfr-to-USDC redemption by KYC-verified holders is instant but draws on the same idle USDC
 reserve.
@@ -203,15 +207,17 @@ reserve.
 In a large exit, waits would run to months. The queue exists so that no holder can force a fire
 sale or overtake another.
 
-USDfr and sUSDfr holders can also sell directly for USDC on third-party Uniswap v4 pools at the
+USDfr and sUSDfr holders can also sell directly on secondary AMM pools at the
 market price, which can differ from par or the vault's exchange rate:
-- [USDfr/USDC Uniswap v4 pool](https://app.uniswap.org/explore/pools/ethereum/0x72ef9130b1c7bd2daa49405e618b7ad27eb90e03c893629ba1d28a4562fc7b55)
-- [sUSDfr/USDC Uniswap v4 pool](https://app.uniswap.org/explore/pools/ethereum/0x1d8694445872d16931c729de06086ccbdc4089875ee73fb6119963a922c92d5a)
+- [USDfr/USDC Uniswap v4 pool (Ethereum)](https://app.uniswap.org/explore/pools/ethereum/0x72ef9130b1c7bd2daa49405e618b7ad27eb90e03c893629ba1d28a4562fc7b55)
+- [sUSDfr/USDC Uniswap v4 pool (Ethereum)](https://app.uniswap.org/explore/pools/ethereum/0x1d8694445872d16931c729de06086ccbdc4089875ee73fb6119963a922c92d5a)
+- [sUSDfr/USDT Curve StableSwap-NG pool (BNB Smart Chain)](https://bscscan.com/address/0x0926404f90Cb0368b6a1f8bcAC6c9247F12427ec) (instant non-KYC USDT liquidity, paired with cross-chain 1:1 Ethereum FIFO Queue redemptions via `BscRedeemComposer` on [/app](/app))
 
 Forest Road intends to keep USDfr as liquid as is feasible while still earning a high rate for
-sUSDfr holders. Separately, the live Morpho Blue USDC/sUSDfr market on [/markets](/markets)
-supports USDC lending and sUSDfr-collateralized USDC borrowing (`50,009.87 USDC` total supplied
-and `7,763.27 USDC` available liquidity on 30 November 2026).
+sUSDfr holders. Separately, [/markets](/markets) hosts both the live Ethereum Morpho Blue
+USDC/sUSDfr market (`50,009.87 USDC` total supplied and `7,763.27 USDC` available liquidity on
+30 November 2026) and the live BNB Smart Chain Morpho Blue USDT/sUSDfr market
+(`0x4392…de8d`, USDT lending live since 11 December 2026; borrowing held off pending liquidity).
 
 ## Security findings in the deployed contracts
 
@@ -272,6 +278,7 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 11 Dec | **BNB Smart Chain LIVE on `forestroadvault.com`:** Seeded the native BSC Curve `sUSDfr/USDT` pool (`0x0926…27ec`, `25,205.77 USDT` + `51,687.65 sUSDfr`), activated the Phase 2 BSC deployment manifest, and enabled BNB Chain Buy, Curve instant swaps, 1:1 Primary Mint, 1:1 Redeem (`BscRedeemComposer`), and Morpho Blue USDT Lending (`0x4392…de8d`; Morpho Borrowing held off pending USDT liquidity). All three 12-13 December governance proposals (`FRV-30360-01`, `FRV-YN-STEP0-01`, `FRV-YN-EXEMPT-01`) are queued on-chain. |
 | 10 Dec | **`FRV-30360-01` queued on-chain** via `FRGovernor` (`proposalEta` `2026-12-12T09:34:23Z`), while `FRV-YN-STEP0-01` and `FRV-YN-EXEMPT-01` conclude their voting windows ahead of queueing for conditional 12 December execution. Off-chain keeper gas-optimization release rolled out across Ethereum, Base, BSC, and Solana keepers (priority-fee floor calibration, quiet-gas deferral, and LayerZero rate-push cooldown hardening). |
 | 8 Dec | **Solana Native Bridge live on-chain:** `FRV-SOL-01` executed on Ethereum (`05:37 UTC`, block `26,583,510`, [`0xbd02…c96c`](https://etherscan.io/tx/0xbd02bceb24ab413b499d43423b8c3472ad666e638dccdfabdf570f9baa94c96c)) and **Solana Squads `#3`** executed at slot `478,881,445` (`05:55 UTC`), unpausing `susdfr_oft` and the three pausable Ethereum Solana composers (`SolanaCctpDepositComposer`, `SolanaCctpBuyComposer`, `SolanaRedeemComposer`, alongside non-pausable `SolanaRateSender`), executing Squads v4 Vault (`4GTK…zk4P7`) application-owner (`OftStore`/`RateState`) acceptance (separate from the 2 Dec native program loader upgrade authority move), and launching all four Solana keepers in active send mode with verified LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`). `yn-checkpoint-keeper` AWS KMS signer provisioned, funded, and wired live in watch mode ahead of conditional 12 December `YieldNetworkVault` v4.5 launch. Base, BSC, Solana, and `/yn` website switches remain OFF pending final web sign-off. |
 | 7 Dec | **`FRV-BASE-02` Part 1** (`300,000` ETH-to-Base rate-feed gas, block `26,576,462`, [`0x30c0…75e6`](https://etherscan.io/tx/0x30c0e4d4ea2536e26885ba0bca9e7015b43abb2bffaaa0fe42f79df4237e75e6)) and **`FRV-BSC-REDEEM-01`** (unpausing `BscRedeemComposer` `0x3bbe…530C` and granting `EXECUTOR_ROLE`, block `26,576,465`, [`0x7633…88d3`](https://etherscan.io/tx/0x763336a523a835389b75a44e6091f37f5716baa236fcee060c8ab1c4d73a88d3)) executed on Ethereum mainnet, and the BSC redemption executor transitioned to active send mode alongside the BSC rate pusher and liquidation bot. Digital Assets pilot **Facility #1 (`20 USDfr` principal / `20.527730 USDfr` full face) repaid in full**, leaving 15 active performing facilities. Three post-Stage-2 proposals (`FRV-30360-01` US 30/360 accrual, `FRV-YN-STEP0-01` v4.5 ReserveManager/sUSDfr prep, and `FRV-YN-EXEMPT-01` `YieldNetworkVault` protocol-exemption) entered governance (`Pending` at block `26,584,271`, `Active` at block `26,587,146`) with earliest conditional execution on 12 December 2026. |

@@ -215,6 +215,11 @@ export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: Bri
   }
   requireThat(usdc > 0n && usdc < 1n << 128n,"Invalid market quote input.");
   const [marketOut] = await er<readonly [bigint,bigint]>(bridge.v4Quoter,BRIDGE_V4_QUOTER_ABI,"quoteExactInputSingle",[{poolKey:key,zeroForOne:usdcFirst,exactAmount:usdc,hookData:"0x"}]);
+  if (input.route === "stake") {
+    // Verify Ethereum vault accepts deposits right now (paused, stale accrual, or degenerate share price returns 0).
+    const maxDep = await ev<bigint>(bridge.vault,"maxDeposit",[b.buyComposer]);
+    requireThat(maxDep >= marketOut,"Ethereum sUSDfr staking is temporarily unavailable (accrual stale or vault closed).");
+  }
   const shares = input.route === "stake" ? await ev<bigint>(bridge.vault,"previewDeposit",[marketOut]) : marketOut;
   const expected = roundedShares(shares);
   const minimum = minimumShares(expected,input.slippageBps);
@@ -230,7 +235,13 @@ export async function prepareBscBuy(b: BridgeBindings, input: BuyInput, eth: Bri
   requireThat(expected <= returnLimit.maxAmountLD && returnReceipt.amountSentLD === expected && returnReceipt.amountReceivedLD === expected,"The share return bridge has insufficient capacity.");
   requireThat(arriving <= refundLimit.maxAmountLD && refundReceipt.amountSentLD === arriving && refundReceipt.amountReceivedLD > 0n,"The quoted refund route has insufficient capacity.");
   requireThat(returnFee.lzTokenFee === 0n && refundFee.lzTokenFee === 0n,"Unexpected message fee token.");
-  const funding = returnFee.nativeFee > refundFee.nativeFee ? returnFee.nativeFee : refundFee.nativeFee;
+  // 20% compose native-fee buffer so minor Ethereum basefee ticks during cross-chain transit do not strand composes;
+  // clamped at the 0.05 ETH ceiling only when the raw quote itself fits within the ceiling (above-ceiling quotes still fail closed).
+  const rawFunding = returnFee.nativeFee > refundFee.nativeFee ? returnFee.nativeFee : refundFee.nativeFee;
+  const bufferedFunding = (rawFunding * 120n + 99n) / 100n;
+  const funding = rawFunding <= BROWSER_MAX_BUY_COMPOSE_VALUE && bufferedFunding > BROWSER_MAX_BUY_COMPOSE_VALUE
+    ? BROWSER_MAX_BUY_COMPOSE_VALUE
+    : bufferedFunding;
   const send = {...initial,minAmountLD:receipt.amountReceivedLD,composeMsg:buyPayload(routeId,input.account,minimum),extraOptions:executorOptions(funding)};
   const sourceFee = await sr<Fee>(asset.pool,STARGATE_ABI,"quoteSend",[send,false]);
   requireThat(sourceFee.nativeFee > 0n && sourceFee.lzTokenFee === 0n,"A native-only source fee is required.");

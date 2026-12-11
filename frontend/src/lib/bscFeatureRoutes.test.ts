@@ -21,7 +21,8 @@ import {POST as rpcPOST} from "@/app/api/bsc/rpc/route";
 import {GET as buyGET, POST as buyPOST} from "@/app/api/bsc/buy/route";
 import {POST as buyStatusPOST} from "@/app/api/bsc/buy/status/route";
 import {loadBscMorphoConfig, loadBscReadAccess, loadBscRedeemConfig, loadBscRedeemTrackingConfig} from "./bscFeatures.server";
-import {MAINNET_SHARE_BRIDGE} from "./bscBridge";
+import {MAINNET_SHARE_BRIDGE, plainSend, sendCalldata} from "./bscBridge";
+import {redeemPayload, REDEEM} from "./bscRedeem";
 import {clearComposerVerificationCache} from "./bscRedeemQuote";
 
 const ORACLE = "0x1000000000000000000000000000000000000001", FEED = "0x2000000000000000000000000000000000000002";
@@ -135,6 +136,30 @@ describe("the BNB Chain read proxy", () => {
     const down = await readPOST(call(ORACLE));
     expect(down.status).toBe(503);
     expect(await down.text()).not.toContain("credential");
+  });
+  it("verifies pure EOA bytecode before executing send(...) simulations (R1-HIGH-1 / CRV-FC2-02 parity)", async () => {
+    redeemOn();
+    const b = redeemBindings();
+    const sendData = sendCalldata({
+      ...plainSend(30101, COMPOSER, 10n * 10n ** 18n, 10n * 10n ** 18n),
+      composeMsg: redeemPayload({swapBps: 50n, bridgeBps: 50n, floor: REDEEM.minFloor}),
+      extraOptions: "0x",
+    }, 3_000n, OWNER);
+    const sendReq = () => post("http://local.invalid", {
+      method: "eth_call",
+      params: [{to: b.oft, from: OWNER, data: sendData, value: `0x${(3_000n).toString(16)}`}, "latest"],
+    });
+    // Contract bytecode on sender -> refused with 400 before eth_call runs.
+    const contractBsc = {request: vi.fn(async ({method}: {method: string}) => method === "eth_getCode" ? "0x6001" : "0x01")};
+    h.clients = {ethereum: {}, bsc: contractBsc};
+    const blocked = await readPOST(sendReq());
+    expect(blocked.status).toBe(400);
+    expect(contractBsc.request).toHaveBeenCalledTimes(1);
+    // Pure EOA (0x) -> proceeds to eth_call and returns 200.
+    const eoaBsc = {request: vi.fn(async ({method}: {method: string}) => method === "eth_getCode" ? "0x" : "0x01")};
+    h.clients = {ethereum: {}, bsc: eoaBsc};
+    expect((await readPOST(sendReq())).status).toBe(200);
+    expect(eoaBsc.request).toHaveBeenCalledTimes(2);
   });
 });
 

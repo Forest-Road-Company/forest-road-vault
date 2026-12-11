@@ -75,7 +75,7 @@ export function BscMorphoMarketSurface({
 } = {}) {
   const {address: wallet, chainId, connector} = useAccount();
   const cache = useQueryClient();
-  const [action, setAction] = useState<MarketAction>("supplyCollateral");
+  const [action, setAction] = useState<MarketAction>("supply");
   const [amount, setAmount] = useState("");
   const [all, setAll] = useState(false);
   const [riskAccepted, setRiskAccepted] = useState(false);

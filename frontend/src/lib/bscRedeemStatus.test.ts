@@ -153,10 +153,32 @@ describe("delivery on BNB Chain", () => {
     const third = await readRedeemStatus(c.config, {...byGuid, cursor: second.cursor}, c.r);
     expect(third.delivery?.block).toBe(second.cursor.bscFrom! + 3n);
   });
-  it("binary-searches the last BNB Chain block at or before a time", async () => {
+  it("binary-searches the last BNB Chain block at or before a time within bounded RPC probes, including concave curves (M-4, R1-LOW-1)", async () => {
     const {bsc} = healthyChains();
+    const blockSpy = vi.spyOn(bsc, "block");
     expect(await bscBlockAtOrBefore(bsc, bsc.head.timestamp - 100n)).toBe(bsc.head.number - 100n);
+    // Linear BSC timestamps converge immediately via interpolation instead of 28-40 sequential probes.
+    expect(blockSpy.mock.calls.length).toBeLessThanOrEqual(8);
     expect(await bscBlockAtOrBefore(bsc, bsc.head.timestamp + 5n)).toBe(bsc.head.number);
+    // Concave block-time speedup across >6M blocks still converges to the exact last block <= timestamp.
+    const concaveHead = {number: 138_700_000n, hash: bsc.head.hash, timestamp: 1_800_000_000n};
+    const tsAt = (n: bigint) => {
+      const span = concaveHead.number - 132_616_430n;
+      const offset = n - 132_616_430n;
+      // Convex in offset => concave timestamp curve (block times got faster toward head).
+      return concaveHead.timestamp - (span - offset) * 2n - ((span - offset) * (span - offset)) / span;
+    };
+    const concaveBsc = {
+      chainId: bsc.chainId,
+      code: bsc.code.bind(bsc),
+      read: bsc.read.bind(bsc),
+      async block(number?: bigint) {
+        if (number === undefined) return concaveHead;
+        return {number, hash: bsc.head.hash, timestamp: tsAt(number)};
+      },
+    };
+    const targetBlock = 135_123_456n;
+    expect(await bscBlockAtOrBefore(concaveBsc, tsAt(targetBlock), 132_616_430n)).toBe(targetBlock);
   });
 });
 

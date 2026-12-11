@@ -2,10 +2,10 @@
  *  Every switch defaults OFF; a missing or malformed input disables the feature rather than guessing. */
 import type {Address, Hex} from "viem";
 import {address, hash, uint, type BridgeBindings} from "./bscBridge";
-import {BridgeUnavailable, loadBscBridgeBase, loadBscBuyTrackingConfig} from "./bscBuy.server";
+import {BridgeUnavailable, BSC_READ_SELECTORS, loadBscBridgeBase, loadBscBuyTrackingConfig, type BscReadValidationContext} from "./bscBuy.server";
 import {parseBscCurvePoolConfig, type BscCurvePoolConfig} from "./bscCurvePool";
 import {bridgeNetworkFor} from "./bscNetworks";
-import {bscMarketLaunch, bscMorphoReadTargets, parseBscMorphoConfig, type BscMarketLaunch, type BscMorphoConfig} from "./bscMorphoMarket";
+import {BSC_MORPHO, bscMarketLaunch, bscMorphoReadTargets, parseBscMorphoConfig, type BscMarketLaunch, type BscMorphoConfig} from "./bscMorphoMarket";
 import {BSC_USDT, BSC_USDT_POOL} from "./bscRedeem";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -101,18 +101,54 @@ export function loadBscCurvePoolConfig(
 }
 
 /** The browser's BNB Chain read proxy: available while any BNB Chain feature is enabled, and only for the
- *  contracts those features read. */
-export function loadBscReadAccess(env: Env = process.env): {config: ReturnType<typeof loadBscBridgeBase>; targets: Address[]} {
+ *  contracts and per-role 4-byte selectors those features read or simulate. */
+export function loadBscReadAccess(env: Env = process.env): {
+  config: ReturnType<typeof loadBscBridgeBase>;
+  targets: Address[];
+  readContext: BscReadValidationContext;
+} {
   const targets: Address[] = [];
+  const selectorsByTarget = new Map<string, ReadonlySet<string>>();
+  const approveSpenders = new Set<string>();
+  let morphoOracle: Address | undefined;
+  let redeemComposer: Address | undefined;
   let config: ReturnType<typeof loadBscBridgeBase> | null = null;
   // Tracking configurations (AE-W-03): recovery of a saved transfer reads through here while new purchases are closed.
   try {config = loadBscBuyTrackingConfig(env);} catch {/* The buy build switch may be off while another feature is on. */}
-  try {const redeem = loadBscRedeemTrackingConfig(env); config ??= redeem; targets.push(BSC_USDT, BSC_USDT_POOL);} catch {/* Off or unconfigured. */}
-  try {const morpho = loadBscMorphoConfig(env); config ??= morpho; targets.push(...bscMorphoReadTargets(morpho.market));} catch {/* Off or unconfigured. */}
+  try {
+    const redeem = loadBscRedeemTrackingConfig(env);
+    config ??= redeem;
+    redeemComposer = redeem.redeem.composer;
+    targets.push(BSC_USDT, BSC_USDT_POOL);
+    selectorsByTarget.set(BSC_USDT.toLowerCase(), BSC_READ_SELECTORS.token);
+    selectorsByTarget.set(BSC_USDT_POOL.toLowerCase(), BSC_READ_SELECTORS.stargatePool);
+    selectorsByTarget.set(redeem.bindings.oft.toLowerCase(), BSC_READ_SELECTORS.oftRedeem);
+    approveSpenders.add(BSC_USDT_POOL.toLowerCase());
+  } catch {/* Off or unconfigured. */}
+  try {
+    const morpho = loadBscMorphoConfig(env);
+    config ??= morpho;
+    targets.push(...bscMorphoReadTargets(morpho.market));
+    selectorsByTarget.set(BSC_MORPHO.address.toLowerCase(), BSC_READ_SELECTORS.morphoBlue);
+    selectorsByTarget.set(BSC_MORPHO.irm.toLowerCase(), BSC_READ_SELECTORS.irm);
+    selectorsByTarget.set(BSC_MORPHO.loanToken.toLowerCase(), BSC_READ_SELECTORS.token);
+    if (!selectorsByTarget.has(BSC_MORPHO.collateralToken.toLowerCase())) {
+      selectorsByTarget.set(BSC_MORPHO.collateralToken.toLowerCase(), BSC_READ_SELECTORS.oft);
+    }
+    selectorsByTarget.set(morpho.market.oracle.toLowerCase(), BSC_READ_SELECTORS.oracle);
+    selectorsByTarget.set(morpho.market.rateFeed.toLowerCase(), BSC_READ_SELECTORS.rateFeed);
+    approveSpenders.add(BSC_MORPHO.address.toLowerCase());
+    morphoOracle = morpho.market.oracle;
+  } catch {/* Off or unconfigured. */}
   if (!config) throw new BridgeUnavailable("BSC reads are unavailable.");
   try {
     const curve = loadBscCurvePoolConfig(env, config.bindings);
-    if (curve) targets.push(curve.pool, curve.adapter);
+    if (curve) {
+      targets.push(curve.pool, curve.adapter);
+      selectorsByTarget.set(curve.pool.toLowerCase(), BSC_READ_SELECTORS.curvePool);
+      selectorsByTarget.set(curve.adapter.toLowerCase(), BSC_READ_SELECTORS.curveAdapter);
+      approveSpenders.add(curve.pool.toLowerCase());
+    }
   } catch {/* Malformed optional Curve config must not break existing bridge read access. */}
-  return {config, targets};
+  return {config, targets, readContext: {selectorsByTarget, approveSpenders, morphoOracle, redeemComposer}};
 }

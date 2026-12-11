@@ -63,10 +63,17 @@ describe("BNB Chain market page", () => {
     expect(await screen.findByRole("button", {name: "Approve USDT"})).toBeEnabled();
     expect(screen.getAllByText("Price unavailable").length).toBeGreaterThan(0);
   });
+  it("defaults to Lend USDT so the primary open action is active when lending is live and borrowing is closed (H-3)", async () => {
+    h.launch = {lending: true, borrowing: false};
+    renderMarket();
+    await type("1", "USDT");
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(await screen.findByRole("button", {name: "Approve USDT"})).toBeEnabled();
+  });
   it("keeps new positions closed until launch while existing ones can be repaid", async () => {
     h.launch = {lending: false, borrowing: false};
     renderMarket();
-    await type("1");
+    await type("1", "USDT");
     expect(await screen.findByText(/awaiting launch checks/)).toBeInTheDocument();
     await choose("Repay USDT"); await type("1", "USDT");
     await waitFor(() => expect(screen.queryByText(/awaiting launch checks/)).toBeNull());
@@ -75,11 +82,12 @@ describe("BNB Chain market page", () => {
     h.chainId = 1;
     renderMarket();
     expect(await screen.findByRole("button", {name: "Switch to BNB Chain"})).toBeInTheDocument();
-    await type("1");
+    await type("1", "USDT");
     expect(await screen.findByText("Switch your wallet to BNB Chain.")).toBeInTheDocument();
   });
   it("approves the exact collateral amount first, against BNB Chain Morpho", async () => {
     renderMarket();
+    await choose("Add sUSDfr collateral");
     await type("2.5");
     acknowledgeAll();
     fireEvent.click(await screen.findByRole("button", {name: "Approve sUSDfr"}));
@@ -92,6 +100,7 @@ describe("BNB Chain market page", () => {
   it("supplies collateral for the wallet itself once approved", async () => {
     h.allowance = 10n ** 30n;
     renderMarket();
+    await choose("Add sUSDfr collateral");
     await type("2.5");
     acknowledgeAll();
     // An explicit 5-second bound: the 1-second default failed once under load (fix round B; test-only).
@@ -153,6 +162,7 @@ describe("why an action is disabled", () => {
 describe("the borrower and lender disclosure (Corrovera BP-RF-08 (a), BA-E2-04; owner decision W-D8)", () => {
   it("shows the computed figures in Add collateral, Borrow and the aside, and keeps both disabled until the second box is ticked", async () => {
     renderMarket();
+    await choose("Add sUSDfr collateral");
     await type("1");
     const disclosure = couponStepDisclosure();
     expect(disclosure).toBe("If a coupon on the Ethereum credit book is missed, the sUSDfr price on BNB Chain can fall about 15.6% at once and about 30.5% within 21 days. With this market's 86% limit, every position above about 72.6% loan-to-value is liquidated at the first fall, and above about 59.8% by day 21; above about 80.9% the liquidation also leaves lenders a loss. A borrower at 80% would lose about 18.9% of the collateral's value at the first fall, most of the position's equity (about 94.6%). This page lets you borrow up to 70%: below the first-fall line, but above the 21-day line.");
@@ -203,6 +213,7 @@ describe("what the page says and sends while the price is not live (W-D3, BP-W2-
 describe("the action the button names is the action sent (Corrovera BP-W2-10 (3), (4))", () => {
   it("stops before the wallet when the approval state changed since the button was labelled", async () => {
     renderMarket();
+    await choose("Add sUSDfr collateral");
     await type("2.5");
     acknowledgeAll();
     const approve = await screen.findByRole("button", {name: "Approve sUSDfr"});

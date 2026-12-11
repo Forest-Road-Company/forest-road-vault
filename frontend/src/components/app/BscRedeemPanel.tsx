@@ -559,7 +559,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       </div>
       <p className="mt-2 text-[11.5px] text-ink-muted">Each is a ceiling the contract enforces when it completes your request. Your minimum price applies in every case.</p>
     </details>
-    {useSmart && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={setSelectedVenue} disabled={busy} label="BNB Chain exit routes"/> : null}
+    {useSmart && smart ? <SmartRouteComparison ranking={smart.ranking} selectedVenue={selectedVenue} onSelectVenue={v => {setSelectedVenue(v); setError(null);}} disabled={busy} label="BNB Chain exit routes"/> : null}
     {activeCurveQuote ? <dl className="mt-4 space-y-2 border-y border-line py-3 text-[12px]">
       <Row label="Selected venue" value={`BSC Curve Pool (instant, no KYC)`}/>
       <Row label={`Expected ${activeCurveQuote.tokenOutSymbol}`} value={`${formatUnits(activeCurveQuote.expectedOut, activeCurveQuote.tokenOutDecimals)} ${activeCurveQuote.tokenOutSymbol}`}/>
@@ -577,7 +577,7 @@ export function BscRedeemPanel({active, onBusyChange}: {active: boolean; onBusyC
       <Row label="BNB Chain message fee" value={`${formatEther(live.nativeFee)} BNB`}/>
       <Row label="ETH credit for the USDT return (set by the bridge, included)" value={`${formatEther(live.composeValueWei)} ETH`}/>
       <Row label="Quote" value={`${Math.max(0, Math.ceil((live.validUntil! - clockMs) / 1000))}s remaining`}/>
-    </dl> : (quote || smart) ? <p className="mt-3 text-[12px] text-warn">Quote expired or inputs changed. Refresh before sending.</p> : null}
+    </dl> : (quote || (smart && selectedVenue)) ? <p className="mt-3 text-[12px] text-warn">Quote expired or inputs changed. Refresh before sending.</p> : null}
     {live ? <p className="mt-2 text-[11.5px] leading-relaxed text-ink-faint">The redemption value is set when the queue settles your request and can differ from today&apos;s figure, including after credit losses. Settlement can take days or longer. Unused ETH credit is refundable to you on Ethereum.</p> : null}
     {live && creditBand(live) ? <p role="status" className="mt-3 rounded-xl border border-warn p-3 text-[12px] leading-relaxed">This redemption would use more than half of Stargate&apos;s current USDT limit toward BNB Chain ({formatUnits(live.parUsdt, 6)} of {formatUnits(live.returnCredit, 6)} USDT). If the limit is used up when your request settles, completion waits until it recovers, and you can instead take USDfr on Ethereum.</p> : null}
     {live && frozen ? <div role="alert" className="mt-3 rounded-xl border border-warn p-3 text-[12px] leading-relaxed">

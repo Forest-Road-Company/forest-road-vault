@@ -112,7 +112,8 @@ export function healthyChains() {
   bsc.set(b.oft, "enforcedOptions", ENFORCED_LIVE);
   // BP-RC-01: the queue's minimum admission value. BA-E1-04: no reserve loss lock, the reviewed v2 queue implementation.
   eth.set(B.queue, "minRedemptionValue", QUEUE_MINIMUM).set(B.queue, "paused", false);
-  eth.set(REDEEM_FREEZE_READS.reserves, "reserveLossExitsLocked", false);
+  eth.set(B.vault, "paused", false);
+  eth.set(REDEEM_FREEZE_READS.reserves, "reserveLossExitsLocked", false).set(REDEEM_FREEZE_READS.reserves, "requireAccrualFresh", undefined);
   eth.words.set(`${B.queue.toLowerCase()}:${REDEEM_FREEZE_READS.implementationSlot}`, QUEUE_IMPLEMENTATION_WORD);
   bsc.set(b.oft, "quoteOFT", (a: readonly unknown[]) => {const p = a[0] as {amountLD: bigint}; return [{minAmountLD: 0n, maxAmountLD: 10n ** 25n}, [], {amountSentLD: p.amountLD, amountReceivedLD: p.amountLD}];});
   bsc.set(b.oft, "quoteSend", {nativeFee: 3n * 10n ** 15n, lzTokenFee: 0n});
