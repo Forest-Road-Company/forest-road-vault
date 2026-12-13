@@ -42,7 +42,7 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV remediation release live on Ethereum mainnet (updated 10 December 2026).** Commit `ee9b228a`
+**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 13 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-14`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
@@ -56,7 +56,15 @@ and **Stage 2 governance proposal `0x9392f41bd0ea00e3190576a76a2fce93262323cf4b1
 executed on 6 December 2026 at 05:35:59 UTC** at block `26,569,101`
 ([execution tx](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
 upgrading all 11 core UUPS proxies, activating `ConservativeExitImpairmentSource` (`0x4385…e8CC`),
-and closing `LMV-09`, `LMV-14`, and `LMV-18` on live Ethereum mainnet proxies.
+and closing `LMV-09`, `LMV-14`, and `LMV-18` on live Ethereum mainnet proxies. Subsequent December
+2026 Corrovera engagements cleared the Core Ethereum Keeper Upgrade Wave (`GO_FOR_MERGE`, 6 Dec),
+Website FC11 (`GO_FOR_MERGE`, 7 Dec), Step 0 Option-1 `sUSDfr` (`UNCONDITIONAL GO`, 7 Dec), Mobile
+Track A and cross-chain keepers (`UNCONDITIONAL GO`, 9 Dec), and **Yield Network Vault v5.0 Option A**
+(Corrovera Round-2 **`GO`**, `0 C / 0 H / 0 M / 0 L`, `11/11` closed on `0023e07c`, 13 Dec). On
+**13 December 2026 at 06:36:35 UTC** (block `26,619,580`), timelocked proposals `FRV-30360-01`
+(Corrovera fix-check `0 C / 0 H / 0 M / 0 L`) and `FRV-YN-STEP0-01` executed on Ethereum mainnet,
+upgrading `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, `DefaultManager`, and `sUSDfr`. See
+the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
 
 ## Continuous adversarial testing
 
