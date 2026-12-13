@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 11 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 13 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -24,25 +24,27 @@ alongside non-pausable `SolanaRateSender`), completing Squads v4 Vault applicati
 (`OftStore`/`RateState`) acceptance (following the 2 December native program loader upgrade
 authority handoff), and launching all four Solana keepers in active send mode with verified
 LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`).
-Three post-Stage-2 Ethereum governance proposals are **`Queued`** on-chain via `FRGovernor` ahead of
-conditional execution on **12-13 December 2026**: **`FRV-30360-01`** (US 30/360 accrual, Timelock
-`proposalEta` at **12 December 2026 `09:34:23 UTC`**), **`FRV-YN-STEP0-01`** (`sUSDfr` v4.5
-preparation), and **`FRV-YN-EXEMPT-01`** (`YieldNetworkVault` v4.5 protocol-exemption ahead of
-CREATE2 deployment, with `yn-checkpoint-keeper` live in watch mode and its AWS KMS signer
-provisioned and funded; both YN proposals passed voting on 10 December 2026 and entered the
-mandatory 2-day timelock delay). On 10 December, an off-chain keeper
-gas-optimization rollout also deployed across the Ethereum, Base, BSC, and Solana keeper fleet.
-On 8 December, live `sUSDfr` share price stood at `$1.050157` (`$8,050,249.04` vault assets,
-`15.96%` indicative net APY); detailed collateral, queue, and Morpho breakdown figures below reflect
-the finalized snapshot at block 26,530,474 (20:25 UTC, 30 November 2026, updated for Facility #1's
-full repayment on 7 December): `11,198,150 USDfr` supply, USD 37.88 million Gross Collateral &
-Reserves (`343.22%` of loans), `0.00%` net default rate, and the Morpho USDC/sUSDfr market live with
-`50,009.87 USDC` lent and `7,763.27 USDC` available liquidity. On **11 December 2026**, **BNB Smart
-Chain** opened live on `forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool
-(`0x0926…27ec`), cross-chain Buy, 1:1 Primary Mint, 1:1 Redeem, and Morpho Blue USDT Lending
-active (BNB Chain Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base,
-Solana, and `/yn` website switches remain held OFF pending final web sign-off and 12-13 December
-governance execution. The
+On **13 December 2026 at `06:36:35 UTC`** (block `26,619,580`, tx `0xcbbf4b7d...5e97`), all three
+post-Stage-2 Ethereum governance proposals executed atomically on mainnet: **`FRV-30360-01`** (US
+30/360 period-exact linearized accrual, upgrading `ClaimBridge`, `ReserveManager`, `WaterfallEngine`,
+and `DefaultManager`), **`FRV-YN-STEP0-01`** (upgrading `sUSDfr` to `0x00Be...A3f2` with live
+`accountingIndices()`), and **`FRV-YN-EXEMPT-01`**. Following execution, the BSC 1:1 Primary Mint
+policy was re-pinned to the upgraded `ReserveManager` and `sUSDfr` implementations (`PR #146`), and
+**Yield Network Vault v5.0 Option A** (collar-free one-way 90-day floor with 100% upside
+pass-through) completed **Corrovera Round-2 Re-Audit `GO` (`0 C / 0 H / 0 M / 0 L`, `11/11` prior
+findings closed on `0023e07c`)** and merged onto `main` (`PR #149`, `acfb8fec`), superseding the
+permanently dormant v4.5 vault (`0xfA44...B6d7`, `tvlCapUsdc = 0`).
+On 13 December (block `26,621,773`), recorded backing equaled effective claims at
+`11,306,270.272078 USDfr` with `213,420.467390 USDC` idle and `sUSDfr` at `$1.0524+`; detailed
+collateral, queue, and Morpho breakdown figures below reflect the finalized snapshot at block
+26,530,474 (20:25 UTC, 30 November 2026, updated for Facility #1's full repayment on 7 December):
+`11,198,150 USDfr` supply, USD 37.88 million Gross Collateral & Reserves (`343.22%` of loans),
+`0.00%` net default rate, and the Morpho USDC/sUSDfr market live with `50,009.87 USDC` lent and
+`7,763.27 USDC` available liquidity. On **11 December 2026**, **BNB Smart Chain** opened live on
+`forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool (`0x0926...27ec`), cross-chain Buy,
+1:1 Primary Mint (re-pinned 13 Dec), 1:1 Redeem, and Morpho Blue USDT Lending active (BNB Chain
+Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base, Solana, and `/yn`
+website switches remain held OFF pending final web sign-off and YN v5.0 Option A Day-0 deployment. The
 [transparency dashboard](/transparency) shows protocol figures live, and the
 [deployed-addresses page](/docs/addresses) lists every contract.
 

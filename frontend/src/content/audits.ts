@@ -88,6 +88,273 @@ export type AuditReport = {
 /** Newest first. This is the order the register renders. */
 export const AUDITS: AuditReport[] = [
   {
+    slug: "2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2",
+    file: "audits/2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2.md",
+    title: "Corrovera Round-2 re-audit of Yield Network Vault v5.0 Option A (0023e07c)",
+    eyebrow: "External review",
+    date: "2026-12-13",
+    dateLabel: "13 December 2026",
+    external: true,
+    baseline:
+      "Audited commit 0023e07c8c68035f25abfb5ebad0d3e1bc1fcd23 (tree 2d47d3c807facb9b2f83b5e6c47ed4bd78fde920; merged cleanly onto main in PR #149 acfb8fec); deterministic CREATE2 Math 0x891c...49C1 (19,196 B) and Vault 0xc995...DEd5 (22,980 B)",
+    scope:
+      "Round-2 adversarial delta re-audit of Yield Network Vault v5.0 Option A remediation (4f3ca961 to 0023e07c: 32 files, +1,553/-300, 0 core Solidity contracts modified), covering UserAccount.exitedShortfall18 + activeClaimed18 isolation, unified fail-closed isYnPointsEnabled() and compile-time Option A build locks, force-dynamic SSR on /points and /yn, canonical PointsModule checks, keeper-signer and yn-checkpoint-keeper target repinning to 0xc995...DEd5, and CREATE2 bytecode parity.",
+    method:
+      "Independent Corrovera verification of all 11 prior findings from Corrovera R1 (CRV-YN5-01..06) and the independent second review (M-1, L-1, L-2, L-4, L-6), unmodified R1 Solidity/frontend PoC replay, new R2 multi-cycle stress PoCs (3/3 Solidity, 4/4 frontend), 123/123 Foundry YN unit/invariant/ACL suites (163,840 invariant calls, 0 reverts), Slither (0 genuine H/M), 612/612 contract-ui-sync, 189/189 YN/web Vitest, 59/59 yn-checkpoint-keeper, keeper-signer policy enforcement, Next.js webpack build + secret scan, and 5-lineage ZDR model panel (10/10 calls parsed, 0 new actionable findings). Explicit limit: Corrovera's local live-fork replay returned BLOCKED_TECHNICAL due to an inactive local Alchemy RPC app (HTTP 403); Forest Road independently passed YieldNetworkVaultFork.t.sol (3/3 at post-upgrade block 26,619,800) and a full live mainnet Anvil fork rehearsal (block 26,620,639).",
+    archive: "audit-reports/corrovera-frv-yn-v5-reaudit-r2-0023e07c-2026-12-13/",
+    summary:
+      "Verdict: GO (offline verified; 0 Critical / 0 High / 0 Medium / 0 Low open actionable findings). All 11/11 prior findings from Corrovera R1 and the independent second review are verified CLOSED, with exact CREATE2 parity (Math 0x891c...49C1, Vault 0xc995...DEd5) and only three non-blocking informational/operational notes. Merged onto main (acfb8fec) with /yn held OFF until Phase-1 mainnet deployment.",
+    findings: [
+      {
+        id: "CRV-YN5-R2-NOTE-01",
+        severity: "Informational",
+        title: "Update or unset Railway YN_VAULT_ADDRESS alongside AWS Lambda signer redeploy before lifting tvlCapUsdc",
+        disposition: "Accepted",
+        note: "Operational cutover guardrail: baked directly into the R2 rollout checklist and applied on Railway yn-checkpoint-keeper (cb4e42fb, watching 0xc995...DEd5 in BOT_MODE=watch) ahead of AWS Lambda redeploy and mainnet launch.",
+      },
+      {
+        id: "CRV-YN5-R2-NOTE-02",
+        severity: "Informational",
+        title: "Replace unreachable fallback in yn-checkpoint-keeper config parser with fallback-free helper",
+        disposition: "Deferred",
+        note: "Non-blocking code-hygiene note in yn-checkpoint-keeper/src/config.ts; deferred to post-launch cleanup so audited 0023e07c bytecode and commit state remain unchanged.",
+      },
+      {
+        id: "CRV-YN5-R2-NOTE-03",
+        severity: "Informational",
+        title: "Require non-zero pointsModule() in local Option A dev bootstrap script",
+        disposition: "Deferred",
+        note: "Non-blocking local development script note in contracts/script/BootstrapYieldNetworkLocal.mjs; deferred to post-launch cleanup.",
+      },
+    ],
+  },
+  {
+    slug: "2026-12-13-yield-network-vault-v5-corrovera-delta-r1",
+    file: "audits/2026-12-13-yield-network-vault-v5-corrovera-delta-r1.md",
+    title: "Corrovera Round-1 delta audit and independent review of Yield Network Vault v5.0 Option A (4f3ca961)",
+    eyebrow: "External review",
+    date: "2026-12-13",
+    dateLabel: "13 December 2026",
+    external: true,
+    baseline:
+      "Candidate 4f3ca96121a1e0ffb2e508190dc977862b55d6ec (tree 32126bb0217e0b5e95248ed35ddcadba418a29c5; base 93fb5cac; 29 files, 0 core Solidity contracts modified)",
+    scope:
+      "Round-1 adversarial delta audit (Corrovera Security) plus independent second audit of Yield Network Vault v5.0 Option A (one-way 90-day 14%/13%/12% cumulative floor with 100% upside pass-through, legacy collar removal, Option A pre-exemption launch gates, off-chain points mirror, and keeper compatibility).",
+    method:
+      "Corrovera: 121/121 Foundry target suites (163,840 invariant calls, 0 reverts), 7/7 independent Solidity PoCs, Slither (0 real H/M), 612/612 contract-ui-sync, 126/126 frontend Vitest, CREATE2 parity, and 5-lineage ZDR model panel (19/20 cells observed). Independent second review: 121/121 local + 20/20 live fork suites (block 26,619,727), 48,000-call stateful campaign, 6/6 deliberate library breakages caught, and 515/515 ABI consumer checks.",
+    archive: "audit-reports/corrovera-frv-yn-v5-delta-4f3ca961-2026-12-13/",
+    summary:
+      "Corrovera R1 verdict: CONDITIONAL GO (0 Critical / 0 High / 3 Medium / 3 Low); independent second review: 0 Critical / 0 High / 1 Medium / 7 Low. Core Solidity solvency and collar removal were confirmed sound; all 11 actionable findings were remediated in 0023e07c and independently verified 11/11 CLOSED in Corrovera Round-2 (GO).",
+    findings: [
+      {
+        id: "CRV-YN5-01",
+        severity: "Medium",
+        title: "YN_POINTS_ENABLED defaulted ON when omitted and parsed inconsistently across routes and build gates",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c via unified fail-closed isYnPointsEnabled() in frontend/src/lib/ynPointsFlag.server.ts, next.config.ts validation, and bidirectional Phase-1/Phase-2 manifest gating; verified CLOSED in Corrovera R2 (PoC-OA-1..3 flipped closed).",
+      },
+      {
+        id: "CRV-YN5-02",
+        severity: "Medium",
+        title: "Static prerendering on /points and /yn could bake build-time YN_POINTS_ENABLED state",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c via export const dynamic = 'force-dynamic' on /points and /yn; Next.js 16.4.6 webpack build verified both dynamic (ƒ /points, ƒ /yn) in Corrovera R2.",
+      },
+      {
+        id: "CRV-YN5-03",
+        severity: "Medium",
+        title: "Pre-Day-90 full exit followed by re-deposit before claiming could relock or net away Cycle-1 shortfall",
+        disposition: "Remediated",
+        note: "Also identified as L-1 in independent review. Closed in 0023e07c by isolating crystallized exit shortfalls in tail-appended UserAccount.exitedShortfall18 + activeClaimed18 (unchanged 11-tuple users() ABI); verified CLOSED in Corrovera R2 (R1 P7 flipped closed; R2-P1/P2/P3 PASS).",
+      },
+      {
+        id: "IND-YN5-M1",
+        severity: "Medium",
+        title: "keeper-signer and yn-checkpoint-keeper default targets remained pinned to dormant v4.5 vault",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c by repinning keeper-signer/src/policy.ts, yn-checkpoint-keeper/src/config.ts, and tests to deterministic v5.0 CREATE2 address 0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "CRV-YN5-04",
+        severity: "Low",
+        title: "verifyPointsCleanAt skipped zero pointsModule() without asserting canonical deployment.points inclusion",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c in tools/lib/yn-manifest-gate.mjs enforcing canonical non-zero deployment.points matching live sUSDfr/USDfr.pointsModule() at both latest and finalized; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "CRV-YN5-05",
+        severity: "Low",
+        title: "Phase-1 preExemptionLaunch gate was build-time only and did not lock runtime YN_POINTS_ENABLED flips",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c via compile-time YN_PRE_EXEMPTION_BUILD and BAKED_YN_VAULT_DISABLED fail-closed locks; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "CRV-YN5-06",
+        severity: "Low",
+        title: "PointsDashboard mounted YnVaultPointsCard unconditionally during Days 0-5 and local bootstrap omitted Option A",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c by gating <YnVaultPointsCard /> on ynPointsEnabled and adding --option-a / --option-a-phase1 flows to BootstrapYieldNetworkLocal.mjs; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "IND-YN5-L2",
+        severity: "Low",
+        title: "Public leaderboard could rank vault address if live build omitted NEXT_PUBLIC_YN_VAULT_ADDRESS during Option A window",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c by unconditionally quarantining CANONICAL_YN_V5_VAULT_ADDRESS (0xc995...DEd5) in leaderboardVenues() on mainnet; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "IND-YN5-L4",
+        severity: "Low",
+        title: "Build-gate branches and CREATE2 preview script lacked automated repository test coverage",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c by extracting tools/lib/yn-manifest-gate.mjs, adding mock-RPC tests (tools/test/yn-manifest-gate.test.mjs), and committing tools/yn-v5-create2-preview.mjs; verified CLOSED in Corrovera R2.",
+      },
+      {
+        id: "IND-YN5-L6",
+        severity: "Low",
+        title: "Tracked partner vault spec still described superseded v4.5 collar mechanics",
+        disposition: "Remediated",
+        note: "Closed in 0023e07c via docs/remediation/YIELD_NETWORK_VAULT_V5_OPERATIONS_AND_SPEC.md superseding the v4.5 specification; verified CLOSED in Corrovera R2.",
+      },
+    ],
+  },
+  {
+    slug: "2026-12-09-tier234-mobile-keepers-corrovera-fixcheck",
+    file: "audits/2026-12-09-tier234-mobile-keepers-corrovera-fixcheck.md",
+    title: "Corrovera fix-check across Mobile Track A, cross-chain keepers, publisher, and YN keeper",
+    eyebrow: "External review",
+    date: "2026-12-09",
+    dateLabel: "9 December 2026",
+    external: true,
+    baseline:
+      "Mobile Track A e1bc76a3; Keepers & Publisher c75c3cb7; yn-checkpoint-keeper cb5d8bf5 -> cac281ac (all merged onto main in PRs #127-#135)",
+    scope:
+      "Corrovera Fix-Check re-verification across Tier 3 Mobile PWA/Native/API Track A (MOB-FC8-01..06), Tier 4 Base/Solana keepers and public repository publisher (BRE-01..03, PUB-01, SOL-01), and Tier 2 yn-checkpoint-keeper (YNK-01..07 and YNK-FC2-01..03).",
+    method:
+      "594/594 automated tests, 9/9 live pinned Base/Ethereum fork suites, 15/15 5-lineage ZDR model panel evaluations, and 10/10 inverted Corrovera PoCs on yn-checkpoint-keeper.",
+    archive: "audit-reports/corrovera-frv-tier234-fixcheck-2026-12-09/",
+    summary:
+      "Verdict: UNCONDITIONAL GO on Mobile Track A (e1bc76a3, 0C/0H/0M) and Keepers & Publisher (c75c3cb7, 0C/0H/0M); all 3 yn-checkpoint-keeper Fix-Check residuals (YNK-FC2-01..03) closed at cac281ac (59/59 unit tests, 10/10 inverted PoCs PASS). All fixes merged onto main and deployed live.",
+    findings: [
+      {
+        id: "MOB-FC8-01..06",
+        severity: "High",
+        title: "Six Mobile Track A findings across quote rail allowlisting, compliance edge handling, and API guards",
+        disposition: "Remediated",
+        note: "All 6/6 findings closed at e1bc76a3 and verified UNCONDITIONAL GO (0C/0H/0M, 165/165 workspace tests + 7/7 dual-fork E2E); merged and deployed live on app.forestroadvault.com and mobile-api.",
+      },
+      {
+        id: "BRE-01..03-PUB-01-SOL-01",
+        severity: "Medium",
+        title: "Five findings across base-redeem-executor, publish-public-repo ref/submodule validation, and Solana rollback handling",
+        disposition: "Remediated",
+        note: "All 5/5 findings closed at c75c3cb7 and verified UNCONDITIONAL GO (0C/0H/0M, 373/373 tests + pinned Base fork probe); merged and deployed live.",
+      },
+      {
+        id: "YNK-FC2-01..03",
+        severity: "High",
+        title: "Three yn-checkpoint-keeper Fix-Check residuals (bounded scan completion/deadline, ceiling-probe backoff reset, fallback RPC lag guard)",
+        disposition: "Remediated",
+        note: "All 3 residuals closed at cac281ac alongside YNK-01..07 (59/59 unit tests, 10/10 inverted Corrovera PoCs PASS, remote-signer.ts byte-identical); merged onto main and live on Railway with persistent /data volume.",
+      },
+    ],
+  },
+  {
+    slug: "2026-12-07-yield-network-vault-v45-step0-corrovera-fixcheck5",
+    file: "audits/2026-12-07-yield-network-vault-v45-step0-corrovera-fixcheck5.md",
+    title: "Corrovera Fix-Check #5 of Yield Network Vault v4.5 and Step 0 Option-1 sUSDfr (6a738602)",
+    eyebrow: "External review",
+    date: "2026-12-07",
+    dateLabel: "7 December 2026",
+    external: true,
+    baseline:
+      "Code commit 6a738602662b06e02e6bd40d0c8d55ab6e0c92d3 (tree 346e9e94fa8fe4472ffc3e2d3d4ce8284553bdd5); live post-Stage-2 fork pin block 26,576,475",
+    scope:
+      "Step 0 Option-1 sUSDfr accountingIndices() upgrade (FRV-YN-STEP0-01) and YieldNetworkVault v4.5 partner wrapper plus frontend hooks after Fix-Check #1 through #4 remediation cycles.",
+    method:
+      "106/106 local YN Foundry tests (163,840 invariant calls, 0 reverts), 1,171/1,171 core regression tests, 20/20 live post-Stage-2 mainnet fork tests, 229/229 killed mutations, 2,908/2,908 Vitest tests, Slither (0 actionable H/M), and full storage-layout/EIP-170/public-mirror gates.",
+    archive: "docs/remediation/yield-network-vault-v45-corrovera-fixcheck5-20261207/",
+    summary:
+      "Verdict: UNCONDITIONAL GO (0 Critical / 0 High / 0 Medium). Step 0 Option-1 sUSDfr (FRV-YN-STEP0-01) executed live on Ethereum mainnet on 13 December 2026 (0x00Be...A3f2, block 26,619,580); the v4.5 vault (0xfA44...B6d7) was kept permanently dormant at tvlCapUsdc = 0 and superseded by Yield Network Vault v5.0 Option A.",
+    findings: [
+      {
+        id: "CRV-YN43-FE-01",
+        severity: "Low",
+        title: "Frontend write-flow pending state release timing across query invalidation",
+        disposition: "Remediated",
+        note: "Closed in 6a738602 in useWriteFlow.ts (41/41 useWriteFlow tests PASS) and verified UNCONDITIONAL GO in Fix-Check #5.",
+      },
+      {
+        id: "CRV-YN42-05-06",
+        severity: "Low",
+        title: "Late finalization grace boundary (> endsAt + 24s) and same-interval performing yield masking Layer-3 burn",
+        disposition: "Accepted",
+        note: "Owner-accepted operational residuals mitigated by yn-checkpoint-keeper automated daily and Day-90 T-60s / T-12s / finalization checkpoints; carried forward unchanged into v5.0.",
+      },
+    ],
+  },
+  {
+    slug: "2026-12-06-core-keepers-and-web-corrovera-fixchecks",
+    file: "audits/2026-12-06-core-keepers-and-web-corrovera-fixchecks.md",
+    title: "Corrovera Fix-Check #3 (Core Ethereum Keepers) and Website FC11",
+    eyebrow: "External review",
+    date: "2026-12-06",
+    dateLabel: "6 December 2026",
+    external: true,
+    baseline:
+      "Core Ethereum Keeper Upgrade Wave PRs #78-#80 (f02732a8); Website Security PR #101 + CRV-FC11-04",
+    scope:
+      "Core Ethereum off-chain keeper fleet (mtm-keeper A & B, queue-keeper, liquidation-bot, activity-keeper, mtm-feed) Multicall3 pinned reads, distinct-origin secondary RPC failover, and transient MTM risk-scan latch; plus forestroadvault.com Next.js application, /api/rpc Stage-2 allowlist, CSP, and dependency audit gate.",
+    method:
+      "Independent Corrovera Fix-Check #3 verification (1,794/1,794 keeper tests PASS, 0 open / 0 new) and Website Fix-Check #11 verification (including npm-audit-gate 14/14 PASS and bundle secret scans).",
+    archive: "docs/remediation/core-keepers-wave-fixcheck3-20261206/",
+    summary:
+      "Verdict: GO_FOR_MERGE (0 Critical / 0 High / 0 Medium) on both the Core Ethereum Keeper Upgrade Wave (live across all core Ethereum Railway keepers since 6 December 2026) and Website FC11 (live on forestroadvault.com).",
+    findings: [
+      {
+        id: "CRV-CKW-FC2-01",
+        severity: "Medium",
+        title: "Core Ethereum keeper upgrade wave Fix-Check #2 residual",
+        disposition: "Remediated",
+        note: "Closed in PR #78 (f02732a8), verified 0 open / 0 new in Fix-Check #3 (GO_FOR_MERGE), and rolled out live on 6 December 2026.",
+      },
+      {
+        id: "CRV-FC11-04",
+        severity: "Low",
+        title: "Shipped npm-audit-gate test alignment with dated dependency exception window",
+        disposition: "Remediated",
+        note: "Closed on main (14/14 npm-audit-gate tests PASS) and verified GO_FOR_MERGE in Website FC11.",
+      },
+    ],
+  },
+  {
+    slug: "2026-12-01-thirty-360-accrual-corrovera-fixcheck",
+    file: "audits/2026-12-01-thirty-360-accrual-corrovera-fixcheck.md",
+    title: "Corrovera delta and fix-check review of US 30/360 period-exact linearized accrual (3dce20a2 / 87d83c96)",
+    eyebrow: "External review",
+    date: "2026-12-01",
+    dateLabel: "1 December 2026",
+    external: true,
+    baseline:
+      "Audited commits 3dce20a2 and 87d83c96 (merged cleanly onto main in PR #148 b3cfcc99; executed live on Ethereum mainnet 13 December 2026 via FRV-30360-01 at block 26,619,580)",
+    scope:
+      "Period-exact linearized US 30/360 continuous accrual upgrade across ClaimBridge, ReserveManager, WaterfallEngine, DefaultManager, CivilDate30360, and accrual/origination libraries.",
+    method:
+      "Corrovera delta review and fix-check verification (371/371 US 30/360 and accrual Foundry tests across 27 suites with 1,024 fuzz runs, storage-layout and compiled-layout verification across 67 structs / 27 ERC-7201 slots, EIP-170 size checks across 60 contracts, and cryptographic origination tool-identity provenance).",
+    archive: "docs/remediation/thirty360-accrual-corrovera-20261201/",
+    summary:
+      "Verdict: 0 Critical / 0 High / 0 Medium / 0 Low after CORR-30360-01 remediation (87d83c96). Executed atomically on live Ethereum mainnet on 13 December 2026 (block 26,619,580, tx 0xcbbf4b7d...5e97) via FRV-30360-01 and merged onto main (PR #148).",
+    findings: [
+      {
+        id: "CORR-30360-01",
+        severity: "Low",
+        title: "US 30/360 accrual delta review fix-check item",
+        disposition: "Remediated",
+        note: "Closed in 87d83c96 (0C/0H/0M/0L), merged onto main in PR #148 (b3cfcc99), and activated on live Ethereum mainnet proxies via FRV-30360-01 on 13 December 2026.",
+      },
+    ],
+  },
+  {
     slug: "2026-11-24-lmv-protocol-delta-reaudit-corrovera",
     file: "audits/2026-11-24-lmv-protocol-delta-reaudit-corrovera.md",
     title: "Corrovera re-audit of the LMV protocol remediation candidate (ee9b228a)",

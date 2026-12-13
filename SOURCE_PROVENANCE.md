@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 Audit Register & Live Deployment Status Sync (`11` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `audit-reports/README.md`, `frontend/src/content/audits.ts`, `frontend/src/content/docs/{security,status}.md`, and `6` December 2026 `frontend/src/content/docs/audits/2026-12-*.md` reports (`11` files) | `56385d60e5c72df1f3ab207b52baa184d36571d9` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `0` transformations). Publishes all six December 2026 external Corrovera reviews on `/docs/audit` (US 30/360 accrual fix-check, Core Ethereum Keeper Upgrade Wave FC3 & Website FC11, Yield Network Vault v4.5 + Step 0 Option-1 FC5, Tier 2-4 Mobile/Keepers/Publisher Fix-Check, Yield Network Vault v5.0 Option A R1 delta + independent review, and Corrovera Round-2 GO `0C/0H/0M/0L` `11/11` closed on `0023e07c`) and refreshes 13 December mainnet governance status (`FRV-30360-01` & `FRV-YN-STEP0-01` executed at block `26,619,580`). Private `docs/operations/OPERATIONS_MANUAL.md` and `CURRENT_UNAUDITED_SOURCE_HASHES.sha256` remain withheld (`0` leaks). |
+
 ## 13 December 2026 Yield Network Vault v5.0 Option A Sync (`33` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

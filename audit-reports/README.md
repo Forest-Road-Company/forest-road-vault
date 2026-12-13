@@ -21,17 +21,31 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
 - **23 November 2026:** Corrovera Security LMV protocol delta audit (`58e651f1`).
 - **24 November 2026:** Corrovera Security independent delta re-audit **`PASS`** (`ee9b228a`,
   paired with `66/66` green hosted CI `Security gates` Run #753).
-- **1 December 2026:** Corrovera Security US 30/360 accrual fix-check (`0 C / 0 H / 0 M / 0 L`,
-  queued in Ethereum governance as `FRV-30360-01`).
+- **1 December 2026:** Corrovera Security US 30/360 accrual delta & fix-check (`3dce20a2` /
+  `87d83c96`, `0 C / 0 H / 0 M / 0 L`, closing `CORR-30360-01`; executed live on Ethereum mainnet
+  on 13 December 2026 via `FRV-30360-01`, block `26,619,580`, and merged in PR #148 `b3cfcc99`).
 - **6 December 2026:** **LMV Stage 2 executed on Ethereum mainnet** (block `26,569,101`, tx
   `0xdd4b...00f3`), upgrading all 11 core UUPS proxies to audited `ee9b228a`, activating
   `ConservativeExitImpairmentSource` (`0x4385...e8CC`), and **remediating `LMV-09`, `LMV-14`, and
   `LMV-18` on live Ethereum mainnet proxies**. Same day: Corrovera Security Core Ethereum Keeper
   Upgrade Wave Fix-Check #3 issued **`GO_FOR_MERGE`** (`0 C / 0 H / 0 M`).
 - **7 December 2026:** Corrovera Security Yield Network Vault v4.5 + Step 0 Option-1 Fix-Check #5
-  issued **`UNCONDITIONAL GO`** (`6a738602`), and Website FC11 issued **`GO_FOR_MERGE`**.
+  issued **`UNCONDITIONAL GO`** (`6a738602`, `0 C / 0 H / 0 M`; `FRV-YN-STEP0-01` executed on live
+  Ethereum mainnet 13 December 2026 upgrading `sUSDfr` to `0x00Be...A3f2`), and Website FC11 issued
+  **`GO_FOR_MERGE`**.
+- **9 December 2026:** Corrovera Security Tier 2-4 Fix-Check issued **`UNCONDITIONAL GO`** on
+  Mobile Track A (`e1bc76a3`, `6/6` `MOB-FC8-01..06` closed) and Keepers & Publisher (`c75c3cb7`,
+  `5/5` `BRE-01..03`, `PUB-01`, `SOL-01` closed), with `yn-checkpoint-keeper` (`YNK-01..07` +
+  `YNK-FC2-01..03`) closed at `cac281ac` (`59/59` tests, `10/10` inverted PoCs).
+- **13 December 2026:** **Yield Network Vault v5.0 Option A** (collar-free one-way 90-day floor +
+  100% upside pass-through) underwent Corrovera Round-1 Adversarial Delta Audit (`4f3ca961`,
+  `CONDITIONAL GO`, `0 C / 0 H / 3 M / 3 L`) plus an independent second review (`0 C / 0 H / 1 M /
+  7 L`), followed by **Corrovera Round-2 Re-Audit `GO`** (`0023e07c`, **`0 C / 0 H / 0 M / 0 L`**,
+  **`11/11` prior findings verified CLOSED**, 5/5 ZDR model lineages 0 new actionable findings;
+  merged onto `main` in PR #149 `acfb8fec`, paired with live mainnet fork tests at block
+  `26,619,800` and full end-to-end Anvil fork rehearsal at block `26,620,639`).
 
-### Current Open-Finding Status (10 December 2026)
+### Current Open-Finding Status (13 December 2026)
 
 - **`LMV-09`, `LMV-14`, and `LMV-18`:** Remediated on live Ethereum mainnet proxies via Stage 2 on
   6 December 2026 (block `26,569,101`, tx `0xdd4b...00f3`).
@@ -40,6 +54,9 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   25 November 2026 and upgraded on 6 December with batched scans and secondary RPC failover; the
   item is retained **Open** in the register pending independent Corrovera confirmation and live
   liquidation execution.
+- **Yield Network Vault v5.0 Option A:** `0` open Critical/High/Medium/Low findings following
+  Corrovera Round-2 `GO` (`0023e07c` / `acfb8fec`); earlier deployed v4.5 vault (`0xfA44...B6d7`)
+  is kept permanently dormant (`tvlCapUsdc = 0`) unused.
 
 Raw working archives and reproduction recipes for unremediated/live mechanisms remain withheld
 under Forest Road's responsible disclosure policy ([SECURITY.md](../SECURITY.md)).
