@@ -4,4 +4,4 @@
  * in the manifest's own reviewed commit, together with the manifest; tools/bsc-deployment-manifest.test.mjs requires
  * it to equal the committed manifest's bytes.
  */
-export const BSC_MAINNET_MANIFEST_SHA256 = "b84fc5d33869db5c216980f6ced0801199156caa5df48b5568cc2b16de2809ac";
+export const BSC_MAINNET_MANIFEST_SHA256 = "54ab37cd89e7958195dc5852e342b510f2937ae25213fc19eb307955dc75a770";
