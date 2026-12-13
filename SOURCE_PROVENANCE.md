@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 BSC Primary Mint Manifest Pin Sync (`tools/lib/bsc-manifest-pin.mjs`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `tools/lib/bsc-manifest-pin.mjs` (`1` file) | `ab76718e476418561ec42af2e2db717403a22450` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,117` allowlisted blobs scanned, `0` transformations). Updates `BSC_MAINNET_MANIFEST_SHA256` to `54ab37cd89e7958195dc5852e342b510f2937ae25213fc19eb307955dc75a770` after re-pinning the BSC 1:1 Primary Mint policy at finalized Ethereum block `26,619,599` and finalized BSC block `139,061,606` following execution of `FRV-30360-01` (`ReserveManager` -> `0x7bcc2b5fCedc174e1E91cC4157F7e1b453841477`) and `FRV-YN-STEP0-01` (`sUSDfr` -> `0x00Be96041b13eceCFf0D9399E5FC2B64C759A3f2`; `policyHash`: `0xacae04861399977c252b46d0f8b5684e26133a0589def0441d9e320d1f05b453`). Private `bsc-bridge/`, deployment manifests, and operational scripts remain withheld (`4,487` blocked paths, `0` leaks). |
+
 ## 11 December 2026 BSC Pre-Announcement Hardening & Docs Sync (`30` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |
