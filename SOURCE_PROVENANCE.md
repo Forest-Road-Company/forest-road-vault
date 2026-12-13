@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 Quarterly Equity-Carry Vault (`frQQQ` / `frSPY`) & `BestExecutionRouter` Sync (`21` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `ADR/0049-quarterly-equity-carry-vault.md`, `ADR/README.md`, `contracts/src/structured/**` (`14` files), `contracts/storage-layout.json`, `contracts/test/storage/StorageLayoutProbes.sol`, `contracts/test/structured/{BestExecutionRouter,EquityCarryOracle}.t.sol` (`2` files), `docs/threat-model.md` (`21` files total) | `792935d038c586f1d8155028566372f51a35f3c7` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,144` allowlisted blobs scanned, `0` transformations). Synchronizes the standalone Quarterly Equity-Carry Vault stack (`EquityCarryVault`, `EquityCarryVaultMath`, `EquityCarryVaultLogic`, `EquityCarryVaultRedeemLib`, `EquityCarryOracle`, `BestExecutionRouter`, execution routes `PrimarySUSDfrMintRoute`, `DexSUSDfrSwapRoute`, `DexTargetSwapRoute`, `AtomicDvPRoute`, `ERC4626TargetRoute`, and narrow interfaces, Corrovera Fix-Check #2 unconditional GO `49ef05fc`, `36/36` cumulative findings closed, undeployed pre-launch candidate; zero live core V2 contracts modified). Private deployment scripts (`DeployEquityCarryVault.s.sol`), tests importing withheld deployment scripts, and internal QA tooling remain withheld (`4,499` blocked paths, `0` leaks). |
+
 ## 13 December 2026 Audit Register & Live Deployment Status Sync (`11` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

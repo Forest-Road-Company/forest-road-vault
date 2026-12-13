@@ -68,6 +68,7 @@ added tomorrow reds this document rather than quietly escaping the model.
 | `SETTLEMENT_KEEPER_ROLE` | keeper EOA | drives redemption-queue settlement. Capture is a LIVENESS risk only: it cannot change who is owed, and the queue is reconstructable from events. |
 | `COMPLIANCE_ADMIN_ROLE` | compliance ops | maintains the `ComplianceRegistry` allowlist. Capture blocks minting for honest users and admits unscreened ones; it moves no value directly. |
 | `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` v5.0 only, undeployed) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
+| `OPERATOR_ROLE` | Forest Road Operations Safe (`EquityCarryVault`, pre-deployment candidate) | settles deposit/redemption epochs, executes staged JIT TWAP buy tranches (`deployTargetTranche`) and Morpho deleveraging within hard on-chain LTV/slippage/oracle-collar ceilings, and performs downward-only tracked-balance clamping (`syncTrackedBalances`); cannot redirect user funds, sweep donations, adopt upward rebases, exceed hard LTV/fee ceilings, or bypass oracle collars or sanctions checks. |
 
 ### 2.2 Modules not covered by the component sections below
 
@@ -136,6 +137,45 @@ added tomorrow reds this document rather than quietly escaping the model.
   cumulative floor from Sylva's isolated USDC escrow while passing through 100% of all `sUSDfr`
   yield above the floor to depositors; undeployed, pending delta audit and new protocol-exemption
   governance). Owns no storage or authority; host retains all role, pause, and reentrancy boundaries.
+- Quarterly Equity-Carry Vault stack (`EquityCarryVault`, linked delegatecall libraries
+  `EquityCarryVaultMath`, `EquityCarryVaultLogic`, and `EquityCarryVaultRedeemLib`, oracle
+  `EquityCarryOracle`, router `BestExecutionRouter`, and execution routes `PrimarySUSDfrMintRoute`,
+  `DexSUSDfrSwapRoute`, `DexTargetSwapRoute`, `AtomicDvPRoute`, and `ERC4626TargetRoute`, together
+  with their narrow interfaces `IEquityCarryOracle`, `IEquityCarryVaultEventsErrors`,
+  `ISUSDfrRoute`, `ITargetAssetRoute`, `IDexSwapAdapter`, `IAggregatorV3`, `IMorphoBlue`,
+  `IMorphoIrm`, `IMorphoOracle`, `IExitOracleWithModules`, `IReserveExitLock`, `IPausableToken`,
+  `IRedeemPausableCheck`, and `IRedeemReserveOperationalCheck`) - standalone structured wrapper
+  (pre-deployment candidate, zero modifications to live V2 core contracts) that pairs `sUSDfr`
+  Morpho Blue collateral with leveraged equity/yield target exposure on quarterly epochs. All
+  mutable state uses ERC-7201 namespaces (`EquityCarryVaultMath`, `EquityCarryOracle`,
+  `BestExecutionRouter`, `AtomicDvPRoute`); all routes restrict execution to their immutable
+  `authorizedCaller` (`BestExecutionRouter`); `BestExecutionRouter` caps quote probes at `2,500,000`
+  gas and `64` return bytes with canonical bool validation (`_safeStaticQuote`), allows
+  `GUARDIAN_ROLE` to deactivate faulty/over-quoting routes immediately without governance timelock
+  delay while restricting route addition/replacement/re-activation and `rescueStrayToken` to
+  `DEFAULT_ADMIN_ROLE`; `EquityCarryOracle` is admin-governed via `setFeedConfig` with mandatory
+  dual-source mainnet deployment, automatic secondary failover, and bounded emergency weekend
+  deleverage floor (`emergencyTargetToUsdcMin`), while `EquityCarryVault` enforces a 2-day timelock
+  (`proposeOracle`/`executeOracle`/`cancelOracleProposal`) for full oracle contract replacement.
+  Active NAV tracks vault-owned non-USDC balances (`trackedPositions`) capped by live balances so
+  unsolicited direct token or Morpho collateral donations cannot freeze redemption finalization,
+  inflate Morpho borrowing, or dilute share accounting; `syncTrackedBalances` (`OPERATOR_ROLE`,
+  callable in both `Open` and `Unwinding` epochs) is strictly downward-only while
+  `adoptTargetRebase`, `sweepUntrackedDonation`, and standalone `crystallizeFees` require
+  `DEFAULT_ADMIN_ROLE` (preventing permissionless spot-peak performance-fee harvesting). Every
+  single-route and split trade entrypoint enforces both the hard on-chain oracle collar and an
+  explicit caller minimum-output floor, indebted `withdrawMorphoCollateral` caps at `maxOpenLtvBps`
+  (`<= 75%`, preserving an `>= 11` percentage point buffer below Morpho's `86%` LLTV during queue
+  settlement), and partial redemptions may finalize once idle USDC covers the payout while full
+  100% exits require zero open queue positions. Capture of `OPERATOR_ROLE` or `GUARDIAN_ROLE` is
+  bounded by immutable oracle collars, route drift checks, hard LTV/fee ceilings, and
+  `ComplianceRegistry` sanctions/allowlist gates; pending deposits of a later-sanctioned account
+  remain frozen under OFAC semantics (neither claimable nor transferable to any sanctioned wallet).
+  `DEFAULT_ADMIN_ROLE` across `EquityCarryVault`, `EquityCarryOracle`, `BestExecutionRouter`, and
+  `AtomicDvPRoute` is assigned to the 48-hour `ForestRoadTimelock` in production. Capture of
+  `DEFAULT_ADMIN_ROLE` can register or replace routes, rotate fee/LTV parameters within hard
+  ceilings, adopt exact target rebases, update feed config, or queue an oracle rotation after the
+  2-day delay.
 - `BorrowerPayoutLib` (added 2026-09-22) is the borrower-payout allowlist. Principal may leave
   the reserve only for a destination where `ComplianceRegistry.isFundingRecipientAllowed` is
   true: approved by `DEFAULT_ADMIN_ROLE`, the timelock, and not jurisdiction-blocked. The
