@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 Yield Network Vault v5.0 Option A Phase-1 Manifest Pin Sync (`tools/frontend-env-from-manifest.mjs`)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `tools/frontend-env-from-manifest.mjs` (`1` file) | `61dca80c5250b8bec16fe35debc603f51bed1f8e` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,144` allowlisted blobs scanned, `0` transformations). Pins `YN_APPROVED_MANIFEST_SHA256` to `3c2e06924bdd29bc6a4be942e2886d807c7f228b1f56e0c927f9752183fef0ca` matching the live Ethereum mainnet YieldNetworkVault v5.0 Option A Phase-1 deployment (`vault: 0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5`, `math: 0x891cEabBba99068a56c4214E0aeD3499D60e49C1`, `deployedAtBlock: 26622821`, `preExemptionLaunch: true`). Private `contracts/deployments/1-yield-network-vault-mainnet.json` and `CURRENT_UNAUDITED_SOURCE_HASHES.sha256` remain withheld (`4,500` blocked paths, `0` leaks). |
+
 ## 13 December 2026 Audit Register & Live Deployment Status Sync (`11` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |
