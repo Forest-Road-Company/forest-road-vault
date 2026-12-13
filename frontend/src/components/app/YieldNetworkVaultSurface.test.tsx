@@ -218,11 +218,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([10_000n * 10n ** 24n, 10_500n * 10n ** 18n, 10_500n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([10_000n * 10n ** 24n, 10_500n * 10n ** 18n, 10_500n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([500n * 10n ** 6n, 0n, 0n, 0n, false]),
             ok(true),
             ok(4n),
-            ok([10_000n * 10n ** 24n, 0n, 10_000n * 10n ** 24n, 0n, 0n, 500n * 10n ** 6n, false]),
+            ok([10_000n * 10n ** 24n, 0n, 500n * 10n ** 6n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -323,11 +323,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([10_000n * 10n ** 24n, 10_500n * 10n ** 18n, 10_500n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([10_000n * 10n ** 24n, 10_500n * 10n ** 18n, 10_500n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([10_000n * 10n ** 24n, 0n, 10_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+            ok([10_000n * 10n ** 24n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -373,11 +373,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, true]),
             ok(false),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -394,10 +394,8 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     expect(maxBtn.disabled).toBe(true);
   });
 
-  it("sets Withdraw MAX to netWithdrawableShares excluding pending above-fixed surplus delta", () => {
-    const gross = 10_000n * 10n ** 24n;
-    const surplus = 250n * 10n ** 24n;
-    const net = gross - surplus;
+  it("v5.0 one-way floor: displays Above-Floor Yield Kept (+$262.00), shows Upside Kept in estimator, and withdraws 100% of activeShares on MAX with zero skimming", () => {
+    const active = 10_000n * 10n ** 24n;
     mockReadsHandler = (arg) => {
       const fns = (arg.contracts ?? []).map((c) => c.functionName);
       if (fns.includes("tvlCapUsdc")) {
@@ -425,11 +423,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([gross, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 100n * 10n ** 18n, 362n * 10n ** 18n, 0n, 0n, 0n, true, false]),
+            ok([active, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 100n * 10n ** 18n, 362n * 10n ** 18n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([gross, surplus, net, 262n * 10n ** 18n, 0n, 0n, false]),
+            ok([active, 262n * 10n ** 18n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -441,24 +439,148 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     };
 
     render(<YieldNetworkVaultSurface />);
-    expect(screen.getByText("$262.00")).toBeTruthy();
+    expect(screen.getByText("+$262.00")).toBeTruthy();
+
+    // Check Tab 2: Above-Floor Yield Kept card & upside estimator (16.5% APR -> Upside Kept, never Retained!)
+    fireEvent.click(screen.getByRole("tab", {name: /2\. 90-Day Floor/i}));
+    expect(screen.getByText("Above-Floor Yield Kept")).toBeTruthy();
+    expect(screen.getByText("+$262.00")).toBeTruthy();
+    expect(screen.getByText(/vs\. Floor \(Nets Cumulatively\)/i)).toBeTruthy();
+    const aprInput = screen.getByLabelText(/Assumed sUSDfr Net APR/i) as HTMLInputElement;
+    // In the 12%–14% band (13.0% APR), per-tier rows show signed "vs floor" variance (never settled payouts)
+    fireEvent.change(aprInput, {target: {value: "13.0"}});
+    expect(screen.getByText(/^-\$\d[\d,]*\.\d{2} vs floor$/)).toBeTruthy();
+    expect(screen.getByText(/^\+\$\d[\d,]*\.\d{2} vs floor$/)).toBeTruthy();
+    expect(screen.queryByText(/\+\$0\.00/i)).toBeNull();
+    // 16.5% APR -> positive Cumulative Total "+$X Upside Kept" and zero "Retained"
+    fireEvent.change(aprInput, {target: {value: "16.5"}});
+    expect(screen.getAllByText(/^\+\$\d[\d,]*\.\d{2} Upside Kept$/).length).toBe(1);
+    expect(screen.queryByText(/Retained/i)).toBeNull();
+
+    // Tab 3: MAX withdraws 100% of activeShares (10000) with zero surplus skimming!
     fireEvent.click(screen.getByRole("tab", {name: /3\. Withdraw/i}));
     fireEvent.click(screen.getByRole("button", {name: "MAX"}));
     const input = screen.getByLabelText(/sUSDfr Shares to Queue for Withdrawal/i) as HTMLInputElement;
-    expect(input.value).toBe("9750");
+    expect(input.value).toBe("10000");
 
     // Clicking MAX + acknowledging + submitting MUST invoke atomic requestWithdrawAll with 0.50% slippage bound ([HIGH-01])
-    // AND survive live background poll drift in netWithdrawableShares (both -10 wei and +10 wei) without locking the button!
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", {name: /Queue Full Withdrawal \(100%\)/i}));
     expect(mockRun).toHaveBeenCalledTimes(1);
     expect(mockRun.mock.calls[0][0].functionName).toBe("requestWithdrawAll");
-    expect(mockRun.mock.calls[0][0].args[0]).toBe((net * 9_950n) / 10_000n);
+    expect(mockRun.mock.calls[0][0].args[0]).toBe((active * 9_950n) / 10_000n);
   });
 
-  it("keeps MAX withdraw enabled across background netWithdrawableShares drift and scales surviving principal by lossScaleWad", () => {
-    const gross = 10_000n * 10n ** 24n;
-    let currentNet = 9_750n * 10n ** 24n;
+  it("v5.0 estimator break-even ($100k @ 13.0% pre-launch) avoids +$0.00 drift and Claimable Now shows Read error on shortfall RPC failure", () => {
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(0n), // pre-launch -> exact 0 elapsed days (30/30/30)
+            ok(0n),
+            ok(0),
+            ok([0, 1400, 0n]),
+            ok(1_000n * 10n ** 6n),
+            ok(true),
+            ok(0n),
+            ok(250_000n * 10n ** 6n),
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            fail("rpc error"), // previewUserShortfall failed while wallet is connected!
+            ok(true),
+            ok(0n),
+            ok([0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface />);
+    fireEvent.click(screen.getByRole("tab", {name: /2\. 90-Day Floor/i}));
+    // Connected wallet with failed previewUserShortfall MUST say "Read error", NEVER "Connect wallet to view"
+    expect(screen.getByText("Read error")).toBeTruthy();
+    expect(screen.queryByText("Connect wallet to view")).toBeNull();
+
+    const depositInput = screen.getByLabelText(/Deposit \(USDC\)/i) as HTMLInputElement;
+    const aprInput = screen.getByLabelText(/Assumed sUSDfr Net APR/i) as HTMLInputElement;
+    fireEvent.change(depositInput, {target: {value: "100000"}});
+    fireEvent.change(aprInput, {target: {value: "13.0"}});
+    expect(screen.getByText("-$82.19 vs floor")).toBeTruthy();
+    expect(screen.getByText("+$82.19 vs floor")).toBeTruthy();
+    expect(screen.queryByText(/\+\$0\.00/i)).toBeNull();
+    expect(screen.queryByText(/Sylva$/)).toBeNull();
+  });
+
+  it("v5.0 Option A pre-exemption mode discloses retroactive Points page activation when ynPointsEnabled is false", () => {
+    mockReadsHandler = (arg) => {
+      const fns = (arg.contracts ?? []).map((c) => c.functionName);
+      if (fns.includes("tvlCapUsdc")) {
+        return {
+          data: [
+            ok(10_000_000n * 10n ** 6n),
+            ok(false),
+            ok(false),
+            ok(0n),
+            ok(0n),
+            ok(0),
+            ok([0, 1400, 0n]),
+            ok(1_000n * 10n ** 6n),
+            ok(true),
+            ok(0n),
+            ok(250_000n * 10n ** 6n),
+            ok(250_000n * 10n ** 6n),
+            ok(0n),
+            ok(10n ** 18n),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("currentExchangeRate")) return baseProtocolReads();
+      if (fns.includes("previewUserShortfall")) {
+        return {
+          data: [
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, true]),
+            ok(true),
+            ok(0n),
+            ok([0n, 0n, 0n, false]),
+          ],
+          refetch: vi.fn(),
+        };
+      }
+      if (fns.includes("isJurisdictionBlocked")) {
+        return {data: [ok(500_000n * 10n ** 6n), ok(500_000n * 10n ** 6n), ok(false)], refetch: vi.fn()};
+      }
+      return {data: [], refetch: vi.fn()};
+    };
+
+    render(<YieldNetworkVaultSurface ynPointsEnabled={false} />);
+    expect(screen.getAllByText(/activates retroactively from deposit once protocol-exemption governance completes/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/rather than directly on the on-chain PointsModule/i)).toBeNull();
+  });
+
+  it("keeps MAX withdraw enabled across background above-floor accrual polls and scales surviving principal by lossScaleWad", () => {
+    const active = 10_000n * 10n ** 24n;
+    let currentAboveFloor = 100n * 10n ** 18n;
     mockReadsHandler = (arg) => {
       const fns = (arg.contracts ?? []).map((c) => c.functionName);
       if (fns.includes("tvlCapUsdc")) {
@@ -486,11 +608,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([gross, 1_000_000n * 10n ** 18n, 1_000_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([active, 1_000_000n * 10n ** 18n, 1_000_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([gross, gross - currentNet, currentNet, 100n * 10n ** 18n, 0n, 0n, false]),
+            ok([active, currentAboveFloor, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -509,25 +631,20 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     fireEvent.click(screen.getByRole("button", {name: "MAX"}));
     fireEvent.click(screen.getByRole("checkbox"));
 
-    // Simulate -100 wei surplus accrual drift during poll (gross activeShares unchanged -> atomic MAX stays armed!)
-    currentNet = 9_750n * 10n ** 24n - 100n;
+    // Simulate background yield accrual updating aboveFloorYieldUsdfr while activeShares stays anchored
+    currentAboveFloor = 150n * 10n ** 18n;
     rerender(<YieldNetworkVaultSurface />);
     const fullBtn = screen.getByRole("button", {name: /Queue Full Withdrawal \(100%\)/i}) as HTMLButtonElement;
     expect(fullBtn.disabled).toBe(false);
 
-    // Simulate +100 wei upward drift during poll (would otherwise trip sub-minimum residual guard!)
-    currentNet = 9_750n * 10n ** 24n + 100n;
-    rerender(<YieldNetworkVaultSurface />);
-    expect(fullBtn.disabled).toBe(false);
     fireEvent.click(fullBtn);
     expect(mockRun).toHaveBeenCalledTimes(1);
     expect(mockRun.mock.calls[0][0].functionName).toBe("requestWithdrawAll");
-    expect(mockRun.mock.calls[0][0].args[0]).toBe((currentNet * 9_950n) / 10_000n);
+    expect(mockRun.mock.calls[0][0].args[0]).toBe((active * 9_950n) / 10_000n);
   });
 
-  it("disarms stale atomic MAX when gross activeShares changes (e.g. new deposit), routing to partial requestWithdraw", () => {
-    let gross = 1_000n * 10n ** 24n;
-    let currentNet = 1_000n * 10n ** 24n;
+  it("disarms stale atomic MAX when activeShares changes (e.g. new deposit), routing to partial requestWithdraw", () => {
+    let active = 1_000n * 10n ** 24n;
 
     mockReadsHandler = (arg) => {
       const fns = (arg.contracts ?? []).map((c) => c.functionName);
@@ -556,11 +673,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([gross, 100_000n * 10n ** 18n, 100_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([active, 100_000n * 10n ** 18n, 100_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([gross, 0n, currentNet, 0n, 0n, 0n, false]),
+            ok([active, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -577,9 +694,8 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByRole("button", {name: /Queue Full Withdrawal \(100%\)/i})).toBeTruthy();
 
-    // A new $100k deposit lands (in Tab 1 or another browser tab), increasing gross activeShares
-    gross = 96_238n * 10n ** 24n;
-    currentNet = 96_238n * 10n ** 24n;
+    // A new $100k deposit lands (in Tab 1 or another browser tab), increasing activeShares
+    active = 96_238n * 10n ** 24n;
     rerender(<YieldNetworkVaultSurface />);
 
     // Atomic MAX MUST immediately disarm; submit MUST use exact partial requestWithdraw(1,000e24), NOT requestWithdrawAll!
@@ -619,7 +735,7 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            // Post-term fresh $1,000 deposit: activePrincipal18 = 1000e18 (raw unscaled), depositedBasis18 = 1000e18, programSettled = true
+            // Post-term fresh $1,000 deposit: activePrincipal18 = 1000e18 (raw unscaled), depositedBasis18 = 1000e18, programSettled = true (index 10)
             ok([
               952_380_952_380_952_380_952_380_952n,
               1_000n * 10n ** 18n,
@@ -630,14 +746,13 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
               0n,
               0n,
               0n,
-              0n,
               true,
-              true, // programSettled
+              true, // programSettled (index 10)
             ]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([952_380_952_380_952_380_952_380_952n, 0n, 952_380_952_380_952_380_952_380_952n, 0n, 0n, 0n, false]),
+            ok([952_380_952_380_952_380_952_380_952n, 0n, 0n, true]),
           ],
           refetch: vi.fn(),
         };
@@ -682,7 +797,7 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            // In-term depositor at Day 90 before settlement: activePrincipal18 = 1000e18, depositedBasis18 = 1000e18, programSettled = false
+            // In-term depositor at Day 90 before settlement: activePrincipal18 = 1000e18, depositedBasis18 = 1000e18, programSettled = false (index 10)
             ok([
               952_380_952_380_952_380_952_380_952n,
               1_000n * 10n ** 18n,
@@ -693,14 +808,13 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
               25n * 10n ** 18n,
               0n,
               0n,
-              0n,
               true,
-              false, // programSettled === false!
+              false, // programSettled === false! (index 10)
             ]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([952_380_952_380_952_380_952_380_952n, 0n, 952_380_952_380_952_380_952_380_952n, 0n, 0n, 0n, false]),
+            ok([952_380_952_380_952_380_952_380_952n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -747,11 +861,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([netShares, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([netShares, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([netShares, 0n, netShares, 0n, 0n, 0n, false]),
+            ok([netShares, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -771,7 +885,7 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     fireEvent.change(input, {target: {value: "99999999999999999999999999999999999999999999999999999999"}});
 
     // Must show exact balance-exceeded message, NOT RPC failure, and MUST NOT call convertToAssets for oversized shares!
-    expect(screen.getByText("Amount exceeds your net withdrawable sUSDfr balance.")).toBeTruthy();
+    expect(screen.getByText("Amount exceeds your active sUSDfr balance.")).toBeTruthy();
     expect(screen.queryByText(/On-chain withdrawal safety reads failed/i)).toBeNull();
     expect(mockEnabledConvertToAssetsCalls.some((s) => s > netShares)).toBe(false);
   });
@@ -811,11 +925,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([boundaryShares, minVal, minVal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([boundaryShares, minVal, minVal, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([boundaryShares, 0n, boundaryShares, 0n, 0n, 0n, false]),
+            ok([boundaryShares, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -866,11 +980,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             fail("isUserAllowlisted RPC error"), // (4) undefined isUserAllowlisted -> MUST NOT render "Not Allowlisted"
             ok(1n),
-            ok([1_000n * 10n ** 24n, 0n, 1_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+            ok([1_000n * 10n ** 24n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -901,7 +1015,7 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
     // (4) Never "Not Allowlisted" when isUserAllowlisted read failed
     expect(screen.queryByText(/^Not Allowlisted$/)).toBeNull();
     // D012: Estimator tab with latestBlock = undefined renders explicit unavailable-clock qualifier
-    fireEvent.click(screen.getByRole("tab", {name: /2\. 90-Day Fixed Term/i}));
+    fireEvent.click(screen.getByRole("tab", {name: /2\. 90-Day Floor/i}));
     expect(screen.getByText(/Illustrative 90-day full-term preview \(live clock unavailable\)/i)).toBeTruthy();
     expect(screen.queryByText(/90\.0 Remaining Program Days/i)).toBeNull();
 
@@ -940,11 +1054,11 @@ describe("YieldNetworkVaultSurface UI regressions", () => {
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([1_000n * 10n ** 24n, 1_000n * 10n ** 18n, 1_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(1n),
-            ok([1_000n * 10n ** 24n, 0n, 1_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+            ok([1_000n * 10n ** 24n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };

@@ -11,11 +11,11 @@ import {IRedemptionQueue} from "../interfaces/IRedemptionQueue.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 
 /// @title YieldNetworkVaultMath
-/// @notice External linked library for `YieldNetworkVault` (v4.5) holding global checkpoint simulation,
-///         two-way collar settlement, Layer-3 loss-event replay, and withdrawal planning. Consumes
-///         exact passive `sUSDfr.accountingIndices()` telemetry (`feeDilutionIndexRay`, `exitForfeitureIndexRay`)
-///         to separate protocol fees, conservative-NAV queue-exit forfeiture, performing-book yield, and
-///         Layer-3 credit losses with zero snapshot heuristics.
+/// @notice External linked library for `YieldNetworkVault` (v5.0) holding global checkpoint simulation,
+///         one-way cumulative yield-floor settlement (with 100% upside pass-through), Layer-3 loss-event
+///         replay, and withdrawal planning. Consumes exact passive `sUSDfr.accountingIndices()` telemetry
+///         (`feeDilutionIndexRay`, `exitForfeitureIndexRay`) to separate protocol fees, conservative-NAV
+///         queue-exit forfeiture, performing-book yield, and Layer-3 credit losses with zero snapshot heuristics.
 library YieldNetworkVaultMath {
     using SafeERC20 for IERC20;
 
@@ -44,16 +44,17 @@ library YieldNetworkVaultMath {
     struct UserAccount {
         uint256 activeShares;
         uint256 activePrincipal18; // normalized by `lossScaleWad` so surviving principal scales O(1)
-        uint256 depositedBasis18; // unscaled contributed USDfr basis (bounds surplus strictly to realized profit)
+        uint256 depositedBasis18; // unscaled contributed USDfr basis (for principal display)
         uint256 floorFactorPaid; // snapshot of `accScaledFloorFactor`
         int256 yieldIndexPaid; // snapshot of signed `accNetYieldPerShare`
         uint256 cumReq18;
         int256 cumActSigned18;
         uint256 claimedShortfall18;
-        uint256 settledSurplus18;
         uint256 owedUsdcSnapshot;
         bool countedUnsettled;
         bool programSettled;
+        uint256 exitedShortfall18; // vested, always-claimable receivable from completed pre-Day-90 full exits (CRV-YN5-03)
+        uint256 activeClaimed18; // portion of claimedShortfall18 applied against the current active cycle
     }
 
     struct WithdrawalRecord {
@@ -98,8 +99,6 @@ library YieldNetworkVaultMath {
         uint256 totalPrincipalFloorProduct36;
         uint256 unsettledUserCount;
         uint256 totalDepositedUsdc;
-        uint256 claimableSurplusShares;
-        uint256 totalSurplusSharesRetained;
         uint256 subsidyBalanceUsdc;
         uint256 totalSubsidyFundedUsdc;
         uint256 totalOwedShortfallUsdc;
@@ -155,31 +154,22 @@ library YieldNetworkVaultMath {
         address owner;
         uint256 shares;
         uint256 minSharesOut;
-        uint256 effRate;
         bool withdrawAll;
     }
 
     struct WithdrawPlan {
         uint256 sharesOut;
-        uint256 grossRetired;
-        uint256 skimmedShares;
-        uint256 surplusSettled18;
         uint256 principalReduced;
         uint256 basisReduced;
-        uint256 rawSurplusBefore;
-        uint256 cappedSurplusBefore;
     }
 
     // Matching events & errors emitted in vault context via DELEGATECALL
     event ProgramLaunched(uint64 indexed launchAt, uint64 indexed endsAt, uint256 initialRate);
     event Deposited(address indexed depositor, uint256 usdcIn, uint256 usdfrMinted, uint256 sharesOut);
     event WithdrawalRequested(address indexed owner, uint256 indexed queueRequestId, uint256 shares);
-    event DustWithdrawnAsSUSDfr(address indexed owner, uint256 sharesOut, uint256 surplusSharesSkimmed);
+    event DustWithdrawnAsSUSDfr(address indexed owner, uint256 sharesOut);
     event ShortfallSettled(address indexed account, uint256 cumReq18, int256 cumActSigned18, uint256 owedUsdc);
     event ShortfallClaimed(address indexed account, uint256 usdcPaid, uint256 unpaidRemainderUsdc);
-    event SurplusSharesRetained(
-        address indexed account, uint256 surplusUsdfr18, uint256 surplusShares, uint256 settlementRate
-    );
 
     error YN_ZeroAmount();
     error YN_ZeroSharesMinted();
@@ -456,7 +446,7 @@ library YieldNetworkVaultMath {
             // CRV-YN42-01 / CRV-YN42-03 / NEW-01 / R2-NEW-01: Deduct exact fee drag against live r0, add exact
             // performing yield (rDeflated - rAfterFees) to accNetYieldPerShare, advance the un-inflated loss
             // anchor (sim.lastRealizedRate) multiplicatively by appliedFeeRetRay/RAY and rDeflated/rAfterFees
-            // (excluding exit-forfeiture jump), and price surplus at live obs.realizedRate.
+            // (excluding exit-forfeiture jump), and record live obs.realizedRate as effectiveRate.
             _applyFeeDrag(sim, r0, appliedFeeRetRay);
             uint256 realYield = rDeflated > rAfterFees ? rDeflated - rAfterFees : 0;
             if (realYield > 0) {
@@ -600,39 +590,39 @@ library YieldNetworkVaultMath {
         }
     }
 
-    function computeCappedSurplus(
-        uint256 rawSurplus18,
-        uint256 activeShares,
-        uint256 depositedBasis18,
-        uint256 effectiveRate,
-        uint256 basisRate
-    ) public pure returns (uint256 cappedSurplus18, uint256 surplusShares) {
-        if (rawSurplus18 == 0 || activeShares == 0 || effectiveRate == 0 || basisRate == 0) return (0, 0);
-        uint256 posValue18 = Math.mulDiv(activeShares, basisRate, SHARE_UNIT);
-        uint256 maxProfit18 = posValue18 > depositedBasis18 ? posValue18 - depositedBasis18 : 0;
-        cappedSurplus18 = Math.min(rawSurplus18, maxProfit18);
-        if (cappedSurplus18 == 0) return (0, 0);
-        surplusShares = Math.min(activeShares, Math.mulDiv(cappedSurplus18, SHARE_UNIT, effectiveRate));
-    }
-
-    function _pendingSurplus18(UserAccount storage u) private view returns (uint256) {
-        uint256 effAct = u.cumActSigned18 > 0 ? uint256(u.cumActSigned18) : 0;
-        uint256 totalRealized = effAct + u.claimedShortfall18;
-        uint256 totalTarget = u.cumReq18 + u.settledSurplus18;
-        return totalRealized > totalTarget ? totalRealized - totalTarget : 0;
-    }
-
-    /// @dev CRV-YN4-06: On 100% full exit (`u.activeShares == 0`), clamp any forgiven basis-capped
-    ///      surplus overhang so it cannot carry over to confiscate a subsequent independent deposit's
-    ///      below-floor profit or wipe out its legitimate shortfall.
-    function _clampFullExitOverhang(UserAccount storage u) private {
-        uint256 effAct = u.cumActSigned18 > 0 ? uint256(u.cumActSigned18) : 0;
-        uint256 totalRealized = effAct + u.claimedShortfall18;
-        uint256 totalTarget = u.cumReq18 + u.settledSurplus18;
-        if (totalRealized > totalTarget) {
-            u.cumActSigned18 = totalTarget > u.claimedShortfall18
-                ? int256(totalTarget - u.claimedShortfall18)
-                : int256(0);
+    /// @dev Retires the exited tranche's realized floor/yield history on pre-finalization exits:
+    ///      - Full exit (`activeShares == 0`): crystallizes any earned unpaid shortfall into the isolated
+    ///        `exitedShortfall18` receivable and resets active-cycle accumulators (`cumReq18`,
+    ///        `cumActSigned18`, `activeClaimed18`) to `0` (`CRV-YN5-03`). A subsequent same-wallet
+    ///        re-deposit neither relocks earned Cycle-1 shortfall nor lets Cycle-2 upside erase it.
+    ///      - Partial exit (`activeShares > 0`): scales negative `cumActSigned18` pro-rata, or for
+    ///        positive `cumActSigned18` retires pro-rata shares of BOTH `matchedAct` (from `cumReq18`
+    ///        and `cumActSigned18`) and `rawSurplus` (from `cumActSigned18`), preserving `unpaid18` and
+    ///        `owedUsdcSnapshot` bit-for-bit while preventing subsequent fee drag from retroactively
+    ///        resurrecting already-satisfied exited floor obligations.
+    function _retireExitedYield(UserAccount storage u, uint256 sharesQueued, uint256 grossBefore) private {
+        if (u.activeShares == 0) {
+            uint256 effAct = u.cumActSigned18 > 0 ? uint256(u.cumActSigned18) : 0;
+            uint256 totalRealized = effAct + u.activeClaimed18;
+            uint256 activeUnpaid18 = u.cumReq18 > totalRealized ? u.cumReq18 - totalRealized : 0;
+            u.exitedShortfall18 += activeUnpaid18;
+            u.cumReq18 = 0;
+            u.cumActSigned18 = 0;
+            u.activeClaimed18 = 0;
+            return;
+        }
+        if (u.cumActSigned18 < 0) {
+            uint256 absNeg = uint256(-(u.cumActSigned18 + 1)) + 1;
+            u.cumActSigned18 = -int256(Math.mulDiv(absNeg, u.activeShares, grossBefore));
+        } else if (u.cumActSigned18 > 0) {
+            uint256 effAct = uint256(u.cumActSigned18);
+            uint256 totalRealized = effAct + u.activeClaimed18;
+            uint256 rawSurplus = totalRealized > u.cumReq18 ? totalRealized - u.cumReq18 : 0;
+            uint256 matchedAct = effAct - rawSurplus;
+            uint256 retiredMatched = Math.mulDiv(matchedAct, sharesQueued, grossBefore);
+            uint256 retiredOverhang = Math.mulDiv(rawSurplus, sharesQueued, grossBefore);
+            u.cumReq18 -= retiredMatched;
+            u.cumActSigned18 -= int256(retiredMatched + retiredOverhang);
         }
     }
 
@@ -644,11 +634,13 @@ library YieldNetworkVaultMath {
         uint256 newLossScale
     ) private view returns (int256) {
         if (prevLossScale == 0 || newLossScale >= prevLossScale) return cumActSigned;
-        uint256 effAct = cumActSigned > 0 ? uint256(cumActSigned) : 0;
-        uint256 totalRealized = effAct + u.claimedShortfall18;
-        uint256 totalTarget = cumReq + u.settledSurplus18;
-        if (totalRealized > totalTarget) {
-            uint256 preSurplus = totalRealized - totalTarget;
+        if (cumActSigned < 0) {
+            uint256 absNeg = uint256(-(cumActSigned + 1)) + 1;
+            return -int256(Math.mulDiv(absNeg, newLossScale, prevLossScale));
+        }
+        uint256 totalRealized = uint256(cumActSigned) + u.activeClaimed18;
+        if (totalRealized > cumReq) {
+            uint256 preSurplus = totalRealized - cumReq;
             uint256 postSurplus = Math.mulDiv(preSurplus, newLossScale, prevLossScale);
             return cumActSigned - int256(preSurplus - postSurplus);
         }
@@ -670,19 +662,11 @@ library YieldNetworkVaultMath {
         _syncUnsettledCount($, $.users[account]);
     }
 
-    function settleUserAt(Layout storage $, IsUSDfr susdfr, address account, uint256 currentFactor, uint256 effRate)
-        external
-    {
-        _settleUserAtInternal($, susdfr, account, currentFactor, effRate);
+    function settleUserAt(Layout storage $, address account, uint256 currentFactor) external {
+        _settleUserAtInternal($, account, currentFactor);
     }
 
-    function _settleUserAtInternal(
-        Layout storage $,
-        IsUSDfr susdfr,
-        address account,
-        uint256 currentFactor,
-        uint256 effRate
-    ) private {
+    function _settleUserAtInternal(Layout storage $, address account, uint256 currentFactor) private {
         UserAccount storage u = $.users[account];
         uint256 oldFactor = u.floorFactorPaid;
         uint256 len = $.lossEvents.length;
@@ -729,35 +713,12 @@ library YieldNetworkVaultMath {
 
         if ($.programFinalized && !u.programSettled) {
             u.programSettled = true;
-            uint256 rawSurplus18 = _pendingSurplus18(u);
-            if (rawSurplus18 > 0) {
-                uint256 basisRate = Math.min(effRate, susdfr.currentExchangeRate());
-                (uint256 cappedSurplus18, uint256 surplusShares) =
-                    computeCappedSurplus(rawSurplus18, u.activeShares, u.depositedBasis18, effRate, basisRate);
-                if (surplusShares > 0) {
-                    u.activeShares -= surplusShares;
-                    $.totalActiveShares -= surplusShares;
-                    $.claimableSurplusShares += surplusShares;
-                    $.totalSurplusSharesRetained += surplusShares;
-                    if (u.activeShares == 0 && u.activePrincipal18 > 0) {
-                        uint256 p = u.activePrincipal18;
-                        u.activePrincipal18 = 0;
-                        u.depositedBasis18 = 0;
-                        $.totalActivePrincipal18 -= p;
-                        $.totalPrincipalFloorProduct36 -= p * u.floorFactorPaid;
-                    }
-                    uint256 settled18 = Math.min(cappedSurplus18, Math.mulDiv(surplusShares, effRate, SHARE_UNIT));
-                    u.settledSurplus18 += settled18;
-                    emit SurplusSharesRetained(account, settled18, surplusShares, effRate);
-                }
-            }
         }
 
         uint256 effAct = u.cumActSigned18 > 0 ? uint256(u.cumActSigned18) : 0;
-        uint256 totalRealized = effAct + u.claimedShortfall18;
-        uint256 totalTarget = u.cumReq18 + u.settledSurplus18;
-        uint256 unpaid18 = totalTarget > totalRealized ? totalTarget - totalRealized : 0;
-        uint256 newOwedUsdc = unpaid18 / USDC_TO_WAD;
+        uint256 totalRealized = effAct + u.activeClaimed18;
+        uint256 activeUnpaid18 = u.cumReq18 > totalRealized ? u.cumReq18 - totalRealized : 0;
+        uint256 newOwedUsdc = (u.exitedShortfall18 + activeUnpaid18) / USDC_TO_WAD;
 
         if (newOwedUsdc != u.owedUsdcSnapshot) {
             $.totalOwedShortfallUsdc = $.totalOwedShortfallUsdc - u.owedUsdcSnapshot + newOwedUsdc;
@@ -823,8 +784,6 @@ library YieldNetworkVaultMath {
     struct UserSim {
         uint256 totalTarget18;
         uint256 totalRealized18;
-        uint256 effRate;
-        uint256 basisRate;
     }
 
     function _simulateUserBalances(Layout storage $, IsUSDfr susdfr, uint256 maxFloorFactor, address account)
@@ -834,8 +793,6 @@ library YieldNetworkVaultMath {
     {
         UserAccount storage u = $.users[account];
         GlobalSim memory sim = simulateGlobalCheckpoint($, susdfr, maxFloorFactor);
-        res.effRate = sim.effectiveRate;
-        res.basisRate = Math.min(sim.effectiveRate, susdfr.currentExchangeRate());
 
         SimUserCursor memory c = SimUserCursor({
             cumReq: u.cumReq18,
@@ -849,8 +806,8 @@ library YieldNetworkVaultMath {
         }
 
         uint256 effAct = c.cumActSigned > 0 ? uint256(c.cumActSigned) : 0;
-        res.totalTarget18 = c.cumReq + u.settledSurplus18;
-        res.totalRealized18 = effAct + u.claimedShortfall18;
+        res.totalTarget18 = c.cumReq;
+        res.totalRealized18 = effAct + u.activeClaimed18;
     }
 
     function reservedSubsidyObligationUsdc(Layout storage $, IsUSDfr susdfr, uint256 maxFloorFactor)
@@ -896,122 +853,89 @@ library YieldNetworkVaultMath {
             bool claimUnlocked
         )
     {
-        uint256 unpaidUsdc;
+        UserAccount storage u = $.users[account];
+        uint256 activeUnpaid18;
         {
             UserSim memory res = _simulateUserBalances($, susdfr, maxFloorFactor, account);
-            unpaidUsdc = res.totalTarget18 > res.totalRealized18
-                ? (res.totalTarget18 - res.totalRealized18) / USDC_TO_WAD
+            activeUnpaid18 = res.totalTarget18 > res.totalRealized18
+                ? res.totalTarget18 - res.totalRealized18
                 : 0;
         }
-        UserAccount storage u = $.users[account];
+        uint256 unpaidUsdc = (u.exitedShortfall18 + activeUnpaid18) / USDC_TO_WAD;
+        uint256 exitedUsdc = u.exitedShortfall18 / USDC_TO_WAD;
         uint256 subBal = $.subsidyBalanceUsdc;
         claimedUsdc = u.claimedShortfall18 / USDC_TO_WAD;
         totalAccruedUsdc = claimedUsdc + unpaidUsdc;
-        claimUnlocked = $.launchAt == 0 || block.timestamp >= $.launchAt + PROGRAM_DURATION || u.activeShares == 0;
-        claimableNowUsdc = claimUnlocked ? Math.min(unpaidUsdc, subBal) : 0;
+        bool programOrExitUnlocked =
+            $.launchAt == 0 || block.timestamp >= $.launchAt + PROGRAM_DURATION || u.activeShares == 0;
+        claimUnlocked = programOrExitUnlocked || exitedUsdc > 0;
+        uint256 eligibleNowUsdc = programOrExitUnlocked ? unpaidUsdc : exitedUsdc;
+        claimableNowUsdc = Math.min(eligibleNowUsdc, subBal);
         pendingSylvaTopUpUsdc = unpaidUsdc > subBal ? unpaidUsdc - subBal : 0;
     }
 
-    function previewUserFixedTerm(Layout storage $, IsUSDfr susdfr, uint256 maxFloorFactor, address account)
+    function previewUserFloor(Layout storage $, IsUSDfr susdfr, uint256 maxFloorFactor, address account)
         external
         view
         returns (
-            uint256 grossActiveShares,
-            uint256 pendingSurplusShares,
-            uint256 netWithdrawableShares,
-            uint256 pendingSurplusUsdfr,
-            uint256 settledSurplusUsdfr,
+            uint256 activeShares,
+            uint256 aboveFloorYieldUsdfr,
             uint256 unpaidShortfallUsdc,
             bool isProgramSettled
         )
     {
         UserAccount storage u = $.users[account];
-        grossActiveShares = u.activeShares;
-        settledSurplusUsdfr = u.settledSurplus18;
+        activeShares = u.activeShares;
         isProgramSettled = u.programSettled
             || (($.programFinalized || ($.launchAt != 0 && block.timestamp >= $.launchAt + PROGRAM_DURATION))
-                && grossActiveShares == 0);
+                && activeShares == 0);
 
-        {
-            UserSim memory res = _simulateUserBalances($, susdfr, maxFloorFactor, account);
-            if (!u.programSettled && res.totalRealized18 > res.totalTarget18) {
-                (pendingSurplusUsdfr, pendingSurplusShares) = computeCappedSurplus(
-                    res.totalRealized18 - res.totalTarget18,
-                    grossActiveShares,
-                    u.depositedBasis18,
-                    res.effRate,
-                    res.basisRate
-                );
-            } else if (res.totalTarget18 > res.totalRealized18) {
-                unpaidShortfallUsdc = (res.totalTarget18 - res.totalRealized18) / USDC_TO_WAD;
-            }
+        UserSim memory res = _simulateUserBalances($, susdfr, maxFloorFactor, account);
+        uint256 activeUnpaid18;
+        if (res.totalRealized18 > res.totalTarget18) {
+            aboveFloorYieldUsdfr = res.totalRealized18 - res.totalTarget18;
+        } else {
+            activeUnpaid18 = res.totalTarget18 - res.totalRealized18;
         }
-        netWithdrawableShares = grossActiveShares - pendingSurplusShares;
+        unpaidShortfallUsdc = (u.exitedShortfall18 + activeUnpaid18) / USDC_TO_WAD;
     }
 
     function _planWithdraw(Layout storage $, WithdrawCall memory c) private view returns (WithdrawPlan memory plan) {
         UserAccount storage u = $.users[c.owner];
         uint256 grossShares = u.activeShares;
-        uint256 rawSurplus18 = $.programFinalized ? 0 : _pendingSurplus18(u);
-        uint256 basisRate = Math.min(c.effRate, c.susdfr.currentExchangeRate());
-        (uint256 cappedSurplus18, uint256 pendingSurplusShares) =
-            computeCappedSurplus(rawSurplus18, grossShares, u.depositedBasis18, c.effRate, basisRate);
-        plan.rawSurplusBefore = rawSurplus18;
-        plan.cappedSurplusBefore = cappedSurplus18;
-        uint256 netAvail = grossShares - pendingSurplusShares;
 
         if (c.withdrawAll) {
-            if (netAvail == 0) revert YN_InsufficientActiveShares(1, 0);
-            plan.sharesOut = netAvail;
-            plan.skimmedShares = pendingSurplusShares;
-            plan.surplusSettled18 = pendingSurplusShares == 0
-                ? 0
-                : Math.min(cappedSurplus18, Math.mulDiv(pendingSurplusShares, c.effRate, SHARE_UNIT));
-            plan.grossRetired = grossShares;
+            if (grossShares == 0) revert YN_InsufficientActiveShares(1, 0);
+            plan.sharesOut = grossShares;
             plan.principalReduced = u.activePrincipal18;
             plan.basisReduced = u.depositedBasis18;
             return plan;
         }
 
-        if (c.shares > netAvail) revert YN_InsufficientActiveShares(c.shares, netAvail);
+        if (c.shares > grossShares) revert YN_InsufficientActiveShares(c.shares, grossShares);
         plan.sharesOut = c.shares;
 
-        if (c.shares == netAvail) {
-            plan.skimmedShares = pendingSurplusShares;
-            plan.surplusSettled18 = pendingSurplusShares == 0
-                ? 0
-                : Math.min(cappedSurplus18, Math.mulDiv(pendingSurplusShares, c.effRate, SHARE_UNIT));
-            plan.grossRetired = grossShares;
+        if (c.shares == grossShares) {
             plan.principalReduced = u.activePrincipal18;
             plan.basisReduced = u.depositedBasis18;
             return plan;
         }
-
-        // NEW-02: Only credit u.settledSurplus18 for shares ACTUALLY skimmed by Treasury (never unskimmed rawSurplus18).
-        if (pendingSurplusShares > 0) {
-            plan.skimmedShares = Math.min(
-                pendingSurplusShares, Math.mulDiv(pendingSurplusShares, c.shares, netAvail, Math.Rounding.Ceil)
-            );
-            plan.surplusSettled18 =
-                Math.min(cappedSurplus18, Math.mulDiv(plan.skimmedShares, c.effRate, SHARE_UNIT));
-        }
-        plan.grossRetired = c.shares + plan.skimmedShares;
 
         // CRV-YN4-09: Match canonical RedemptionQueue.sol:260 (`convertToAssets`) and `withdrawDustAsSUSDfr`
         // so partial withdrawals leaving >= minRedemptionValue + $1 realized NAV are not DoSed under impairment.
         uint256 minVal = Math.max(c.queue.minRedemptionValue(), USDC_TO_WAD) + RESIDUAL_BUFFER_USDFR;
-        uint256 remRealizedVal = c.susdfr.convertToAssets(netAvail - c.shares);
+        uint256 remRealizedVal = c.susdfr.convertToAssets(grossShares - c.shares);
         if (remRealizedVal < minVal) revert YN_RemainingPositionBelowQueueMinimum(remRealizedVal, minVal);
 
         plan.principalReduced = Math.min(
-            u.activePrincipal18, Math.mulDiv(u.activePrincipal18, plan.grossRetired, grossShares, Math.Rounding.Ceil)
+            u.activePrincipal18, Math.mulDiv(u.activePrincipal18, c.shares, grossShares, Math.Rounding.Ceil)
         );
         if (plan.principalReduced >= u.activePrincipal18) {
             revert YN_RemainingPositionBelowQueueMinimum(remRealizedVal, minVal);
         }
 
         plan.basisReduced = Math.min(
-            u.depositedBasis18, Math.mulDiv(u.depositedBasis18, c.shares, netAvail, Math.Rounding.Ceil)
+            u.depositedBasis18, Math.mulDiv(u.depositedBasis18, c.shares, grossShares, Math.Rounding.Ceil)
         );
         if (u.depositedBasis18 > 1 && plan.basisReduced >= u.depositedBasis18) {
             plan.basisReduced = u.depositedBasis18 - 1;
@@ -1028,34 +952,15 @@ library YieldNetworkVaultMath {
         sharesQueued = plan.sharesOut;
         if (c.withdrawAll && sharesQueued < c.minSharesOut) revert YN_SlippageExceeded(c.minSharesOut, sharesQueued);
 
-        u.activeShares -= plan.grossRetired;
+        u.activeShares -= sharesQueued;
         u.activePrincipal18 -= plan.principalReduced;
         u.depositedBasis18 -= plan.basisReduced;
-        if (u.cumActSigned18 < 0) {
-            u.cumActSigned18 = u.activeShares == 0
-                ? int256(0)
-                : (u.cumActSigned18 * int256(u.activeShares)) / int256(grossBefore);
-        }
-        $.totalActiveShares -= plan.grossRetired;
+        $.totalActiveShares -= sharesQueued;
         $.totalActivePrincipal18 -= plan.principalReduced;
         $.totalPrincipalFloorProduct36 -= plan.principalReduced * u.floorFactorPaid;
 
-        if (plan.surplusSettled18 > 0 || plan.skimmedShares > 0) {
-            u.settledSurplus18 += plan.surplusSettled18;
-            $.claimableSurplusShares += plan.skimmedShares;
-            $.totalSurplusSharesRetained += plan.skimmedShares;
-            emit SurplusSharesRetained(c.owner, plan.surplusSettled18, plan.skimmedShares, c.effRate);
-        }
-        if (u.activeShares == 0) {
-            _clampFullExitOverhang(u);
-        } else if (!$.programFinalized && plan.rawSurplusBefore > plan.cappedSurplusBefore) {
-            // CRV-YN4-06 (partial-exit continuity): Retire the exited tranche's pro-rata forgiven
-            // basis-capped overhang so exiting 99% never carries 100% overhang onto remaining shares or new deposits.
-            uint256 unskimmedOverhang = plan.rawSurplusBefore - plan.cappedSurplusBefore;
-            uint256 retiredOverhang = Math.mulDiv(unskimmedOverhang, plan.grossRetired, grossBefore);
-            if (retiredOverhang > 0) {
-                u.cumActSigned18 -= int256(retiredOverhang);
-            }
+        if (!$.programFinalized) {
+            _retireExitedYield(u, sharesQueued, grossBefore);
         }
         _syncUnsettledCount($, u);
 
@@ -1074,36 +979,19 @@ library YieldNetworkVaultMath {
         emit WithdrawalRequested(c.owner, queueRequestId, sharesQueued);
     }
 
-    function withdrawDustAsSUSDfr(
-        Layout storage $,
-        IsUSDfr susdfr,
-        IRedemptionQueue queue,
-        address owner,
-        uint256 effRate
-    ) external returns (uint256 sharesOut) {
+    function withdrawDustAsSUSDfr(Layout storage $, IsUSDfr susdfr, IRedemptionQueue queue, address owner)
+        external
+        returns (uint256 sharesOut)
+    {
         UserAccount storage u = $.users[owner];
-        uint256 grossShares = u.activeShares;
-        if (grossShares == 0) revert YN_ZeroAmount();
-
-        uint256 pendingSurplusShares;
-        uint256 settledSurplus18;
-        {
-            uint256 rawSurplus18 = $.programFinalized ? 0 : _pendingSurplus18(u);
-            uint256 basisRate = Math.min(effRate, susdfr.currentExchangeRate());
-            uint256 cappedSurplus18;
-            (cappedSurplus18, pendingSurplusShares) =
-                computeCappedSurplus(rawSurplus18, grossShares, u.depositedBasis18, effRate, basisRate);
-            settledSurplus18 = pendingSurplusShares == 0
-                ? 0
-                : Math.min(cappedSurplus18, Math.mulDiv(pendingSurplusShares, effRate, SHARE_UNIT));
-        }
-        sharesOut = grossShares - pendingSurplusShares;
+        sharesOut = u.activeShares;
+        if (sharesOut == 0) revert YN_ZeroAmount();
 
         // NEW-05: Match canonical RedemptionQueue.sol:260 (`convertToAssets`) strictly so positions
         // accepted by the 21-day queue can NEVER bypass cooldown during temporary senior impairment.
         {
             uint256 queueMinVal = queue.minRedemptionValue();
-            uint256 netRealizedVal = sharesOut == 0 ? 0 : susdfr.convertToAssets(sharesOut);
+            uint256 netRealizedVal = susdfr.convertToAssets(sharesOut);
             if (netRealizedVal >= queueMinVal) {
                 revert YN_PositionAboveQueueMinimum(netRealizedVal, queueMinVal);
             }
@@ -1114,25 +1002,18 @@ library YieldNetworkVaultMath {
             u.activeShares = 0;
             u.activePrincipal18 = 0;
             u.depositedBasis18 = 0;
-            if (u.cumActSigned18 < 0) u.cumActSigned18 = 0;
-            $.totalActiveShares -= grossShares;
+            $.totalActiveShares -= sharesOut;
             $.totalActivePrincipal18 -= p;
             $.totalPrincipalFloorProduct36 -= p * u.floorFactorPaid;
         }
 
-        if (settledSurplus18 > 0 || pendingSurplusShares > 0) {
-            u.settledSurplus18 += settledSurplus18;
-            $.claimableSurplusShares += pendingSurplusShares;
-            $.totalSurplusSharesRetained += pendingSurplusShares;
-            emit SurplusSharesRetained(owner, settledSurplus18, pendingSurplusShares, effRate);
+        if (!$.programFinalized) {
+            _retireExitedYield(u, sharesOut, sharesOut);
         }
-        _clampFullExitOverhang(u);
         _syncUnsettledCount($, u);
 
-        if (sharesOut > 0) {
-            IERC20(address(susdfr)).safeTransfer(owner, sharesOut);
-        }
-        emit DustWithdrawnAsSUSDfr(owner, sharesOut, pendingSurplusShares);
+        IERC20(address(susdfr)).safeTransfer(owner, sharesOut);
+        emit DustWithdrawnAsSUSDfr(owner, sharesOut);
     }
 
     function minDepositUsdc(
@@ -1197,14 +1078,14 @@ library YieldNetworkVaultMath {
             emit ProgramLaunched(nowTs, nowTs + PROGRAM_DURATION, spot.realizedRate);
         }
 
-        (uint256 currentFactor, uint256 effRate) = _checkpointGlobalInternal($, p.susdfr, p.maxFloorFactor, false);
+        (uint256 currentFactor,) = _checkpointGlobalInternal($, p.susdfr, p.maxFloorFactor, false);
         // CRV-YN42-02 + CRV-YN43-01: `$.lastRate` rebases deterministically inside `_checkpointGlobalInternal()`
         // strictly once all underlying impairment clears; never permit a new deposit to enter while exit-forfeiture
         // carry remains un-rebased (e.g., junior backstop covered senior impairment while `performanceFeeImpairment() > 0`).
         if (!$.programFinalized && $.lastRate < $.lastObservedRate) {
             revert YN_SeniorImpairmentActive();
         }
-        _settleUserAtInternal($, p.susdfr, p.depositor, currentFactor, effRate);
+        _settleUserAtInternal($, p.depositor, currentFactor);
 
         uint256 activeUsdfr = $.totalActiveShares == 0 ? 0 : p.susdfr.convertToAssets($.totalActiveShares);
         uint256 currentTvlUsdc = Math.ceilDiv(activeUsdfr, USDC_TO_WAD);
@@ -1252,27 +1133,39 @@ library YieldNetworkVaultMath {
         uint256 maxFloorFactor,
         address account
     ) external returns (uint256 usdcPaid) {
-        (uint256 currentFactor, uint256 effRate) = _checkpointGlobalInternal($, susdfr, maxFloorFactor, true);
-        _settleUserAtInternal($, susdfr, account, currentFactor, effRate);
+        (uint256 currentFactor,) = _checkpointGlobalInternal($, susdfr, maxFloorFactor, true);
+        _settleUserAtInternal($, account, currentFactor);
 
         UserAccount storage u = $.users[account];
-        if ($.launchAt != 0) {
-            uint64 endsAt = $.launchAt + PROGRAM_DURATION;
-            if (block.timestamp < endsAt && u.activeShares > 0) {
-                revert YN_ShortfallLockedUntilProgramEndOrExit(endsAt);
+        bool programOrExitUnlocked =
+            $.launchAt == 0 || block.timestamp >= $.launchAt + PROGRAM_DURATION || u.activeShares == 0;
+        uint256 owedUsdc = u.owedUsdcSnapshot;
+        uint256 claimableCapUsdc;
+        if (programOrExitUnlocked) {
+            claimableCapUsdc = owedUsdc;
+        } else {
+            uint256 exitedUsdc = u.exitedShortfall18 / USDC_TO_WAD;
+            if (exitedUsdc == 0) {
+                revert YN_ShortfallLockedUntilProgramEndOrExit($.launchAt + PROGRAM_DURATION);
             }
+            claimableCapUsdc = exitedUsdc;
         }
 
-        uint256 owedUsdc = u.owedUsdcSnapshot;
-        if (owedUsdc == 0) {
+        if (claimableCapUsdc == 0) {
             emit ShortfallClaimed(account, 0, 0);
             return 0;
         }
 
-        usdcPaid = Math.min(owedUsdc, $.subsidyBalanceUsdc);
+        usdcPaid = Math.min(claimableCapUsdc, $.subsidyBalanceUsdc);
         if (usdcPaid > 0) {
             uint256 paid18 = usdcPaid * USDC_TO_WAD;
             $.subsidyBalanceUsdc -= usdcPaid;
+            uint256 fromExited = Math.min(paid18, u.exitedShortfall18);
+            u.exitedShortfall18 -= fromExited;
+            uint256 fromActive = paid18 - fromExited;
+            if (fromActive > 0) {
+                u.activeClaimed18 += fromActive;
+            }
             u.claimedShortfall18 += paid18;
             $.totalClaimedShortfall18 += paid18;
             u.owedUsdcSnapshot = owedUsdc - usdcPaid;

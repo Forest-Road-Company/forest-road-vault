@@ -147,7 +147,7 @@ function writeStatusBanner(status: WriteStatus, txExplorerBase: string | null) {
   return {tone: "error" as const, text: status.message};
 }
 
-export function YieldNetworkVaultSurface() {
+export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnabled?: boolean} = {}) {
   const enabled = ynVaultBuildEnabled();
   const vaultAddr = ynVaultAddress();
   const sylvaAddr = ynSylvaAddress();
@@ -337,7 +337,7 @@ export function YieldNetworkVaultSurface() {
             {address: vaultAddr, abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserShortfall", args: [address]},
             {address: vaultAddr, abi: YIELD_NETWORK_VAULT_ABI, functionName: "depositorAllowed", args: [address]},
             {address: vaultAddr, abi: YIELD_NETWORK_VAULT_ABI, functionName: "getUserRequestCount", args: [address]},
-            {address: vaultAddr, abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserFixedTerm", args: [address]},
+            {address: vaultAddr, abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserFloor", args: [address]},
           ] as const)
         : ([] as const),
   });
@@ -438,7 +438,7 @@ export function YieldNetworkVaultSurface() {
   const isUserAllowlisted = userReads?.[2]?.status === "success" ? userReads[2].result : undefined;
   const totalRequestCountBig = userReads?.[3]?.status === "success" ? userReads[3].result : undefined;
   const totalRequestCount = totalRequestCountBig !== undefined ? Number(totalRequestCountBig) : undefined;
-  const fixedTermTuple = userReads?.[4]?.status === "success" ? userReads[4].result : undefined;
+  const floorTuple = userReads?.[4]?.status === "success" ? userReads[4].result : undefined;
 
   const walletUsdcBal = walletExtraReads?.[0]?.status === "success" ? walletExtraReads[0].result : undefined;
   const walletUsdcAllowance = walletExtraReads?.[1]?.status === "success" ? walletExtraReads[1].result : undefined;
@@ -724,8 +724,7 @@ export function YieldNetworkVaultSurface() {
   const userCumReq18 = userTuple?.[5];
   const userCumActSigned18 = userTuple?.[6];
   const userClaimedShortfall18 = userTuple?.[7];
-  const userSettledSurplus18 = userTuple?.[8];
-  const userProgramSettled = userTuple?.[11];
+  const userProgramSettled = userTuple?.[10];
   const principalBasisDisplay = useMemo(
     () =>
       computeYnPrincipalBasisDisplay({
@@ -736,7 +735,6 @@ export function YieldNetworkVaultSurface() {
         programSettled: userProgramSettled,
         cumReq18: userCumReq18,
         cumActSigned18: userCumActSigned18,
-        settledSurplus18: userSettledSurplus18,
         claimedShortfall18: userClaimedShortfall18,
       }),
     [
@@ -747,18 +745,15 @@ export function YieldNetworkVaultSurface() {
       userProgramSettled,
       userCumReq18,
       userCumActSigned18,
-      userSettledSurplus18,
       userClaimedShortfall18,
     ],
   );
-  const pendingSurplusShares = fixedTermTuple?.[1];
-  const netWithdrawableShares = fixedTermTuple?.[2];
-  const pendingSurplusUsdfr = fixedTermTuple?.[3];
-  const settledSurplusUsdfr = fixedTermTuple?.[4];
-  const totalRetainedSurplusUsdfr =
-    pendingSurplusUsdfr !== undefined && settledSurplusUsdfr !== undefined
-      ? pendingSurplusUsdfr + settledSurplusUsdfr
-      : undefined;
+  // v5.0 one-way floor: 100% of activeShares is withdrawable with zero surplus skimming.
+  const netWithdrawableShares = floorTuple?.[0];
+  const aboveFloorYieldUsdfr = floorTuple?.[1];
+  const aboveFloorDisplay =
+    aboveFloorYieldUsdfr !== undefined ? fmtFixedTrunc(aboveFloorYieldUsdfr, 18, 2) : null;
+  const hasAboveFloorDisplay = aboveFloorDisplay !== null && aboveFloorDisplay !== "0.00";
 
   const conservativeWithdrawRate = conservativeSusdfrRate;
 
@@ -770,9 +765,8 @@ export function YieldNetworkVaultSurface() {
   const withdrawParse = useMemo(() => parseExactDecimalInput(withdrawInput, SHARE_DECIMALS), [withdrawInput]);
   const parsedWithdrawShares = withdrawParse.value;
 
-  // Atomic MAX mode stays armed ONLY while the user's gross `activeShares` matches the anchor captured when
-  // MAX was clicked (`[Round-3 MEDIUM-01]`). Continuous accrual only shifts `pendingSurplusShares`, keeping
-  // poll-drift immunity intact while any new deposit/settlement immediately disarms stale full-exit mode.
+  // Atomic MAX mode stays armed ONLY while the user's `activeShares` matches the anchor captured when
+  // MAX was clicked (`[Round-3 MEDIUM-01]`). Any new deposit/withdrawal immediately disarms stale full-exit mode.
   const effectiveMaxWithdraw =
     isMaxWithdraw &&
     maxWithdrawGrossAnchor !== null &&
@@ -1042,7 +1036,6 @@ export function YieldNetworkVaultSurface() {
       userActiveShares === undefined ||
       userActivePrincipal18 === undefined ||
       netWithdrawableShares === undefined ||
-      pendingSurplusShares === undefined ||
       susdfrRate === undefined ||
       minRedemptionValue === undefined ||
       queuePaused === undefined ||
@@ -1057,7 +1050,7 @@ export function YieldNetworkVaultSurface() {
     if (unresolvedPastDue > 0n) return "A facility has unresolved past-due exposure; sUSDfr exits are temporarily frozen.";
     if (reserveLossLocked) return "Reserve-loss exit lock is active; queue withdrawals are frozen pending resolution.";
     if (effectiveMaxWithdraw) {
-      if (netWithdrawableShares === 0n) return "No net withdrawable sUSDfr balance available.";
+      if (netWithdrawableShares === 0n) return "No active sUSDfr balance available.";
       if (userRealizedActiveUsdfr === undefined) return "Quoting whole-position canonical sUSDfr value…";
       if (userRealizedActiveUsdfr < minRedemptionValue) {
         return `Position value is below the ${fmtAmount(minRedemptionValue, 18, 2)} USDfr RedemptionQueue minimum. Use "Withdraw Dust as sUSDfr" below to exit directly and unlock shortfall.`;
@@ -1066,7 +1059,7 @@ export function YieldNetworkVaultSurface() {
       if (withdrawParse.error) return withdrawParse.error;
       if (parsedWithdrawShares === null) return "Enter sUSDfr shares to queue.";
       if (parsedWithdrawShares > netWithdrawableShares) {
-        return "Amount exceeds your net withdrawable sUSDfr balance.";
+        return "Amount exceeds your active sUSDfr balance.";
       }
       if (wholeWithdrawAssets === undefined) return "Quoting whole-position canonical sUSDfr value…";
       if (wholeWithdrawAssets < minRedemptionValue) {
@@ -1077,19 +1070,11 @@ export function YieldNetworkVaultSurface() {
         if (wholeResidualAssets === undefined) return "Quoting residual position canonical sUSDfr value…";
         const effectiveMinVal =
           minRedemptionValue > ONE_USDC_WAD ? minRedemptionValue + 10n ** 18n : ONE_USDC_WAD + 10n ** 18n;
-        // YN-02 / D068: Match contract _planWithdraw (`susdfr.convertToAssets(netAvail - shares)`).
+        // YN-02 / D068: Match contract _planWithdraw (`susdfr.convertToAssets(grossShares - shares)`).
         const remNetValue = wholeResidualAssets;
-        const skimmedShares =
-          pendingSurplusShares > 0n && netWithdrawableShares > 0n
-            ? ((pendingSurplusShares * parsedWithdrawShares + netWithdrawableShares - 1n) / netWithdrawableShares) >
-              pendingSurplusShares
-              ? pendingSurplusShares
-              : (pendingSurplusShares * parsedWithdrawShares + netWithdrawableShares - 1n) / netWithdrawableShares
-            : 0n;
-        const grossRetired = parsedWithdrawShares + skimmedShares;
         const principalReduced =
           userActiveShares > 0n
-            ? (userActivePrincipal18 * grossRetired + userActiveShares - 1n) / userActiveShares
+            ? (userActivePrincipal18 * parsedWithdrawShares + userActiveShares - 1n) / userActiveShares
             : 0n;
         if (remNetValue < effectiveMinVal || principalReduced >= userActivePrincipal18) {
           return `Partial withdrawal would leave a sub-minimum residual (< ${fmtAmount(effectiveMinVal, 18, 2)} USDfr). Click MAX to withdraw your full position.`;
@@ -1113,7 +1098,6 @@ export function YieldNetworkVaultSurface() {
     userActiveShares,
     userActivePrincipal18,
     netWithdrawableShares,
-    pendingSurplusShares,
     susdfrRate,
     minRedemptionValue,
     queuePaused,
@@ -1552,8 +1536,8 @@ export function YieldNetworkVaultSurface() {
       : programState === 0
         ? "Awaiting First YN Deposit (90-Day Clock Armed)"
         : programState >= 1 && programState <= 3 && activeFloorBps !== undefined && programSecRemaining !== undefined
-          ? `Tier ${programState} Active · ${(activeFloorBps / 100).toFixed(2)}% p.a. Fixed · ${formatYnDuration(programSecRemaining)} left`
-          : `90-Day Fixed Term Completed · Normal Variable sUSDfr (${YN_POST_LAUNCH_TARGET_LABEL})`;
+          ? `Tier ${programState} Active · ${(activeFloorBps / 100).toFixed(2)}% p.a. Floor · ${formatYnDuration(programSecRemaining)} left`
+          : `90-Day Floor Completed · Normal Variable sUSDfr (${YN_POST_LAUNCH_TARGET_LABEL})`;
 
   const accessBadgeText =
     allowlistEnabled === undefined
@@ -1711,7 +1695,7 @@ export function YieldNetworkVaultSurface() {
                 </p>
               </div>
               <p className="mt-3 text-[12px] leading-[1.45] text-ink-muted">
-                Fixed 90-day rate · shortfall via Sylva, excess delta retained
+                One-way 90-day floor · shortfall via Sylva, 100% upside kept
               </p>
             </div>
           );
@@ -1821,7 +1805,7 @@ export function YieldNetworkVaultSurface() {
         <div className="panel flex flex-col justify-between p-5">
           <div>
             <div className="flex h-6 items-center justify-between gap-2">
-              <span className="running-head whitespace-nowrap">90-Day Fixed Clock</span>
+              <span className="running-head whitespace-nowrap">90-Day Floor Clock</span>
             </div>
             <p className="mt-2.5 flex items-baseline gap-1.5 whitespace-nowrap tnum text-[22px] font-semibold leading-tight tracking-tight text-ink">
               {programState === undefined ? (
@@ -1907,7 +1891,7 @@ export function YieldNetworkVaultSurface() {
           {(
             [
               ["deposit", "1. Deposit USDC"],
-              ["floor", "2. 90-Day Fixed Term & Delta"],
+              ["floor", "2. 90-Day Floor & Shortfall"],
               ["withdraw", "3. Withdraw (21-Day Min FIFO)"],
             ] as const
           ).map(([id, label]) => (
@@ -1995,7 +1979,7 @@ export function YieldNetworkVaultSurface() {
                       : vaultReads?.[6]?.status === "failure" || vaultReadsError
                         ? "remaining time unavailable (read error)"
                         : "checking remaining time…"}
-                    ). New deposits receive the active fixed-rate tier for the remainder of the global 90-day window.
+                    ). New deposits receive the active yield-floor tier (with 100% upside pass-through) for the remainder of the global 90-day window.
                   </div>
                 ) : null}
 
@@ -2079,7 +2063,7 @@ export function YieldNetworkVaultSurface() {
                   </h3>
                   <div className="space-y-2.5 text-[13px]">
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-ink-muted">Net withdrawable sUSDfr</span>
+                      <span className="text-ink-muted">Active sUSDfr balance</span>
                       <span className="tnum text-right font-medium text-ink">
                         {netWithdrawableShares !== undefined
                           ? `${fmtAmount(netWithdrawableShares, SHARE_DECIMALS, 4)} sUSDfr`
@@ -2105,7 +2089,7 @@ export function YieldNetworkVaultSurface() {
                       </div>
                     ) : null}
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-ink-muted">Current net NAV value</span>
+                      <span className="text-ink-muted">Current NAV value</span>
                       <span className="tnum text-right font-medium text-ink">
                         {protocolReads?.[10]?.status === "failure"
                           ? "Read error"
@@ -2121,10 +2105,12 @@ export function YieldNetworkVaultSurface() {
                       </span>
                     </div>
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-ink-muted">Retained delta (&gt; fixed rate)</span>
-                      <span className="tnum text-right font-medium text-ink">
-                        {totalRetainedSurplusUsdfr !== undefined
-                          ? `$${fmtFixedTrunc(totalRetainedSurplusUsdfr, 18, 2)}`
+                      <span className="text-ink-muted">Above-floor yield kept</span>
+                      <span
+                        className={`tnum text-right font-medium ${hasAboveFloorDisplay ? "text-emerald-700" : "text-ink"}`}
+                      >
+                        {aboveFloorDisplay !== null
+                          ? `${hasAboveFloorDisplay ? "+" : ""}$${aboveFloorDisplay}`
                           : "–"}
                       </span>
                     </div>
@@ -2138,22 +2124,36 @@ export function YieldNetworkVaultSurface() {
                   <ol className="list-decimal space-y-1.5 pl-4">
                     <li>USDC mints canonical USDfr 1:1 and stakes into canonical sUSDfr (ADR-0002 variable yield).</li>
                     <li>
-                      During Days 1–90, yield is fixed cumulatively at 14% / 13% / 12% p.a.: shortfalls are covered by
-                      Sylva&apos;s non-recourse USDC escrow (capped at balance), and excess sUSDfr yield above the
-                      fixed rate is retained by Forest Road.
+                      During Days 1–90, a cumulative one-way yield floor applies (14% / 13% / 12% p.a.): net shortfalls
+                      below the floor are covered by Sylva&apos;s non-recourse USDC escrow (capped at balance), while
+                      100% of sUSDfr yield above the floor passes through to depositors.
                     </li>
                     <li>
-                      From Day 91 onward, positions pass through 100% of normal variable sUSDfr yield (~12% net
-                      variable target; uncapped, unfloored, and not guaranteed).
+                      From Day 91 onward, positions continue passing through 100% of normal variable sUSDfr yield (~12%
+                      net variable target; uncapped, unfloored, and not guaranteed).
                     </li>
                     <li>
-                      Wrapped YN positions are non-transferable; active sUSDfr shares accrue Forest Road participation
-                      points off-chain via vault events (shown on the{" "}
-                      <Link href="/points" className="underline underline-offset-2 hover:text-ink">
-                        Points page
-                      </Link>
-                      ) rather than directly on the on-chain PointsModule, and credit losses remain subject to the
-                      3-layer cascade (Curator → sGROVE → sUSDfr).
+                      Wrapped YN positions are non-transferable;{" "}
+                      {ynPointsEnabled ? (
+                        <>
+                          active sUSDfr shares accrue Forest Road participation points off-chain via vault events (shown
+                          on the{" "}
+                          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                            Points page
+                          </Link>
+                          ) rather than directly on the on-chain PointsModule
+                        </>
+                      ) : (
+                        <>
+                          off-chain per-depositor participation points attribution on the{" "}
+                          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                            Points page
+                          </Link>{" "}
+                          activates retroactively from deposit once protocol-exemption governance completes (pooled
+                          vault custody is excluded from individual rankings until then)
+                        </>
+                      )}
+                      , and credit losses remain subject to the 3-layer cascade (Curator → sGROVE → sUSDfr).
                     </li>
                     <li>Withdrawals enter canonical RedemptionQueue (irrevocable, 21-day min FIFO cooldown).</li>
                   </ol>
@@ -2162,7 +2162,7 @@ export function YieldNetworkVaultSurface() {
             </div>
           ) : null}
 
-          {/* ── TAB 2: 90-DAY FIXED TERM & DELTA ────────────────────────── */}
+          {/* ── TAB 2: 90-DAY FLOOR & SHORTFALL ─────────────────────────── */}
           {tab === "floor" ? (
             <div className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -2173,7 +2173,7 @@ export function YieldNetworkVaultSurface() {
                       {totalAccruedUsdc !== undefined ? `${fmtAmount(totalAccruedUsdc, 6, 2)} USDC` : "–"}
                     </p>
                   </div>
-                  <p className="mt-1.5 text-[11.5px] text-ink-faint">If sUSDfr &lt; fixed rate</p>
+                  <p className="mt-1.5 text-[11.5px] text-ink-faint">If sUSDfr &lt; yield floor</p>
                 </div>
                 <div className="flex flex-col justify-between rounded-card border border-line bg-surface/40 p-4">
                   <div>
@@ -2189,19 +2189,27 @@ export function YieldNetworkVaultSurface() {
                         ? claimedUsdc !== undefined && claimedUsdc > 0n
                           ? `Claimed: ${fmtAmount(claimedUsdc, 6, 2)} USDC`
                           : "Unlocked"
-                        : "Connect wallet to view"}
+                        : !isConnected
+                          ? "Connect wallet to view"
+                          : shortfallReadFailed
+                            ? "Read error"
+                            : "Loading…"}
                   </p>
                 </div>
                 <div className="flex flex-col justify-between rounded-card border border-line bg-surface/40 p-4">
                   <div>
-                    <p className="running-head whitespace-nowrap">Retained Delta</p>
-                    <p className="mt-2 whitespace-nowrap tnum text-[20px] font-semibold leading-tight text-ink">
-                      {totalRetainedSurplusUsdfr !== undefined
-                        ? `$${fmtFixedTrunc(totalRetainedSurplusUsdfr, 18, 2)}`
+                    <p className="running-head whitespace-nowrap">Above-Floor Yield Kept</p>
+                    <p
+                      className={`mt-2 whitespace-nowrap tnum text-[20px] font-semibold leading-tight ${
+                        hasAboveFloorDisplay ? "text-emerald-700" : "text-ink"
+                      }`}
+                    >
+                      {aboveFloorDisplay !== null
+                        ? `${hasAboveFloorDisplay ? "+" : ""}$${aboveFloorDisplay}`
                         : "–"}
                     </p>
                   </div>
-                  <p className="mt-1.5 text-[11.5px] text-ink-faint">Excess sUSDfr yield &gt; fixed</p>
+                  <p className="mt-1.5 text-[11.5px] text-ink-faint">100% upside kept by depositor</p>
                 </div>
                 <div className="flex flex-col justify-between rounded-card border border-line bg-surface/40 p-4">
                   <div>
@@ -2216,10 +2224,10 @@ export function YieldNetworkVaultSurface() {
 
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface/50 p-4">
                 <p className="max-w-2xl text-[13px] leading-relaxed text-ink-muted">
-                  Cumulative two-way settlement nets above-rate and below-rate sub-periods across your active 90-day
-                  holding window. Net shortfalls pay from Sylva&apos;s non-recourse USDC escrow (unlocking at Day 90 or
-                  full exit); net excess sUSDfr yield above the fixed rate is retained in sUSDfr shares at Day 90 (or
-                  pro-rata on early withdrawal). Day 91+ passes through full variable sUSDfr yield.
+                  Cumulative one-way floor settlement nets above-floor and below-floor sub-periods across your active
+                  90-day holding window. Net shortfalls below the floor pay from Sylva&apos;s non-recourse USDC escrow
+                  (unlocking at Day 90 or full exit), while 100% of sUSDfr yield above the floor remains in your sUSDfr
+                  shares with zero surplus skimming. Day 91+ continues passing through full variable sUSDfr yield.
                 </p>
                 <button
                   type="button"
@@ -2240,20 +2248,20 @@ export function YieldNetworkVaultSurface() {
                 </button>
               </div>
 
-              {/* Interactive 90-Day Fixed-Term & Delta Estimator */}
+              {/* Interactive 90-Day Floor & Upside Estimator */}
               <div className="space-y-4 rounded-card border border-line p-5">
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div className="space-y-1">
                     <h3 className="font-display text-[16px] font-semibold tracking-tight text-ink">
-                      90-Day Fixed-Rate &amp; Delta Estimator (
+                      90-Day Floor &amp; Upside Estimator (
                       {hasLiveEstimatorClock
                         ? `${estimate.coveredDays.toFixed(1)} Remaining Program Days`
                         : "Illustrative 90-day full-term preview (live clock unavailable)"}
                       )
                     </h3>
                     <p className="text-[12.5px] text-ink-muted">
-                      Illustrative simple-APR model matching on-chain cumulative settlement (shortfall paid by Sylva;
-                      surplus retained by Forest Road).
+                      Illustrative simple-APR model matching on-chain cumulative one-way floor settlement (shortfall
+                      paid by Sylva; 100% of above-floor upside kept by depositor).
                     </p>
                     {!estDepositValid || !estAprValid ? (
                       <p className="text-[12px] text-amber-700">
@@ -2305,67 +2313,88 @@ export function YieldNetworkVaultSurface() {
                       <tr>
                         <th className="running-head whitespace-nowrap py-2.5 pr-4 text-left">Window</th>
                         <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Days</th>
-                        <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Fixed APR</th>
-                        <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Fixed Payout</th>
+                        <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Floor APR</th>
+                        <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Floor Target</th>
                         <th className="running-head whitespace-nowrap py-2.5 px-4 text-right">Base sUSDfr</th>
-                        <th className="running-head whitespace-nowrap py-2.5 pl-4 text-right">Net Delta</th>
+                        <th className="running-head whitespace-nowrap py-2.5 pl-4 text-right">
+                          vs. Floor (Nets Cumulatively)
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line tnum">
-                      {estimate.tiers.map((t) => (
-                        <tr key={t.tier}>
-                          <td className="whitespace-nowrap py-2.5 pr-4 font-medium text-ink">{t.label}</td>
-                          <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink-muted">
-                            {t.days.toFixed(1)}d
-                          </td>
-                          <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink">
-                            {(t.floorBps / 100).toFixed(2)}% p.a.
-                          </td>
-                          <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink">
-                            {fmtUsd(t.requiredFloorUsd)}
-                          </td>
-                          <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink-muted">
-                            {fmtUsd(t.baseYieldUsd)}
-                          </td>
-                          <td
-                            className={`whitespace-nowrap py-2.5 pl-4 text-right font-medium ${
-                              t.sylvaShortfallUsd > 0 ? "text-accent" : "text-ink-muted"
-                            }`}
-                          >
-                            {t.sylvaShortfallUsd > 0
-                              ? `+${fmtUsd(t.sylvaShortfallUsd)} Sylva`
-                              : t.retainedSurplusUsd > 0
-                                ? `-${fmtUsd(t.retainedSurplusUsd)} Retained`
-                                : "$0.00"}
-                          </td>
-                        </tr>
-                      ))}
-                      <tr className="bg-surface/60 font-semibold">
-                        <td className="whitespace-nowrap py-3 pr-4 text-ink">
-                          Cumulative Net · {estimate.blendedAprPct.toFixed(2)}% Fixed APR
-                        </td>
-                        <td className="whitespace-nowrap py-3 px-4 text-right text-ink">
-                          {estimate.coveredDays.toFixed(1)}d
-                        </td>
-                        <td className="whitespace-nowrap py-3 px-4 text-right text-ink-faint">–</td>
-                        <td className="whitespace-nowrap py-3 px-4 text-right text-ink">
-                          {fmtUsd(estimate.totalRequiredFloorUsd)}
-                        </td>
-                        <td className="whitespace-nowrap py-3 px-4 text-right text-ink-muted">
-                          {fmtUsd(estimate.totalBaseYieldUsd)}
-                        </td>
-                        <td
-                          className={`whitespace-nowrap py-3 pl-4 text-right ${
-                            estimate.totalSylvaShortfallUsd > 0 ? "text-accent" : "text-ink"
-                          }`}
-                        >
-                          {estimate.totalSylvaShortfallUsd > 0
-                            ? `+${fmtUsd(estimate.totalSylvaShortfallUsd)} Sylva`
-                            : estimate.totalRetainedSurplusUsd > 0
-                              ? `-${fmtUsd(estimate.totalRetainedSurplusUsd)} Retained`
-                              : "$0.00"}
-                        </td>
-                      </tr>
+                      {estimate.tiers.map((t) => {
+                        const showTierDeficit = Math.round(t.sylvaShortfallUsd * 100) > 0;
+                        const showTierUpside = Math.round(t.aboveFloorUpsideUsd * 100) > 0;
+                        return (
+                          <tr key={t.tier}>
+                            <td className="whitespace-nowrap py-2.5 pr-4 font-medium text-ink">{t.label}</td>
+                            <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink-muted">
+                              {t.days.toFixed(1)}d
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink">
+                              {(t.floorBps / 100).toFixed(2)}% p.a.
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink">
+                              {fmtUsd(t.requiredFloorUsd)}
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 px-4 text-right text-ink-muted">
+                              {fmtUsd(t.baseYieldUsd)}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap py-2.5 pl-4 text-right font-medium ${
+                                showTierDeficit
+                                  ? "text-accent"
+                                  : showTierUpside
+                                    ? "text-emerald-700"
+                                    : "text-ink-muted"
+                              }`}
+                            >
+                              {showTierDeficit
+                                ? `-${fmtUsd(t.sylvaShortfallUsd)} vs floor`
+                                : showTierUpside
+                                  ? `+${fmtUsd(t.aboveFloorUpsideUsd)} vs floor`
+                                  : "$0.00"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {(() => {
+                        const showTotalShortfall = Math.round(estimate.totalSylvaShortfallUsd * 100) > 0;
+                        const showTotalUpside = Math.round(estimate.totalAboveFloorUpsideUsd * 100) > 0;
+                        return (
+                          <tr className="bg-surface/60 font-semibold">
+                            <td className="whitespace-nowrap py-3 pr-4 text-ink">
+                              Cumulative Total · {fmtUsd(estimate.totalCombinedYieldUsd)} (
+                              {estimate.blendedAprPct.toFixed(2)}% APR)
+                            </td>
+                            <td className="whitespace-nowrap py-3 px-4 text-right text-ink">
+                              {estimate.coveredDays.toFixed(1)}d
+                            </td>
+                            <td className="whitespace-nowrap py-3 px-4 text-right text-ink-faint">–</td>
+                            <td className="whitespace-nowrap py-3 px-4 text-right text-ink">
+                              {fmtUsd(estimate.totalRequiredFloorUsd)}
+                            </td>
+                            <td className="whitespace-nowrap py-3 px-4 text-right text-ink-muted">
+                              {fmtUsd(estimate.totalBaseYieldUsd)}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap py-3 pl-4 text-right ${
+                                showTotalShortfall
+                                  ? "text-accent"
+                                  : showTotalUpside
+                                    ? "text-emerald-700"
+                                    : "text-ink"
+                              }`}
+                            >
+                              {showTotalShortfall
+                                ? `+${fmtUsd(estimate.totalSylvaShortfallUsd)} Sylva`
+                                : showTotalUpside
+                                  ? `+${fmtUsd(estimate.totalAboveFloorUpsideUsd)} Upside Kept`
+                                  : "$0.00"}
+                            </td>
+                          </tr>
+                        );
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -2446,7 +2475,7 @@ export function YieldNetworkVaultSurface() {
                     </div>
                     {effectiveMaxWithdraw ? (
                       <p className="mt-1.5 text-[12px] text-ink-muted">
-                        Full-position atomic exit armed (<span className="font-medium text-ink">100% of net withdrawable sUSDfr</span>). Editing the amount or adding a new deposit switches back to exact partial shares.
+                        Full-position atomic exit armed (<span className="font-medium text-ink">100% of active sUSDfr</span>). Editing the amount or adding a new deposit switches back to exact partial shares.
                       </p>
                     ) : null}
                     {withdrawParse.error && !effectiveMaxWithdraw ? (
@@ -2463,7 +2492,7 @@ export function YieldNetworkVaultSurface() {
                     />
                     <span>
                       I understand that queue requests are <strong className="font-medium text-ink">irrevocable</strong>,
-                      fixed-rate accrual stops immediately on queued shares, and settlement takes a minimum of{" "}
+                      90-day floor accrual stops immediately on queued shares, and settlement takes a minimum of{" "}
                       <span className="tnum font-medium text-ink">
                         {redeemCooldownSec !== undefined ? `${Math.round(redeemCooldownSec / 86_400)} days` : "21 days"}
                       </span>{" "}
@@ -2491,7 +2520,7 @@ export function YieldNetworkVaultSurface() {
                   {isDustPosition ? (
                     <div className="space-y-2.5 rounded-card border border-amber-500/40 bg-amber-500/10 p-4 text-[12.5px] leading-relaxed text-amber-900">
                       <p>
-                        Your remaining net position is below the RedemptionQueue minimum (
+                        Your remaining active position is below the RedemptionQueue minimum (
                         {minRedemptionValue !== undefined ? `$${fmtAmount(minRedemptionValue, 18, 2)} USDfr` : "–"}).
                         You can withdraw the remaining dust directly as canonical sUSDfr shares and immediately unlock
                         any accrued Sylva shortfall.
@@ -2529,11 +2558,11 @@ export function YieldNetworkVaultSurface() {
                       <strong className="font-medium text-ink">Withdraw Dust as sUSDfr</strong>.
                     </li>
                     <li>
-                      Early withdrawal during Days 1–90 stops fixed-rate accrual immediately on queued shares, settles
-                      any pro-rata excess delta above the fixed rate into Forest Road&apos;s retained sUSDfr pool, and
-                      unlocks any accrued Sylva shortfall upon full exit. Partial exits keep prior cumulative net
-                      shortfall/surplus in your single account-level netting ledger against your remaining active shares
-                      until Day 90 or full exit.
+                      Early withdrawal during Days 1–90 stops 90-day floor accrual immediately on queued shares, delivers
+                      100% of your active sUSDfr shares (including any above-floor yield earned) into the
+                      RedemptionQueue with zero surplus skimming, and unlocks any accrued Sylva shortfall upon full
+                      exit. Partial exits retire the exited tranche&apos;s pro-rata above-floor overhang and keep prior
+                      cumulative shortfall in your single account-level ledger until Day 90 or full exit.
                     </li>
                     <li>
                       Once settled by the queue keeper, claim as <strong className="font-medium text-ink">USDC</strong>{" "}
@@ -2795,22 +2824,37 @@ export function YieldNetworkVaultSurface() {
           Core sUSDfr remains a strictly variable-yield pass-through vault (ADR-0002) net of protocol management and
           performance fees ({feeSummaryText}) with no fixed-rate obligation on Forest Road Vault&apos;s credit
           portfolio. Credit losses follow the three-layer loss cascade (curator first-loss → sGROVE backstop → sUSDfr
-          senior principal). During the 90-day Yield Network launch term (fixed 14% p.a. Days 1–30, 13% Days 31–60, 12%
-          Days 61–90 from the first qualifying YN deposit), cumulative shortfalls below the fixed rate are funded
-          strictly on a non-recourse basis from Sylva&apos;s isolated on-chain USDC subsidy escrow (capped at its live
-          balance and excluding principal credit-loss write-downs), while cumulative excess sUSDfr yield above the
-          fixed rate is retained by Forest Road in sUSDfr shares.
+          senior principal). During the 90-day Yield Network launch floor (14% p.a. Days 1–30, 13% Days 31–60, 12% Days
+          61–90 from the first qualifying YN deposit), cumulative net shortfalls below the floor are funded strictly on
+          a non-recourse basis from Sylva&apos;s isolated on-chain USDC subsidy escrow (capped at its live balance and
+          excluding principal credit-loss write-downs), while 100% of sUSDfr yield above the floor passes through to
+          depositors.
         </p>
         <p>
-          After Day 90, returns revert strictly to standard variable sUSDfr net performance (~12% net variable target;
-          variable, uncapped, unfloored, and not guaranteed). Withdrawals are irrevocable and subject to canonical
-          21-day minimum FIFO RedemptionQueue cooldown, epoch idle-liquidity caps, past-due/custody exit freezes, and
-          conservative redemption NAV (ADR-0022). Active sUSDfr shares held in the Yield Network vault accrue Forest
-          Road participation points under the same 1×→2× 365-day schedule as direct sUSDfr, attributed off-chain to
-          each depositor from vault events on the{" "}
-          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
-            Points page
-          </Link>{" "}
+          After Day 90, the Sylva floor ends and returns continue strictly at standard variable sUSDfr net performance
+          (~12% net variable target; variable, uncapped, unfloored, and not guaranteed). Withdrawals are irrevocable and
+          subject to canonical 21-day minimum FIFO RedemptionQueue cooldown, epoch idle-liquidity caps, past-due/custody
+          exit freezes, and conservative redemption NAV (ADR-0022).{" "}
+          {ynPointsEnabled ? (
+            <>
+              Active sUSDfr shares held in the Yield Network vault accrue Forest Road participation points under the
+              same 1×→2× 365-day schedule as direct sUSDfr, attributed off-chain to each depositor from vault events on
+              the{" "}
+              <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                Points page
+              </Link>
+            </>
+          ) : (
+            <>
+              Off-chain per-depositor participation points attribution under the same 1×→2× 365-day schedule activates
+              retroactively from deposit on the{" "}
+              <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                Points page
+              </Link>{" "}
+              once protocol-exemption governance completes (pooled vault custody is excluded from individual rankings
+              until then)
+            </>
+          )}{" "}
           (points are not a token and carry no promise of value or
           conversion). Nothing on this interface characterizes USDfr, sUSDfr, or the Yield Network vault under
           securities law; legal and KYC perimeter determinations remain counsel&apos;s.

@@ -194,11 +194,48 @@ checkAbi(
   REGISTRY_ABI,
   artifactAbi("CollateralRegistry", "CollateralRegistry"),
 );
+const ynVaultArtifact = artifactAbi("YieldNetworkVault", "YieldNetworkVault");
 checkAbi(
   "YieldNetworkVault points mirror",
   YN_POINTS_ABI,
-  artifactAbi("YieldNetworkVault", "YieldNetworkVault"),
+  ynVaultArtifact,
 );
+{
+  const ynCompiledSigs = new Set(
+    ynVaultArtifact
+      .filter((item) => item.type === "function" || item.type === "event" || item.type === "error")
+      .map((item) => `${item.type}:${selector(item)}`),
+  );
+  check(
+    "YieldNetworkVault v5.0: previewUserFloor(address) exists in compiled ABI",
+    ynCompiledSigs.has("function:previewUserFloor(address)"),
+  );
+  for (const removed of [
+    "function:previewUserFixedTerm(address)",
+    "function:TREASURY_ROLE()",
+    "function:claimSurplusShares(address,uint256)",
+    "function:claimableSurplusShares()",
+    "function:totalSurplusSharesRetained()",
+    "event:SurplusSharesRetained(address,uint256,uint256,uint256)",
+    "event:SurplusSharesClaimed(address,uint256)",
+    "error:YN_InsufficientSurplusShares(uint256,uint256)",
+    "error:YN_VaultNotProtocolExempt()",
+  ]) {
+    check(`YieldNetworkVault v5.0: removed ${removed} absent from compiled ABI`, !ynCompiledSigs.has(removed));
+  }
+  const ynLib = source("./src/lib/yieldNetworkVault.ts");
+  const ynSurface = source("./src/components/app/YieldNetworkVaultSurface.tsx");
+  check(
+    "YieldNetworkVault v5.0: frontend lib & surface wired to previewUserFloor (no v4 fixed-term/surplus ABI)",
+    ynLib.includes('"previewUserFloor(address)"') &&
+      !ynLib.includes("previewUserFixedTerm") &&
+      !ynLib.includes("YN_InsufficientSurplusShares") &&
+      ynSurface.includes("useWriteFlow") &&
+      ynSurface.includes('"previewUserFloor"') &&
+      !ynSurface.includes("previewUserFixedTerm") &&
+      !ynSurface.includes("pendingSurplusShares"),
+  );
+}
 
 const writeFlow = source("./src/components/app/useWriteFlow.ts");
 const contractConfig = source("./src/config/contracts.ts");

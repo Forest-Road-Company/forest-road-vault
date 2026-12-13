@@ -703,18 +703,6 @@ export const YN_POINTS_ABI = [
     inputs: [
       {name: "owner", type: "address", indexed: true},
       {name: "sharesOut", type: "uint256", indexed: false},
-      {name: "surplusSharesSkimmed", type: "uint256", indexed: false},
-    ],
-  },
-  {
-    type: "event",
-    name: "SurplusSharesRetained",
-    anonymous: false,
-    inputs: [
-      {name: "account", type: "address", indexed: true},
-      {name: "surplusUsdfr18", type: "uint256", indexed: false},
-      {name: "surplusShares", type: "uint256", indexed: false},
-      {name: "settlementRate", type: "uint256", indexed: false},
     ],
   },
   {type: "function", name: "usdc", stateMutability: "view", inputs: [], outputs: [{type: "address"}]},
@@ -739,7 +727,6 @@ export const YN_POINTS_ABI = [
       {name: "cumReq18", type: "uint256"},
       {name: "cumActSigned18", type: "int256"},
       {name: "claimedShortfall18", type: "uint256"},
-      {name: "settledSurplus18", type: "uint256"},
       {name: "owedUsdcSnapshot", type: "uint256"},
       {name: "countedUnsettled", type: "bool"},
       {name: "programSettled", type: "bool"},

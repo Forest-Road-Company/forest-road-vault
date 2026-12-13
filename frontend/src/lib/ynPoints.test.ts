@@ -26,8 +26,7 @@ describe("replayYnVaultPoints", () => {
     const ynEvents: YnPositionEvent[] = [
       {blockNumber: 100n, logIndex: 0, timestamp: LAUNCH_TS + 10n * DAY, kind: "deposit", owner: ALICE, shares: 1_000n * SHARE_UNIT},
       {blockNumber: 110n, logIndex: 1, timestamp: LAUNCH_TS + 40n * DAY, kind: "deposit", owner: ALICE, shares: 500n * SHARE_UNIT},
-      {blockNumber: 120n, logIndex: 0, timestamp: LAUNCH_TS + 90n * DAY, kind: "surplus", owner: ALICE, shares: 25n * SHARE_UNIT},
-      {blockNumber: 120n, logIndex: 1, timestamp: LAUNCH_TS + 90n * DAY, kind: "withdraw", owner: ALICE, shares: 475n * SHARE_UNIT},
+      {blockNumber: 120n, logIndex: 0, timestamp: LAUNCH_TS + 90n * DAY, kind: "withdraw", owner: ALICE, shares: 500n * SHARE_UNIT},
       {blockNumber: 130n, logIndex: 0, timestamp: LAUNCH_TS + 150n * DAY, kind: "deposit", owner: BOB, shares: 2_500n * SHARE_UNIT},
       {blockNumber: 140n, logIndex: 0, timestamp: LAUNCH_TS + 400n * DAY, kind: "dust", owner: ALICE, shares: 1_000n * SHARE_UNIT},
     ];
@@ -50,14 +49,12 @@ describe("replayYnVaultPoints", () => {
     expect(ynOut.get(BOB.toLowerCase())?.points).toBe(morphoOut.get(BOB.toLowerCase())?.points);
   });
 
-  it("handles Day-90 SurplusSharesRetained + DustWithdrawnAsSUSDfr without double-subtracting skimmed shares", () => {
+  it("handles Day-90 DustWithdrawnAsSUSDfr cleanly (100% of shares withdrawn, accrual stops at exit)", () => {
     const t0 = LAUNCH_TS + DAY;
     const t90 = t0 + 90n * DAY;
     const events: YnPositionEvent[] = [
       {blockNumber: 10n, logIndex: 0, timestamp: t0, kind: "deposit", owner: ALICE, shares: 100n * SHARE_UNIT},
-      // withdrawDustAsSUSDfr emits SurplusSharesRetained(surplusShares=2) then DustWithdrawnAsSUSDfr(sharesOut=98)
-      {blockNumber: 20n, logIndex: 0, timestamp: t90, kind: "surplus", owner: ALICE, shares: 2n * SHARE_UNIT},
-      {blockNumber: 20n, logIndex: 1, timestamp: t90, kind: "dust", owner: ALICE, shares: 98n * SHARE_UNIT},
+      {blockNumber: 20n, logIndex: 0, timestamp: t90, kind: "dust", owner: ALICE, shares: 100n * SHARE_UNIT},
     ];
     const result = replayYnVaultPoints(events, BASE_EPOCHS, t90 + 30n * DAY);
     const alice = result.get(ALICE.toLowerCase())!;
@@ -68,12 +65,12 @@ describe("replayYnVaultPoints", () => {
     expect(alice.points).toBeGreaterThan(9_000n * WAD);
   });
 
-  it("ignores zero-share events cleanly (e.g. 0-share DustWithdrawnAsSUSDfr when 100% was surplus)", () => {
+  it("ignores zero-share events cleanly without perturbing balances or points", () => {
     const t0 = LAUNCH_TS + DAY;
     const t1 = t0 + 10n * DAY;
     const events: YnPositionEvent[] = [
       {blockNumber: 10n, logIndex: 0, timestamp: t0, kind: "deposit", owner: ALICE, shares: 50n * SHARE_UNIT},
-      {blockNumber: 20n, logIndex: 0, timestamp: t1, kind: "surplus", owner: ALICE, shares: 50n * SHARE_UNIT},
+      {blockNumber: 20n, logIndex: 0, timestamp: t1, kind: "withdraw", owner: ALICE, shares: 50n * SHARE_UNIT},
       {blockNumber: 20n, logIndex: 1, timestamp: t1, kind: "dust", owner: ALICE, shares: 0n},
     ];
     const result = replayYnVaultPoints(events, BASE_EPOCHS, t1);

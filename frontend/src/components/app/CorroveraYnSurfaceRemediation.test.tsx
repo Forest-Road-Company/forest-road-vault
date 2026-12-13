@@ -253,11 +253,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
             ok([500n * 10n ** 6n, 0n, 500n * 10n ** 6n, 0n, true]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 500n * 10n ** 6n, true]),
+            ok([0n, 0n, 500n * 10n ** 6n, true]),
           ],
           refetch: vi.fn(),
         };
@@ -292,11 +292,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(54n), // 54 lifetime requests!
-            ok([0n, 0n, 0n, 0n, 0n, 0n, true]),
+            ok([0n, 0n, 0n, true]),
           ],
           refetch: vi.fn(),
         };
@@ -342,11 +342,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -378,11 +378,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -409,11 +409,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -439,11 +439,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -467,11 +467,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -501,11 +501,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
             ok([500n * 10n ** 6n, 0n, 500n * 10n ** 6n, 0n, true]),
             ok(true),
             ok(1n),
-            ok([0n, 0n, 0n, 0n, 0n, 500n * 10n ** 6n, true]),
+            ok([0n, 0n, 500n * 10n ** 6n, true]),
           ],
           refetch: vi.fn(),
         };
@@ -547,11 +547,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             fail("getUserRequestCount RPC error"),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -582,11 +582,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, true]),
             ok([1_000n * 10n ** 6n, 0n, 1_000n * 10n ** 6n, 0n, true]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 1_000n * 10n ** 6n, true]),
+            ok([0n, 0n, 1_000n * 10n ** 6n, true]),
           ],
           refetch: vi.fn(),
         };
@@ -673,11 +673,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
         return {
           isError: forceUserReadsError,
           data: [
-            ok([shares, principal, principal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([shares, principal, principal, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([1_000n * 10n ** 6n, 0n, 1_000n * 10n ** 6n, 0n, true]),
             fail("depositorAllowed deposit-only failure"),
             failRequestCount ? fail("getUserRequestCount deposit-only failure") : ok(1n),
-            ok([shares, 0n, shares, 0n, 0n, 1_000n * 10n ** 6n, false]),
+            ok([shares, 0n, 1_000n * 10n ** 6n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -756,11 +756,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([5n * 10n ** 23n, 5n * 10n ** 17n, 5n * 10n ** 17n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([5n * 10n ** 23n, 5n * 10n ** 17n, 5n * 10n ** 17n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(5n),
-            ok([5n * 10n ** 23n, 0n, 5n * 10n ** 23n, 0n, 0n, 0n, false]),
+            ok([5n * 10n ** 23n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -822,12 +822,12 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([5n * 10n ** 23n, 5n * 10n ** 17n, 5n * 10n ** 17n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([5n * 10n ** 23n, 5n * 10n ** 17n, 5n * 10n ** 17n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
             // 0.5 sUSDfr shares (~$0.525 < $1.00 minRedemptionValue) -> dust escape hatch!
-            ok([5n * 10n ** 23n, 0n, 5n * 10n ** 23n, 0n, 0n, 0n, false]),
+            ok([5n * 10n ** 23n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -869,11 +869,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -927,13 +927,13 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             failShortfall
               ? fail("previewUserShortfall failed")
               : ok([5_000n * 10n ** 6n, 0n, 5_000n * 10n ** 6n, 0n, true]),
             ok(true),
             ok(0n),
-            ok([10_000n * 10n ** 24n, 0n, 10_000n * 10n ** 24n, 0n, 0n, 5_000n * 10n ** 6n, false]),
+            ok([10_000n * 10n ** 24n, 0n, 5_000n * 10n ** 6n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -978,11 +978,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
+            ok([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([0n, 0n, 0n, 0n, 0n, 0n, false]),
+            ok([0n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -1015,13 +1015,13 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             failShortfallToo
               ? fail("previewUserShortfall failed")
               : ok([1_000n * 10n ** 6n, 0n, 1_000n * 10n ** 6n, 0n, true]),
             ok(true),
             ok(1n),
-            ok([10_000n * 10n ** 24n, 0n, 10_000n * 10n ** 24n, 0n, 0n, 1_000n * 10n ** 6n, false]),
+            ok([10_000n * 10n ** 24n, 0n, 1_000n * 10n ** 6n, false]),
           ],
           refetch: vi.fn(),
         };
@@ -1081,11 +1081,11 @@ describe("Corrovera Audit Remediation — YieldNetworkVaultSurface & useWriteFlo
       if (fns.includes("previewUserShortfall")) {
         return {
           data: [
-            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
+            ok([10_000n * 10n ** 24n, 10_000n * 10n ** 18n, 10_000n * 10n ** 18n, 0n, 0n, 0n, 0n, 0n, 0n, true, false]),
             ok([0n, 0n, 0n, 0n, false]),
             ok(true),
             ok(0n),
-            ok([10_000n * 10n ** 24n, 0n, 10_000n * 10n ** 24n, 0n, 0n, 0n, false]),
+            ok([10_000n * 10n ** 24n, 0n, 0n, false]),
           ],
           refetch: vi.fn(),
         };

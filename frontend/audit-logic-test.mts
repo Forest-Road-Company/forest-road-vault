@@ -1736,7 +1736,7 @@ if (!existsSync(new URL("../contracts/src/interfaces/", import.meta.url))) {
   );
   check(
     "points: page uses the live connected-wallet dashboard",
-    pointsPage.includes("<PointsDashboard />") &&
+    pointsPage.includes("<PointsDashboard") &&
       !pointsPage.includes("per-wallet reads not yet wired"),
   );
   check(

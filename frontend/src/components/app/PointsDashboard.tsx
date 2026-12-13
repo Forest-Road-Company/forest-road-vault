@@ -426,7 +426,7 @@ export function YnVaultPointsCard({wallet}: {wallet: `0x${string}`}) {
   );
 }
 
-export function PointsDashboard() {
+export function PointsDashboard({ynPointsEnabled = false}: {ynPointsEnabled?: boolean} = {}) {
   const {address, isConnected, chainId} = useAccount();
   const points = CONTRACTS.PointsModule;
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
@@ -633,7 +633,7 @@ export function PointsDashboard() {
               }
             />
           ) : null}
-          {address && IS_MAINNET && ynVaultBuildEnabled() && ynVaultAddress() ? (
+          {address && IS_MAINNET && ynPointsEnabled && ynVaultBuildEnabled() && ynVaultAddress() ? (
             <YnVaultPointsCard wallet={address} />
           ) : null}
           {address ? <PendlePointsCard wallet={address} /> : null}

@@ -115,40 +115,13 @@ function withdrawLog(block: bigint, logIndex: number, owner: Address, shares: bi
   };
 }
 
-function surplusLog(block: bigint, logIndex: number, account: Address, surplusShares: bigint): RawLog {
-  const topics = encodeEventTopics({
-    abi: YN_POINTS_ABI,
-    eventName: "SurplusSharesRetained",
-    args: {account},
-  }) as Hex[];
-  const data = encodeAbiParameters(
-    [{type: "uint256"}, {type: "uint256"}, {type: "uint256"}],
-    [10n * WAD, surplusShares, WAD],
-  );
-  return {
-    address: YN_VAULT,
-    topics,
-    data,
-    blockNumber: hex(block),
-    blockHash: hashOf(block),
-    logIndex: hex(BigInt(logIndex)),
-    transactionHash: hashOf(block + 4n),
-  };
-}
-
-function dustWithdrawLog(
-  block: bigint,
-  logIndex: number,
-  owner: Address,
-  sharesOut: bigint,
-  surplusSharesSkimmed: bigint,
-): RawLog {
+function dustWithdrawLog(block: bigint, logIndex: number, owner: Address, sharesOut: bigint): RawLog {
   const topics = encodeEventTopics({
     abi: YN_POINTS_ABI,
     eventName: "DustWithdrawnAsSUSDfr",
     args: {owner},
   }) as Hex[];
-  const data = encodeAbiParameters([{type: "uint256"}, {type: "uint256"}], [sharesOut, surplusSharesSkimmed]);
+  const data = encodeAbiParameters([{type: "uint256"}], [sharesOut]);
   return {
     address: YN_VAULT,
     topics,
@@ -217,7 +190,7 @@ function makeDeps(chain: MockChain, overrides: Partial<YnPointsDeps> = {}): YnPo
         case "users": {
           const who = String(req.args?.[0] ?? "").toLowerCase();
           const bal = chain.balancesByBlock(block).get(who) ?? 0n;
-          return [bal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false] as const;
+          return [bal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false] as const;
         }
       }
     }
@@ -323,14 +296,56 @@ describe("ynPointsConfig", () => {
         DEPLOY_BLOCK,
       ),
     ).toBeNull();
+    // CRV-YN5-01: Omitted, empty, "false", or typo'd YN_POINTS_ENABLED MUST fail closed to null at runtime
+    // (never default ON and never throw YnPointsIntegrityError that would 502 /api/points/leaderboard).
     expect(
       ynPointsConfig({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT}, true, DEPLOY_BLOCK),
+    ).toBeNull();
+    for (const disabledVal of ["", "false", "False", "0", "false ", "yes"]) {
+      expect(
+        ynPointsConfig(
+          {
+            NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
+            NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+            YN_POINTS_ENABLED: disabledVal,
+          },
+          true,
+          DEPLOY_BLOCK,
+        ),
+        `YN_POINTS_ENABLED=${JSON.stringify(disabledVal)}`,
+      ).toBeNull();
+    }
+    // CRV-YN5-05: Phase-1 pre-exemption build lock overrides runtime YN_POINTS_ENABLED="true"
+    expect(
+      ynPointsConfig(
+        {
+          NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
+          NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+          YN_POINTS_ENABLED: "true",
+          YN_PRE_EXEMPTION_BUILD: "true",
+        },
+        true,
+        DEPLOY_BLOCK,
+      ),
+    ).toBeNull();
+    // Phase-2 unlocked build with explicit YN_POINTS_ENABLED="true" activates YN points
+    expect(
+      ynPointsConfig(
+        {
+          NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
+          NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+          YN_POINTS_ENABLED: "true",
+        },
+        true,
+        DEPLOY_BLOCK,
+      ),
     ).toEqual({vault: YN_VAULT, fromBlock: DEPLOY_BLOCK, hasExplicitFromBlock: false});
     expect(
       ynPointsConfig(
         {
           NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
           NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+          YN_POINTS_ENABLED: "true",
           YN_VAULT_FROM_BLOCK: String(YN_FROM_BLOCK),
         },
         true,
@@ -342,6 +357,7 @@ describe("ynPointsConfig", () => {
         {
           NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
           NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+          YN_POINTS_ENABLED: "true",
           YN_VAULT_FROM_BLOCK: "not-a-block",
         },
         true,
@@ -368,8 +384,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
         depositLog(b1, 1, BOB, 500n * SHARE_UNIT),
         depositLog(b1, 2, BLOCKED, 500n * SHARE_UNIT),
         depositLog(b1, 3, EXEMPT, 500n * SHARE_UNIT),
-        surplusLog(b2, 0, ALICE, 20n * SHARE_UNIT),
-        withdrawLog(b2, 1, ALICE, 280n * SHARE_UNIT),
+        withdrawLog(b2, 0, ALICE, 300n * SHARE_UNIT),
       ],
       balancesByBlock: (block) => {
         const m = new Map<string, bigint>();
@@ -560,15 +575,11 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
     expect(savedSnap).not.toBeNull();
   });
 
-  it("matches exact Solidity YieldNetworkVault.sol event topic0 hashes and reconciles dust exits", async () => {
+  it("matches exact Solidity YieldNetworkVault.sol v5.0 event topic0 hashes and reconciles dust exits", async () => {
     expect(YN_POINTS_TOPICS.Deposited).toBe(keccak256(toHex("Deposited(address,uint256,uint256,uint256)")));
     expect(YN_POINTS_TOPICS.WithdrawalRequested).toBe(keccak256(toHex("WithdrawalRequested(address,uint256,uint256)")));
-    expect(YN_POINTS_TOPICS.DustWithdrawnAsSUSDfr).toBe(
-      keccak256(toHex("DustWithdrawnAsSUSDfr(address,uint256,uint256)")),
-    );
-    expect(YN_POINTS_TOPICS.SurplusSharesRetained).toBe(
-      keccak256(toHex("SurplusSharesRetained(address,uint256,uint256,uint256)")),
-    );
+    expect(YN_POINTS_TOPICS.DustWithdrawnAsSUSDfr).toBe(keccak256(toHex("DustWithdrawnAsSUSDfr(address,uint256)")));
+    expect("SurplusSharesRetained" in YN_POINTS_TOPICS).toBe(false);
 
     const b1 = YN_FROM_BLOCK + 10n;
     const b2 = YN_FROM_BLOCK + 200n;
@@ -578,8 +589,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
       epochLogs: [epochLog(DEPLOY_BLOCK, 0n, WAD)],
       vaultLogs: [
         depositLog(b1, 0, ALICE, 50n * SHARE_UNIT),
-        surplusLog(b2, 0, ALICE, 5n * SHARE_UNIT),
-        dustWithdrawLog(b2, 1, ALICE, 45n * SHARE_UNIT, 5n * SHARE_UNIT),
+        dustWithdrawLog(b2, 0, ALICE, 50n * SHARE_UNIT),
       ],
       balancesByBlock: (block) =>
         block >= b1 && block < b2 ? new Map([[ALICE.toLowerCase(), 50n * SHARE_UNIT]]) : new Map(),
@@ -742,15 +752,22 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
       balancesByBlock: () => new Map(),
     };
 
-    // 1. Unrelated event topic from same contract
-    const foreignLog: RawLog = {
-      ...depositLog(b1, 0, ALICE, SHARE_UNIT),
-      topics: [keccak256(toHex("AllowlistToggled(bool)"))],
-    };
-    await expect(
-      loadYnVaultPoints(ALICE, makeDeps({...baseChain, vaultLogs: [foreignLog]}, {snapshotStore: store})),
-    ).rejects.toThrow(YnPointsIntegrityError);
-    expect(cleared).toBe(1);
+    // 1. Unrelated event topic (including removed v4 SurplusSharesRetained & 3-arg DustWithdrawnAsSUSDfr) from same contract
+    for (const legacySig of [
+      "AllowlistToggled(bool)",
+      "SurplusSharesRetained(address,uint256,uint256,uint256)",
+      "DustWithdrawnAsSUSDfr(address,uint256,uint256)",
+    ]) {
+      resetYnPointsCache();
+      const foreignLog: RawLog = {
+        ...depositLog(b1, 0, ALICE, SHARE_UNIT),
+        topics: [keccak256(toHex(legacySig))],
+      };
+      await expect(
+        loadYnVaultPoints(ALICE, makeDeps({...baseChain, vaultLogs: [foreignLog]}, {snapshotStore: store})),
+      ).rejects.toThrow(YnPointsIntegrityError);
+    }
+    expect(cleared).toBe(3);
 
     // 2. Valid topic0 with truncated ABI data
     resetYnPointsCache();
@@ -761,7 +778,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
     await expect(
       loadYnVaultPoints(ALICE, makeDeps({...baseChain, vaultLogs: [truncatedDataLog]}, {snapshotStore: store})),
     ).rejects.toThrow(YnPointsIntegrityError);
-    expect(cleared).toBe(2);
+    expect(cleared).toBe(4);
 
     // 3. Malformed hex blockNumber returned directly by RPC
     resetYnPointsCache();
@@ -786,7 +803,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
         ),
       ),
     ).rejects.toThrow(YnPointsIntegrityError);
-    expect(cleared).toBe(3);
+    expect(cleared).toBe(5);
   });
 
   it("self-heals on the same request when a Blob snapshot has out-of-order events or epochs", async () => {
@@ -1036,7 +1053,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
 
     // 2. Intra-chunk duplicate zero-share DustWithdrawnAsSUSDfr log is rejected before commit
     resetYnPointsCache();
-    const dupDust = dustWithdrawLog(b1 + 1n, 0, ALICE, 0n, 0n);
+    const dupDust = dustWithdrawLog(b1 + 1n, 0, ALICE, 0n);
     await expect(
       loadYnVaultPoints(
         ALICE,
@@ -1165,7 +1182,7 @@ describe("loadYnVaultPoints & loadYnVaultLeaderboard", () => {
           if (mismatchOnce && req.blockNumber === finalized1 && req.contracts.length === 4) {
             mismatchOnce = false;
             // Tamper users(ALICE).activeShares so Request A triggers post-snapshot dropHistory(H1)
-            return [[999n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false], res[1], res[2], res[3]];
+            return [[999n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false], res[1], res[2], res[3]];
           }
           return res;
         },

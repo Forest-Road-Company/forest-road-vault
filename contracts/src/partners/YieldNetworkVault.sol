@@ -43,11 +43,13 @@ interface IPointsReconcile {
     function reconcile(address wallet) external;
 }
 
-/// @title YieldNetworkVault — Partner Deposit Vault for Yield Network (YN) with Two-Way 90-Day Fixed-Rate Collar (v4.2)
+/// @title YieldNetworkVault — Partner Deposit Vault for Yield Network (YN) with One-Way 90-Day Yield Floor (v5.0)
 /// @notice Standalone wrapper over canonical Forest Road Vault (`MintRedeemController`, `sUSDfr`,
-///         `ReserveManager`, and `RedemptionQueue`). Core `sUSDfr` remains strictly variable-yield
-///         pass-through (ADR-0002) with zero fixed-rate obligation on Forest Road Vault's credit book.
-///         Links `YieldNetworkVaultMath` via `DELEGATECALL` for generous EIP-170 deployment headroom.
+///         `ReserveManager`, and `RedemptionQueue`) guaranteeing a cumulative 90-day floor
+///         (14% / 13% / 12% p.a. funded strictly from Sylva's isolated USDC escrow) while passing
+///         through 100% of all `sUSDfr` yield above the floor to depositors. Core `sUSDfr` remains
+///         strictly variable-yield pass-through (ADR-0002) with zero fixed-rate obligation on
+///         Forest Road Vault's credit book. Links `YieldNetworkVaultMath` via `DELEGATECALL`.
 contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -55,7 +57,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
     bytes32 public constant COMPLIANCE_ROLE = keccak256("COMPLIANCE_ROLE");
     bytes32 public constant SYLVA_ROLE = keccak256("SYLVA_ROLE");
-    bytes32 public constant TREASURY_ROLE = keccak256("TREASURY_ROLE");
 
     // ── Program Schedule & Precision Constants ───────────────────────────
     uint48 private constant DEFAULT_ADMIN_TRANSFER_DELAY = 2 days;
@@ -76,7 +77,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     uint256 private constant MAX_ACCRUAL_CHECKPOINT_LOOPS = 4;
     uint256 private constant ACCRUAL_CHECKPOINT_BATCH = 32;
 
-    /// @notice Exact terminal 90-day fixed-rate factor in 18-dec WAD (`(14% + 13% + 12%) * 30 / 365`).
+    /// @notice Exact terminal 90-day cumulative floor factor in 18-dec WAD (`(14% + 13% + 12%) * 30 / 365`).
     uint256 public immutable MAX_FLOOR_FACTOR;
 
     // ── Immutable Canonical Protocol Bindings ────────────────────────────
@@ -88,7 +89,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     IComplianceRegistry public immutable compliance;
     IReserveManager public immutable reserves;
 
-    // ── Core Two-Way Collar, Configuration, & Escrow Storage (ERC-7201 via YieldNetworkVaultMath) ─
+    // ── Core Yield-Floor, Configuration, & Escrow Storage (ERC-7201 via YieldNetworkVaultMath) ─
     function _s() private pure returns (YieldNetworkVaultMath.Layout storage) {
         return YieldNetworkVaultMath.layout();
     }
@@ -97,7 +98,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     event ProgramLaunched(uint64 indexed launchAt, uint64 indexed endsAt, uint256 initialRate);
     event Deposited(address indexed depositor, uint256 usdcIn, uint256 usdfrMinted, uint256 sharesOut);
     event WithdrawalRequested(address indexed owner, uint256 indexed queueRequestId, uint256 shares);
-    event DustWithdrawnAsSUSDfr(address indexed owner, uint256 sharesOut, uint256 surplusSharesSkimmed);
+    event DustWithdrawnAsSUSDfr(address indexed owner, uint256 sharesOut);
     event WithdrawalClaimed(
         address indexed owner,
         uint256 indexed queueRequestId,
@@ -109,10 +110,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     event SubsidyFunded(address indexed funder, uint256 usdcAmount, uint256 newSubsidyBalance);
     event ShortfallSettled(address indexed account, uint256 cumReq18, int256 cumActSigned18, uint256 owedUsdc);
     event ShortfallClaimed(address indexed account, uint256 usdcPaid, uint256 unpaidRemainderUsdc);
-    event SurplusSharesRetained(
-        address indexed account, uint256 surplusUsdfr18, uint256 surplusShares, uint256 settlementRate
-    );
-    event SurplusSharesClaimed(address indexed to, uint256 shares, uint256 remainingClaimableShares);
     event ExcessSubsidyWithdrawn(address indexed to, uint256 usdcAmount, uint256 remainingSubsidyBalance);
     event ExcessTokenRescued(address indexed token, address indexed to, uint256 amount);
     event TvlCapUpdated(uint256 oldCapUsdc, uint256 newCapUsdc);
@@ -129,7 +126,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     error YN_LegacyVestingActive();
     error YN_UsdfrPaused();
     error YN_SeniorImpairmentActive();
-    error YN_VaultNotProtocolExempt();
     error YN_InvalidRecipient(address recipient);
     error YN_DeadlineExpired(uint256 deadline, uint256 currentTimestamp);
     error YN_SlippageExceeded(uint256 minExpected, uint256 actual);
@@ -139,7 +135,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     error YN_DepositBelowMinimum(uint256 amountUsdc, uint256 minUsdc);
     error YN_TvlCapExceeded(uint256 projectedTvlUsdc, uint256 tvlCapUsdc);
     error YN_InsufficientActiveShares(uint256 requested, uint256 available);
-    error YN_InsufficientSurplusShares(uint256 requested, uint256 available);
     error YN_RemainingPositionBelowQueueMinimum(uint256 remainingValueUsdfr, uint256 minRedemptionValue);
     error YN_PositionAboveQueueMinimum(uint256 positionValueUsdfr, uint256 minRedemptionValue);
     error YN_NotWithdrawalOwner(uint256 requestId, address caller);
@@ -158,7 +153,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         address guardian_,
         address complianceAdmin_,
         address sylva_,
-        address treasury_,
         address usdc_,
         address usdfr_,
         address susdfr_,
@@ -169,7 +163,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     ) AccessControlDefaultAdminRules(DEFAULT_ADMIN_TRANSFER_DELAY, admin_) {
         if (
             admin_ == address(0) || guardian_ == address(0) || complianceAdmin_ == address(0)
-                || sylva_ == address(0) || treasury_ == address(0) || usdc_ == address(0) || usdfr_ == address(0)
+                || sylva_ == address(0) || usdc_ == address(0) || usdfr_ == address(0)
                 || susdfr_ == address(0) || controller_ == address(0) || queue_ == address(0)
                 || compliance_ == address(0)
         ) revert YN_ZeroAddress();
@@ -190,7 +184,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
 
         _grantRole(GUARDIAN_ROLE, guardian_);
         _grantRole(COMPLIANCE_ROLE, complianceAdmin_);
-        _grantRole(TREASURY_ROLE, treasury_);
         _setRoleAdmin(SYLVA_ROLE, SYLVA_ROLE);
         _grantRole(SYLVA_ROLE, sylva_);
 
@@ -256,8 +249,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         _requireNonZero(usdcAmount);
         _requireNotSanctioned(msg.sender);
         if ($.allowlistEnabled && !$.depositorAllowed[msg.sender]) revert YN_DepositorNotAllowlisted(msg.sender);
-        if (!compliance.isProtocolExempt(address(this))) revert YN_VaultNotProtocolExempt();
-        if ($.launchAt == 0) _reconcilePointsIfWired();
+        if ($.launchAt == 0 && compliance.isProtocolExempt(address(this))) _reconcilePointsIfWired();
         _requireNoLegacyVesting(address(susdfr), address(reserves));
 
         // CRV-YN4-09: Catch up continuous accrual BEFORE minDepositUsdc() and impairment checks.
@@ -312,9 +304,9 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         _requireNonZero(shares);
         _requireNotSanctioned(msg.sender);
         _ensureFreshAccrual();
-        (uint256 currentFactor, uint256 effRate) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
-        YieldNetworkVaultMath.settleUserAt(_s(), susdfr, msg.sender, currentFactor, effRate);
-        (queueRequestId, ) = YieldNetworkVaultMath.executeWithdraw(
+        (uint256 currentFactor,) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
+        YieldNetworkVaultMath.settleUserAt(_s(), msg.sender, currentFactor);
+        (queueRequestId,) = YieldNetworkVaultMath.executeWithdraw(
             _s(),
             YieldNetworkVaultMath.WithdrawCall({
                 susdfr: susdfr,
@@ -322,7 +314,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
                 owner: msg.sender,
                 shares: shares,
                 minSharesOut: 0,
-                effRate: effRate,
                 withdrawAll: false
             })
         );
@@ -335,8 +326,8 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     {
         _requireNotSanctioned(msg.sender);
         _ensureFreshAccrual();
-        (uint256 currentFactor, uint256 effRate) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
-        YieldNetworkVaultMath.settleUserAt(_s(), susdfr, msg.sender, currentFactor, effRate);
+        (uint256 currentFactor,) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
+        YieldNetworkVaultMath.settleUserAt(_s(), msg.sender, currentFactor);
         return YieldNetworkVaultMath.executeWithdraw(
             _s(),
             YieldNetworkVaultMath.WithdrawCall({
@@ -345,7 +336,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
                 owner: msg.sender,
                 shares: 0,
                 minSharesOut: minSharesOut,
-                effRate: effRate,
                 withdrawAll: true
             })
         );
@@ -354,9 +344,9 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     function withdrawDustAsSUSDfr() external nonReentrant returns (uint256 sharesOut) {
         _requireNotSanctioned(msg.sender);
         _ensureFreshAccrual();
-        (uint256 currentFactor, uint256 effRate) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
-        YieldNetworkVaultMath.settleUserAt(_s(), susdfr, msg.sender, currentFactor, effRate);
-        return YieldNetworkVaultMath.withdrawDustAsSUSDfr(_s(), susdfr, queue, msg.sender, effRate);
+        (uint256 currentFactor,) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
+        YieldNetworkVaultMath.settleUserAt(_s(), msg.sender, currentFactor);
+        return YieldNetworkVaultMath.withdrawDustAsSUSDfr(_s(), susdfr, queue, msg.sender);
     }
 
     function _claimQueueUsdfr(uint256 queueRequestId) internal returns (uint256 usdfrBefore, uint256 usdfrDelta) {
@@ -405,7 +395,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         emit WithdrawalClaimed(msg.sender, queueRequestId, usdfrOut, 0, 0, true);
     }
 
-    // ── Sylva Shortfall Escrow & Treasury Surplus Share Claims ───────────
+    // ── Sylva Shortfall Escrow & Permissionless Settlement ───────────────
 
     function fundSubsidy(uint256 usdcAmount) external nonReentrant {
         _requireNonZero(usdcAmount);
@@ -451,18 +441,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         }
     }
 
-    function claimSurplusShares(address to, uint256 shares) external onlyRole(TREASURY_ROLE) nonReentrant {
-        _requirePostProgramAndCheckpoint(to, shares);
-        if (shares > _s().claimableSurplusShares) {
-            revert YN_InsufficientSurplusShares(shares, _s().claimableSurplusShares);
-        }
-
-        _s().claimableSurplusShares -= shares;
-        IERC20(address(susdfr)).safeTransfer(to, shares);
-
-        emit SurplusSharesClaimed(to, shares, _s().claimableSurplusShares);
-    }
-
     function checkpoint() external nonReentrant {
         _ensureFreshAccrual();
         YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
@@ -470,14 +448,14 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
 
     function settleUsers(address[] calldata accounts) external nonReentrant {
         _ensureFreshAccrual();
-        (uint256 currentFactor, uint256 effRate) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
+        (uint256 currentFactor,) = YieldNetworkVaultMath.checkpointGlobal(_s(), susdfr, MAX_FLOOR_FACTOR);
         uint256 len = accounts.length;
         for (uint256 i = 0; i < len; ++i) {
             address acct = accounts[i];
             if (acct == address(0)) continue;
             YieldNetworkVaultMath.UserAccount storage u = _s().users[acct];
             if (u.programSettled || (u.activeShares == 0 && !u.countedUnsettled)) continue;
-            YieldNetworkVaultMath.settleUserAt(_s(), susdfr, acct, currentFactor, effRate);
+            YieldNetworkVaultMath.settleUserAt(_s(), acct, currentFactor);
         }
     }
 
@@ -553,7 +531,7 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         if (token == address(usdc)) {
             protected = _s().subsidyBalanceUsdc;
         } else if (token == address(susdfr)) {
-            protected = _s().totalActiveShares + _s().claimableSurplusShares;
+            protected = _s().totalActiveShares;
         }
         uint256 maxRescuable = bal > protected ? bal - protected : 0;
         if (amount > maxRescuable) revert YN_ExceedsRescuableBalance(token, amount, maxRescuable);
@@ -582,8 +560,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
     function totalPrincipalFloorProduct36() external view returns (uint256) { return _s().totalPrincipalFloorProduct36; }
     function unsettledUserCount() external view returns (uint256) { return _s().unsettledUserCount; }
     function totalDepositedUsdc() external view returns (uint256) { return _s().totalDepositedUsdc; }
-    function claimableSurplusShares() external view returns (uint256) { return _s().claimableSurplusShares; }
-    function totalSurplusSharesRetained() external view returns (uint256) { return _s().totalSurplusSharesRetained; }
     function subsidyBalanceUsdc() external view returns (uint256) { return _s().subsidyBalanceUsdc; }
     function totalSubsidyFundedUsdc() external view returns (uint256) { return _s().totalSubsidyFundedUsdc; }
     function totalOwedShortfallUsdc() external view returns (uint256) { return _s().totalOwedShortfallUsdc; }
@@ -602,7 +578,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
             uint256 cumReq18,
             int256 cumActSigned18,
             uint256 claimedShortfall18,
-            uint256 settledSurplus18,
             uint256 owedUsdcSnapshot,
             bool countedUnsettled,
             bool programSettled
@@ -618,7 +593,6 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
             u.cumReq18,
             u.cumActSigned18,
             u.claimedShortfall18,
-            u.settledSurplus18,
             u.owedUsdcSnapshot,
             u.countedUnsettled,
             u.programSettled
@@ -703,20 +677,17 @@ contract YieldNetworkVault is AccessControlDefaultAdminRules, ReentrancyGuard {
         return YieldNetworkVaultMath.previewUserShortfall(_s(), susdfr, MAX_FLOOR_FACTOR, account);
     }
 
-    function previewUserFixedTerm(address account)
+    function previewUserFloor(address account)
         external
         view
         returns (
-            uint256 grossActiveShares,
-            uint256 pendingSurplusShares,
-            uint256 netWithdrawableShares,
-            uint256 pendingSurplusUsdfr,
-            uint256 settledSurplusUsdfr,
+            uint256 activeShares,
+            uint256 aboveFloorYieldUsdfr,
             uint256 unpaidShortfallUsdc,
             bool isProgramSettled
         )
     {
-        return YieldNetworkVaultMath.previewUserFixedTerm(_s(), susdfr, MAX_FLOOR_FACTOR, account);
+        return YieldNetworkVaultMath.previewUserFloor(_s(), susdfr, MAX_FLOOR_FACTOR, account);
     }
 
     function getUserRequestIds(address account) external view returns (uint256[] memory) {
