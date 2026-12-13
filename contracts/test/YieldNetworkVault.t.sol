@@ -395,7 +395,6 @@ contract YieldNetworkVaultTest is Test {
     address internal guardian = makeAddr("guardian");
     address internal complianceAdmin = makeAddr("complianceAdmin");
     address internal sylva = makeAddr("sylva");
-    address internal treasury = makeAddr("treasury");
     address internal alice = makeAddr("alice");
     address internal bob = makeAddr("bob");
     address internal carol = makeAddr("carol");
@@ -421,7 +420,6 @@ contract YieldNetworkVaultTest is Test {
             guardian,
             complianceAdmin,
             sylva,
-            treasury,
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -464,31 +462,31 @@ contract YieldNetworkVaultTest is Test {
         // Zero address checks
         vm.expectRevert();
         new YieldNetworkVault(
-            address(0), guardian, complianceAdmin, sylva, treasury, address(usdc), address(usdfr), address(susdfr),
+            address(0), guardian, complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
             address(controller), address(queue), address(compliance), 1e6
         );
         vm.expectRevert(YieldNetworkVault.YN_ZeroAddress.selector);
         new YieldNetworkVault(
-            admin, address(0), complianceAdmin, sylva, treasury, address(usdc), address(usdfr), address(susdfr),
+            admin, address(0), complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
             address(controller), address(queue), address(compliance), 1e6
         );
         vm.expectRevert(YieldNetworkVault.YN_ZeroAddress.selector);
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, address(0), address(usdc), address(usdfr), address(susdfr),
+            admin, guardian, complianceAdmin, address(0), address(usdc), address(usdfr), address(susdfr),
             address(controller), address(queue), address(compliance), 1e6
         );
 
         // EOA instead of contract
         vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_NotAContract.selector, alice));
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, treasury, alice, address(usdfr), address(susdfr),
+            admin, guardian, complianceAdmin, sylva, alice, address(usdfr), address(susdfr),
             address(controller), address(queue), address(compliance), 1e6
         );
 
         // Wrong decimals (18-dec token passed as USDC)
         vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_InvalidDecimals.selector, address(usdfr), 6, 18));
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, treasury, address(usdfr), address(usdfr), address(susdfr),
+            admin, guardian, complianceAdmin, sylva, address(usdfr), address(usdfr), address(susdfr),
             address(controller), address(queue), address(compliance), 1e6
         );
 
@@ -496,7 +494,7 @@ contract YieldNetworkVaultTest is Test {
         MockRedemptionQueue otherQueue = new MockRedemptionQueue(susdfr, usdfr);
         vm.expectRevert(YieldNetworkVault.YN_InvalidProtocolBinding.selector);
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, treasury, address(usdc), address(usdfr), address(susdfr),
+            admin, guardian, complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
             address(controller), address(otherQueue), address(compliance), 1e6
         );
 
@@ -504,7 +502,6 @@ contract YieldNetworkVaultTest is Test {
         assertEq(yn.defaultAdmin(), admin);
         assertEq(yn.defaultAdminDelay(), 2 days);
         assertEq(yn.getRoleAdmin(yn.SYLVA_ROLE()), yn.SYLVA_ROLE());
-        assertTrue(yn.hasRole(yn.TREASURY_ROLE(), treasury));
 
         bytes32 sylvaRole = yn.SYLVA_ROLE();
         vm.prank(admin);
@@ -944,7 +941,7 @@ contract YieldNetworkVaultTest is Test {
         yn.checkpoint();
         vm.warp(yn.programEndsAt() + 1 days); // Day 91
 
-        // Settle & preview must NOT underflow AND must capture exact Days 16-90 surplus without leaking Day 0-15 claim!
+        // Settle & preview must NOT underflow AND Alice keeps 100% of Days 16-90 upside with 0 extra shortfall!
         (uint256 tot, uint256 claimed, uint256 claimableNow, uint256 pendingTopUp, bool unlocked) =
             yn.previewUserShortfall(alice);
         assertTrue(unlocked);
@@ -953,84 +950,81 @@ contract YieldNetworkVaultTest is Test {
         assertEq(claimableNow, 0);
         assertEq(pendingTopUp, 0);
 
-        (, uint256 pendingSurplusShares, , uint256 pendingSurplusUsdfr, , , ) = yn.previewUserFixedTerm(alice);
-        assertGt(pendingSurplusShares, 0);
-        assertGt(pendingSurplusUsdfr, 25_000e18); // +$28.5k actual vs ~$2.6k fixed over Days 16-90 -> >$25k surplus
+        (uint256 activeSh, uint256 aboveFloorUsdfr, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+        assertGt(activeSh, 0);
+        assertGt(aboveFloorUsdfr, 25_000e18); // +$28.5k actual vs ~$2.6k floor over Days 16-90 -> >$25k upside kept
+        assertEq(unpaidShortfall, 0);
 
         vm.prank(alice);
         assertEq(yn.claimShortfall(), 0);
-        // claimShortfall settled Alice at Day 90 and transferred the excess shares into claimableSurplusShares!
-        assertEq(yn.claimableSurplusShares(), pendingSurplusShares);
-        assertEq(yn.totalSurplusSharesRetained(), pendingSurplusShares);
+        // claimShortfall settled Alice at Day 90 while leaving 100% of her shares untouched (zero skimming)!
+        assertEq(yn.totalActiveShares(), activeSh);
+        assertEq(susdfr.balanceOf(address(yn)), activeSh);
     }
 
-    // ── 10c. Audit v3 Regressions: HIGH-01, HIGH-02, MEDIUM-01, MEDIUM-02, MEDIUM-03, LOW-02 ─
+    // ── 10c. Audit v3/v5 Regressions: Full Upside Pass-Through & Credit-Loss Safety ─
 
-    function test_HIGH01_requestWithdrawAllSucceedsAcrossPerBlockSurplusAccrual() public {
+    function test_HIGH01_requestWithdrawAllQueues100PctSharesWithZeroSkimming() public {
         _fundSubsidy(100_000e6);
         uint256 sharesIn = _deposit(alice, 100_000e6);
 
-        // Day 65 (Tier 3 = 12% fixed) with sUSDfr earning 15% -> positive surplus growing every 12s block
+        // Day 65 (Tier 3 = 12% floor) with sUSDfr earning 15% -> 100% of shares remain withdrawable
         vm.warp(block.timestamp + 65 days);
         uint256 rateAtQuote = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 1_500 * 65 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rateAtQuote);
 
-        (, , uint256 quotedNetShares, , , , ) = yn.previewUserFixedTerm(alice);
-        assertLt(quotedNetShares, sharesIn);
+        (uint256 quotedShares, uint256 aboveFloor, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+        assertEq(quotedShares, sharesIn);
+        assertGt(aboveFloor, 0);
+        assertEq(unpaidShortfall, 0);
 
-        // 12 seconds pass before tx inclusion -> rate ticks up -> exact requestWithdraw(quotedNetShares) would revert,
-        // whereas atomic requestWithdrawAll(minSharesOut) succeeds cleanly!
+        // 12 seconds pass before tx inclusion -> rate ticks up -> atomic requestWithdrawAll still queues 100%!
         vm.warp(block.timestamp + 12);
         susdfr.setExchangeRate(rateAtQuote + 5e12);
 
         vm.prank(alice);
-        vm.expectRevert();
-        yn.requestWithdraw(quotedNetShares);
-
-        uint256 minOut = Math.mulDiv(quotedNetShares, 9_950, 10_000);
-        vm.prank(alice);
-        (, uint256 queuedShares) = yn.requestWithdrawAll(minOut);
-        assertGe(queuedShares, minOut);
-        assertLt(queuedShares, quotedNetShares);
+        (, uint256 queuedShares) = yn.requestWithdrawAll(sharesIn);
+        assertEq(queuedShares, sharesIn);
         assertEq(yn.totalActiveShares(), 0);
-        assertEq(susdfr.balanceOf(address(yn)), yn.claimableSurplusShares());
-        assertEq(queuedShares + yn.claimableSurplusShares(), sharesIn);
+        assertEq(susdfr.balanceOf(address(yn)), 0);
     }
 
-    function test_HIGH02_creditLossAfterSurplusPreservesProRataAndPreventsPrincipalConfiscation() public {
+    function test_HIGH02_creditLossAfterAboveFloorYieldPreserves100PctUserShares() public {
         _fundSubsidy(100_000e6);
         uint256 sharesIn = _deposit(alice, 1_000_000e6);
 
-        // Days 1-60: sUSDfr earns 24% p.a. -> large positive surplus (~$17,260)
+        // Days 1-60: sUSDfr earns 24% p.a. -> large positive above-floor yield (~$17,260)
         vm.warp(block.timestamp + 60 days);
         uint256 peakRate = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 2_400 * 60 days, 10_000 * 365 days);
         susdfr.setExchangeRate(peakRate);
         yn.checkpoint();
 
-        (, uint256 surplusSharesPreLoss, uint256 netSharesPreLoss, , , , ) = yn.previewUserFixedTerm(alice);
-        assertGt(surplusSharesPreLoss, 0);
+        (uint256 activePreLoss, uint256 abovePreLoss, , ) = yn.previewUserFloor(alice);
+        assertEq(activePreLoss, sharesIn);
+        assertGt(abovePreLoss, 0);
 
-        // Day 61: -50% credit loss hits sUSDfr -> Treasury's surplus share count MUST NOT double!
+        // Day 61: -50% credit loss hits sUSDfr -> Alice keeps 100% of shares and Sylva does NOT subsidize Layer-3 loss!
         vm.warp(block.timestamp + 1 days);
         susdfr.setExchangeRate(peakRate / 2);
         yn.checkpoint();
 
-        (, uint256 surplusSharesPost50, uint256 netSharesPost50, , , , ) = yn.previewUserFixedTerm(alice);
-        assertLe(surplusSharesPost50, surplusSharesPreLoss);
-        assertGe(netSharesPost50, netSharesPreLoss);
+        (uint256 activePost50, uint256 abovePost50, uint256 shortfallPost50, ) = yn.previewUserFloor(alice);
+        assertEq(activePost50, sharesIn);
+        assertLt(abovePost50, abovePreLoss);
+        assertEq(shortfallPost50, 0);
 
-        // Catastrophic -98.5% write-down (rate -> 0.015): Treasury NEVER confiscates 100% of Alice's salvage!
+        // Catastrophic -98.5% write-down (rate -> 0.015): Alice still retains 100% of shares, zero lock!
         susdfr.setExchangeRate(0.015e18);
         yn.checkpoint();
 
-        (, uint256 surplusSharesCat, uint256 netSharesCat, , , , ) = yn.previewUserFixedTerm(alice);
-        assertLe(surplusSharesCat, surplusSharesPreLoss);
-        assertGt(netSharesCat, (sharesIn * 95) / 100); // Alice keeps >95% of surviving shares, never locked!
+        (uint256 activeCat, , uint256 shortfallCat, ) = yn.previewUserFloor(alice);
+        assertEq(activeCat, sharesIn);
+        assertEq(shortfallCat, 0);
 
         // Atomic full exit still succeeds cleanly without Panic(0x12) or lock!
         vm.prank(alice);
-        (, uint256 queued) = yn.requestWithdrawAll(1);
-        assertEq(queued, netSharesCat);
+        (, uint256 queued) = yn.requestWithdrawAll(sharesIn);
+        assertEq(queued, sharesIn);
         assertEq(yn.totalActiveShares(), 0);
     }
 
@@ -1111,176 +1105,430 @@ contract YieldNetworkVaultTest is Test {
         assertEq(bobPaid, 0);
     }
 
-    function test_MEDIUM03_and_LOW02_surplusClaimLockedUntilDay90AndEarlyExiterSettledAfterDay90() public {
+    function test_MEDIUM03_and_LOW02_earlyExiterKeeps100PctUpsideAndSettledAfterDay90() public {
         _fundSubsidy(100_000e6);
-        _deposit(alice, 1_000_000e6);
+        uint256 sharesIn = _deposit(alice, 1_000_000e6);
 
-        // Day 30: +20% yield -> Alice exits fully; surplus crystallizes into claimableSurplusShares
+        // Day 30: +20% yield -> Alice exits fully and keeps 100% of her sUSDfr shares (zero skim)!
         vm.warp(block.timestamp + 30 days);
         uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 2_000 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate30);
 
         vm.prank(alice);
-        yn.requestWithdrawAll(1);
-        uint256 surplus = yn.claimableSurplusShares();
-        assertGt(surplus, 0);
+        (, uint256 queued) = yn.requestWithdrawAll(sharesIn);
+        assertEq(queued, sharesIn);
+        assertEq(susdfr.balanceOf(address(yn)), 0);
 
-        // Treasury CANNOT claim surplus shares before Day 90 (symmetric with withdrawExcessSubsidy!)
+        // Warp past Day 90 -> LOW-02: previewUserFloor shows isProgramSettled == true for early exiter,
+        // and Sylva can sweep 100% of unused subsidy cleanly!
         uint64 endsAt = yn.programEndsAt();
-        vm.prank(treasury);
-        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_ProgramStillActive.selector, endsAt));
-        yn.claimSurplusShares(treasury, surplus);
-
-        // Warp past Day 90 -> LOW-02: previewUserFixedTerm shows isProgramSettled == true for early exiter,
-        // and Treasury can now claim 100% of crystallized surplus shares cleanly!
         vm.warp(endsAt + 1);
         yn.checkpoint();
-        (, , , , , , bool settledFlag) = yn.previewUserFixedTerm(alice);
+        (uint256 activeAfter, , uint256 unpaidAfter, bool settledFlag) = yn.previewUserFloor(alice);
+        assertEq(activeAfter, 0);
+        assertEq(unpaidAfter, 0);
         assertTrue(settledFlag);
 
-        vm.prank(treasury);
-        yn.claimSurplusShares(treasury, surplus);
-        assertEq(susdfr.balanceOf(treasury), surplus);
-        assertEq(yn.claimableSurplusShares(), 0);
+        vm.prank(sylva);
+        yn.withdrawExcessSubsidy(sylva, 100_000e6);
+        assertEq(yn.subsidyBalanceUsdc(), 0);
     }
 
-    function test_aboveFixedYieldRetainedByTreasuryAtDay90AndPostDay90VariablePassedThrough() public {
+    function test_aboveFloorYieldPassedThrough100PctAtDay90AndPostDay90() public {
         _fundSubsidy(100_000e6);
         uint256 sharesIn = _deposit(alice, 1_000_000e6);
 
-        // Days 1-90: sUSDfr earns 18.00% p.a. (well above 14% / 13% / 12% = 13.00% blended fixed rate)
+        // Days 1-90: sUSDfr earns 18.00% p.a. (well above 14% / 13% / 12% = 13.00% blended floor)
         uint256 rate90 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 1_800 * 90 days, 10_000 * 365 days);
         vm.warp(block.timestamp + 90 days);
         susdfr.setExchangeRate(rate90);
         yn.checkpoint();
 
         // Warp further to Day 120 with +12% variable yield after Day 90 BEFORE settling Alice:
-        // surplus shares MUST still be priced at frozen finalRateAtProgramEnd (rate90), and Alice MUST
-        // retain 100% of Day 91-120 variable sUSDfr appreciation on her net shares!
+        // Alice retains 100% of shares across BOTH Days 1-90 above-floor upside AND Days 91-120 variable yield!
         uint256 rate120 = rate90 + Math.mulDiv(rate90, 1_200 * 30 days, 10_000 * 365 days);
         vm.warp(block.timestamp + 30 days);
         susdfr.setExchangeRate(rate120);
 
-        uint256 expectedFixed18 = Math.mulDiv(1_000_000e18, yn.MAX_FLOOR_FACTOR(), 1e18); // $32,054.79
-        uint256 expectedSurplus18 = Math.mulDiv(sharesIn, rate90 - INITIAL_RATE, 1e24) - expectedFixed18;
-        uint256 expectedSurplusShares = Math.mulDiv(expectedSurplus18, 1e24, rate90);
+        uint256 expectedFloor18 = Math.mulDiv(1_000_000e18, yn.MAX_FLOOR_FACTOR(), 1e18); // $32,054.79
+        uint256 expectedAboveFloor18 = Math.mulDiv(sharesIn, rate90 - INITIAL_RATE, 1e24) - expectedFloor18;
 
         {
             (
-                uint256 grossBefore,
-                uint256 previewSurplusShares,
-                uint256 previewNetShares,
-                uint256 previewSurplusUsdfr,
-                ,
+                uint256 activeBefore,
+                uint256 previewAboveFloorUsdfr,
                 uint256 unpaidShortfall,
                 bool settledBefore
-            ) = yn.previewUserFixedTerm(alice);
-            assertEq(grossBefore, sharesIn);
-            assertEq(previewSurplusShares, expectedSurplusShares);
-            assertEq(previewNetShares, sharesIn - expectedSurplusShares);
-            assertEq(previewSurplusUsdfr, expectedSurplus18);
+            ) = yn.previewUserFloor(alice);
+            assertEq(activeBefore, sharesIn);
+            assertEq(previewAboveFloorUsdfr, expectedAboveFloor18);
             assertEq(unpaidShortfall, 0);
             assertFalse(settledBefore);
         }
 
-        // Permissionless settleUsers crystallizes exact surplus shares at rate90
+        // Permissionless settleUsers marks Alice settled without skimming a single wei of shares!
         address[] memory batch = new address[](1);
         batch[0] = alice;
         yn.settleUsers(batch);
 
-        assertEq(yn.claimableSurplusShares(), expectedSurplusShares);
-        assertEq(yn.totalActiveShares(), sharesIn - expectedSurplusShares);
+        assertEq(yn.totalActiveShares(), sharesIn);
         assertEq(yn.unsettledUserCount(), 0);
         assertEq(yn.reservedSubsidyObligationUsdc(), 0);
 
-        // At Day 90 rate, Alice's net shares equal EXACT $1,000,000 + exact fixed return ($32,054.79)!
+        // At Day 90 rate, Alice's shares equal the FULL 18% return (floor + above-floor upside)!
         uint256 aliceDay90Value = Math.mulDiv(yn.totalActiveShares(), rate90, 1e24);
-        assertApproxEqAbs(aliceDay90Value, 1_000_000e18 + expectedFixed18, 2);
+        assertApproxEqAbs(aliceDay90Value, 1_000_000e18 + expectedFloor18 + expectedAboveFloor18, 2);
 
-        // At Day 120 rate, Alice's net shares grew by the FULL Day 91-120 variable sUSDfr rate!
+        // At Day 120 rate, Alice's shares grew by the FULL Day 91-120 variable sUSDfr rate too!
         uint256 aliceDay120Value = susdfr.convertToAssets(yn.totalActiveShares());
         assertApproxEqAbs(aliceDay120Value, Math.mulDiv(aliceDay90Value, rate120, rate90), 2);
 
-        // Unauthorized callers CANNOT claim surplus shares; admin CANNOT rescue claimableSurplusShares!
-        vm.prank(alice);
-        vm.expectRevert();
-        yn.claimSurplusShares(alice, 1);
-
-        vm.prank(sylva);
-        vm.expectRevert();
-        yn.claimSurplusShares(sylva, 1);
-
+        // Admin CANNOT rescue user active shares!
         vm.prank(admin);
         vm.expectRevert();
         yn.rescueExcessToken(address(susdfr), admin, 1);
 
-        // Sanctioned destination reverts
-        compliance.setBlocked(carol, true);
-        vm.prank(treasury);
-        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_SanctionedAddress.selector, carol));
-        yn.claimSurplusShares(carol, 1);
-
-        // Treasury claims 100% of retained surplus canonical sUSDfr shares cleanly
-        vm.prank(treasury);
-        yn.claimSurplusShares(treasury, expectedSurplusShares);
-        assertEq(susdfr.balanceOf(treasury), expectedSurplusShares);
-        assertEq(yn.claimableSurplusShares(), 0);
-        assertEq(susdfr.balanceOf(address(yn)), yn.totalActiveShares());
-
-        // Alice queues her full Day-120 net shares (including 100% of Day 91-120 variable yield) with 0 further skim
-        uint256 aliceNetShares = yn.totalActiveShares();
+        // Alice queues 100% of her shares cleanly (0 skim)
         vm.prank(alice);
-        yn.requestWithdraw(aliceNetShares);
+        yn.requestWithdraw(sharesIn);
         assertEq(yn.totalActiveShares(), 0);
-        assertEq(yn.claimableSurplusShares(), 0);
         assertEq(susdfr.balanceOf(address(yn)), 0);
     }
 
-    function test_partialEarlyExitDuringSurplusSkimsProRataAndPreservesRemainingNetCushion() public {
+    function test_partialEarlyExitDuringAboveFloorRetiresProRataOverhangAndPreservesRemainingCushion() public {
         _fundSubsidy(100_000e6);
         uint256 sharesIn = _deposit(alice, 1_000_000e6);
 
-        // Days 1-30: sUSDfr earns 20% p.a. (vs 14% fixed -> +6% p.a. surplus = ~$4,931.51)
+        // Days 1-30: sUSDfr earns 20% p.a. (vs 14% floor -> +6% p.a. above-floor cushion = ~$4,931.51)
         vm.warp(block.timestamp + 30 days);
         uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 2_000 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate30);
 
-        (, uint256 pendingSurplus, uint256 netAvail, , , , ) = yn.previewUserFixedTerm(alice);
-        assertGt(pendingSurplus, 0);
-        assertEq(netAvail, sharesIn - pendingSurplus);
+        (uint256 activeAt30, uint256 aboveFloorAt30, uint256 shortfallAt30, ) = yn.previewUserFloor(alice);
+        assertEq(activeAt30, sharesIn);
+        assertGt(aboveFloorAt30, 0);
+        assertEq(shortfallAt30, 0);
 
-        // Attempting to withdraw > netAvail (e.g. gross sharesIn) MUST revert
+        // Attempting to withdraw > sharesIn MUST revert
         vm.prank(alice);
         vm.expectRevert(
-            abi.encodeWithSelector(YieldNetworkVault.YN_InsufficientActiveShares.selector, sharesIn, netAvail)
+            abi.encodeWithSelector(YieldNetworkVault.YN_InsufficientActiveShares.selector, sharesIn + 1, sharesIn)
         );
-        yn.requestWithdraw(sharesIn);
+        yn.requestWithdraw(sharesIn + 1);
 
-        // Withdraw 50% of netAvail -> 50% of pendingSurplus skimmed immediately; 50% cushion remains!
-        uint256 halfNet = netAvail / 2;
+        // Withdraw 50% of sharesIn -> Alice keeps 100% of withdrawn shares (zero skim); 50% overhang retires,
+        // leaving the exact 50% above-floor cushion for the remaining 50% active shares!
+        uint256 halfShares = sharesIn / 2;
         vm.prank(alice);
-        yn.requestWithdraw(halfNet);
+        yn.requestWithdraw(halfShares);
 
-        assertApproxEqAbs(yn.claimableSurplusShares(), pendingSurplus / 2, 2);
-        // Remaining 50% still carries ~50% surplus cushion (within <= 1 wei of 18-dec USDfr = 1e6 share wei from LOW-01 Floor rounding)
-        (, uint256 remPendingSurplus, uint256 remNetAvail, , , , ) = yn.previewUserFixedTerm(alice);
-        assertApproxEqAbs(remPendingSurplus, pendingSurplus - yn.claimableSurplusShares(), 1e6);
-        assertApproxEqAbs(remNetAvail, netAvail - halfNet, 1e6);
+        (uint256 remActive, uint256 remAboveFloor, , ) = yn.previewUserFloor(alice);
+        assertEq(remActive, sharesIn - halfShares);
+        assertApproxEqAbs(remAboveFloor, aboveFloorAt30 / 2, 1e6);
 
-        // Days 31-60: sUSDfr earns 7% p.a. (below 13% fixed by -6% p.a., matching the remaining 50%'s +6% cushion!)
+        // Days 31-60: sUSDfr earns 7% p.a. (below 13% floor by -6% p.a., matching the remaining 50%'s +6% cushion!)
         vm.warp(block.timestamp + 30 days);
         uint256 rate60 = rate30 + Math.mulDiv(INITIAL_RATE, 700 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate60);
 
-        // Full exit on remaining 50%: surplus cushion offset the Days 31-60 shortfall -> ~$0 shortfall & ~$0 extra skim!
-        (, uint256 remSurplusAt60, uint256 remNetAt60, , , uint256 shortfallAt60, ) = yn.previewUserFixedTerm(alice);
+        // Full exit on remaining 50%: remaining Month-1 above-floor cushion offset Days 31-60 deficit -> ~$0 shortfall!
+        (uint256 remActiveAt60, , uint256 shortfallAt60, ) = yn.previewUserFloor(alice);
         assertLe(shortfallAt60, 2);
-        assertLe(remSurplusAt60, 1e20); // negligible sub-$0.0001 rounding
+        assertEq(remActiveAt60, sharesIn - halfShares);
 
         vm.prank(alice);
-        yn.requestWithdraw(remNetAt60);
+        yn.requestWithdraw(remActiveAt60);
         assertEq(yn.totalActiveShares(), 0);
-        assertEq(susdfr.balanceOf(address(yn)), yn.claimableSurplusShares());
+        assertEq(susdfr.balanceOf(address(yn)), 0);
+    }
+
+    function test_v5_floorOnlyExplicitGuaranteesAndLegacySelectorsRemoved() public {
+        _fundSubsidy(100_000e6);
+
+        // 1. Legacy v4.5 collar / treasury selectors are completely absent from v5.0 bytecode
+        (bool okTreasuryRole, ) = address(yn).staticcall(abi.encodeWithSignature("TREASURY_ROLE()"));
+        assertFalse(okTreasuryRole, "TREASURY_ROLE() must not exist in v5.0");
+
+        (bool okClaimSurplus, ) = address(yn).call(
+            abi.encodeWithSignature("claimSurplusShares(address,uint256)", admin, uint256(1))
+        );
+        assertFalse(okClaimSurplus, "claimSurplusShares must not exist in v5.0");
+
+        (bool okClaimableSurplus, ) = address(yn).staticcall(abi.encodeWithSignature("claimableSurplusShares()"));
+        assertFalse(okClaimableSurplus, "claimableSurplusShares() must not exist in v5.0");
+
+        (bool okTotalSurplus, ) = address(yn).staticcall(abi.encodeWithSignature("totalSurplusSharesRetained()"));
+        assertFalse(okTotalSurplus, "totalSurplusSharesRetained() must not exist in v5.0");
+
+        (bool okOldPreview, ) = address(yn).staticcall(
+            abi.encodeWithSignature("previewUserFixedTerm(address)", alice)
+        );
+        assertFalse(okOldPreview, "previewUserFixedTerm(address) must not exist in v5.0");
+
+        // 2. Multi-cycle full exit + re-deposit: Month-1 above-floor overhang MUST NOT leak into a fresh cycle
+        uint256 shares1 = _deposit(alice, 100_000e6);
+        vm.warp(block.timestamp + 30 days);
+        // 30% p.a. in Month 1 -> huge above-floor cushion (+16% p.a. over 14% floor)
+        uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 3_000 * 30 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate30);
+
+        (, uint256 aboveFloor1, uint256 sf1, ) = yn.previewUserFloor(alice);
+        assertGt(aboveFloor1, 1_000e18);
+        assertEq(sf1, 0);
+
+        // Alice exits 100% -> keeps 100% of shares (zero skim); full-exit overhang is retired
+        uint256 aliceSharesBeforeExit = susdfr.balanceOf(alice);
+        vm.prank(alice);
+        uint256 reqId1 = yn.requestWithdraw(shares1);
+        assertGt(reqId1, 0);
+        assertEq(yn.totalActiveShares(), 0);
+        assertEq(susdfr.balanceOf(address(yn)), 0);
+        // Queue received the full `shares1` (100% upside retained by depositor)
+        assertEq(susdfr.balanceOf(address(queue)), shares1);
+        assertEq(susdfr.balanceOf(alice), aliceSharesBeforeExit);
+
+        // Fresh Cycle 2: Alice re-deposits $100k during Month 2 and rate stays flat (0% p.a. vs 13% floor).
+        // If Month-1 overhang had leaked across full exit, shortfall would be suppressed to 0.
+        // Instead, Alice MUST earn the full fresh Month-2 floor shortfall (~$1,068.49 USDC).
+        _deposit(alice, 100_000e6);
+        vm.warp(block.timestamp + 30 days);
+        (, uint256 aboveFloor2, uint256 sf2, ) = yn.previewUserFloor(alice);
+        assertEq(aboveFloor2, 0);
+        uint256 expectedM2Shortfall = Math.mulDiv(100_000e6, 1_300 * 30 days, 10_000 * 365 days);
+        assertApproxEqAbs(sf2, expectedM2Shortfall, 5);
+
+        // 3. Dust exit under massive above-floor yield returns 100% of dust shares directly with 2-arg event
+        uint256 bobShares = _deposit(bob, 10_000e6);
+        // Set min queue size above bob's value so bob's exit takes the direct sUSDfr dust path
+        vm.prank(bob);
+        vm.warp(block.timestamp + 15 days);
+        uint256 rate75 = rate30 + Math.mulDiv(rate30, 4_000 * 15 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate75);
+        (, uint256 bobAboveFloor, uint256 bobSf, ) = yn.previewUserFloor(bob);
+        assertGt(bobAboveFloor, 0);
+        assertEq(bobSf, 0);
+
+        queue.setMinRedemptionValue(susdfr.convertToAssets(bobShares) + 1);
+        yn.checkpoint(); // flush global accrual log first so expectEmit matches DustWithdrawnAsSUSDfr cleanly
+        uint256 bobSusdfrBefore = susdfr.balanceOf(bob);
+        vm.expectEmit(true, false, false, true, address(yn));
+        emit YieldNetworkVault.DustWithdrawnAsSUSDfr(bob, bobShares);
+        vm.prank(bob);
+        uint256 dustSharesOut = yn.withdrawDustAsSUSDfr();
+        assertEq(dustSharesOut, bobShares);
+        assertEq(susdfr.balanceOf(bob) - bobSusdfrBefore, bobShares, "dust exit must return 100% of shares");
+    }
+
+    function test_v5_R1_HIGH01_fullAndPartialExitRetireMatchedActSoFeeDragCannotDrainSylva() public {
+        _fundSubsidy(500_000e6);
+        susdfr.setManagementFeeBps(200);
+
+        address dave = makeAddr("dave_high01");
+        compliance.setAllowed(dave, true);
+        vm.prank(dave);
+        usdc.approve(address(yn), type(uint256).max);
+        usdc.mint(alice, 2_000_000e6);
+        usdc.mint(bob, 2_000_000e6);
+        usdc.mint(carol, 2_000_000e6);
+        usdc.mint(dave, 2_000_000e6);
+
+        // Cycle 1 (Days 0-30): Alice & Carol deposit $1M each and earn exact 14% p.a. floor
+        uint256 aliceSh1 = _deposit(alice, 1_000_000e6);
+        uint256 carolSh1 = _deposit(carol, 1_000_000e6);
+        vm.warp(block.timestamp + 30 days);
+        uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 1_400 * 30 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate30);
+
+        // Day 30: Alice exits 100% (full exit); Carol exits 99% (partial exit, leaving $10k active)
+        vm.prank(alice);
+        yn.requestWithdraw(aliceSh1);
+        uint256 carolExit99 = (carolSh1 * 99) / 100;
+        vm.prank(carol);
+        yn.requestWithdraw(carolExit99);
+
+        // Full exit must retire cumActSigned18 to 0 and collapse cumReq18 to pure unpaid18 (< 1 wei USDC rounding dust)
+        {
+            (, , , , , uint256 aliceReqAfter, int256 aliceActAfter, , uint256 aliceOwedAfter, , ) = yn.users(alice);
+            assertLt(aliceReqAfter, 1e12);
+            assertEq(aliceOwedAfter, 0);
+            assertEq(aliceActAfter, 0);
+        }
+
+        // Cycle 2 (Days 30-60): Alice re-deposits $1M, Carol adds $990k (back to ~$1M), fresh Bob & Dave deposit $1M
+        uint256 aliceSh2 = _deposit(alice, 1_000_000e6);
+        uint256 bobSh2 = _deposit(bob, 1_000_000e6);
+        _deposit(carol, 990_000e6);
+        uint256 daveSh2 = _deposit(dave, 1_000_000e6);
+
+        // Days 30-60: 0% gross yield + 200 bps management fee drag (negative accNetYieldPerShare)
+        vm.warp(block.timestamp + 30 days);
+        uint256 rate60 = rate30 - Math.mulDiv(rate30, 200 * 30 days, 10_000 * 365 days);
+        susdfr.simulateFeeDrop(rate60);
+
+        vm.prank(alice);
+        yn.requestWithdraw(aliceSh2);
+        vm.prank(bob);
+        yn.requestWithdraw(bobSh2);
+        vm.prank(carol);
+        yn.requestWithdrawAll(1);
+        vm.prank(dave);
+        yn.requestWithdraw(daveSh2);
+
+        vm.prank(alice);
+        uint256 alicePaid = yn.claimShortfall();
+        vm.prank(bob);
+        uint256 bobPaid = yn.claimShortfall();
+        vm.prank(carol);
+        uint256 carolPaid = yn.claimShortfall();
+        vm.prank(dave);
+        uint256 davePaid = yn.claimShortfall();
+
+        uint256 expectedM2Floor = Math.mulDiv(1_000_000e6, 1_300 * 30 days, 10_000 * 365 days);
+        // Full-exit re-depositor Alice MUST match fresh wallet Bob identically (ZERO fee-drag overpayment!)
+        assertEq(alicePaid, bobPaid, "re-depositor Alice must match fresh Bob exactly");
+        assertApproxEqAbs(alicePaid, expectedM2Floor, 2);
+
+        // 99% partial-exit Carol cannot resurrect the exited 99%'s $11,391 matchedAct; only her retained 1% (~$115)
+        // remains active, keeping overpayment <= $120 instead of ~$1,644!
+        assertLe(carolPaid, davePaid + 120e6, "partial exit must retire 99% of matchedAct");
+    }
+
+    function test_v5_R1_HIGH01_priorClaimedShortfallMultiCycleFeeDragAndPartialExitUpside() public {
+        _fundSubsidy(500_000e6);
+        susdfr.setManagementFeeBps(200);
+        usdc.mint(alice, 3_000_000e6);
+
+        // Cycle 1 (Days 0-15): $1M earns 7% p.a. (< 14% floor) -> full exit -> claim shortfall (`claimedShortfall18 > 0`)
+        uint256 sh1 = _deposit(alice, 1_000_000e6);
+        vm.warp(block.timestamp + 15 days);
+        uint256 rate15 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 700 * 15 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate15);
+        vm.prank(alice);
+        yn.requestWithdraw(sh1);
+        vm.prank(alice);
+        uint256 sf1 = yn.claimShortfall();
+        uint256 expectedSf1 = Math.mulDiv(1_000_000e6, 700 * 15 days, 10_000 * 365 days);
+        assertApproxEqAbs(sf1, expectedSf1, 5);
+
+        // Cycle 2 (Days 15-30): re-deposit $1M + 200 bps fee drag -> MUST pay ONLY Cycle-2's 14% floor (ZERO double-pay)
+        uint256 sh2 = _deposit(alice, 1_000_000e6);
+        vm.warp(block.timestamp + 15 days);
+        uint256 rate30 = rate15 - Math.mulDiv(rate15, 200 * 15 days, 10_000 * 365 days);
+        susdfr.simulateFeeDrop(rate30);
+        vm.prank(alice);
+        yn.requestWithdraw(sh2);
+        vm.prank(alice);
+        uint256 sf2 = yn.claimShortfall();
+        uint256 expectedSf2 = Math.mulDiv(1_000_000e6, 1_400 * 15 days, 10_000 * 365 days);
+        assertApproxEqAbs(sf2, expectedSf2, 5, "zero double-payment of Cycle-1 matched yield");
+
+        // Cycle 3 (Days 30-60): re-deposit $1M with `claimedShortfall18 > 0`, earn 25% p.a., partial exit 50%
+        uint256 sh3 = _deposit(alice, 1_000_000e6);
+        vm.warp(block.timestamp + 30 days);
+        uint256 rate60 = rate30 + Math.mulDiv(rate30, 2_500 * 30 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate60);
+
+        (, uint256 aboveBefore, uint256 unpaidBefore, ) = yn.previewUserFloor(alice);
+        assertGt(aboveBefore, 5_000e18);
+        assertEq(unpaidBefore, 0);
+
+        vm.prank(alice);
+        yn.requestWithdraw(sh3 / 2);
+
+        (uint256 remSh, uint256 aboveAfter, uint256 unpaidAfter, ) = yn.previewUserFloor(alice);
+        assertEq(remSh, sh3 - sh3 / 2);
+        assertEq(unpaidAfter, 0, "partial exit with claimedShortfall18 > 0 must not manufacture shortfall");
+        assertApproxEqAbs(aboveAfter, aboveBefore / 2, 1e6, "remaining 50% retains exact 50% above-floor cushion");
+    }
+
+    function test_v5_R1_LOW01_negativeCumActSignedScalesAcrossLayer3CreditLoss() public {
+        _fundSubsidy(500_000e6);
+        susdfr.setManagementFeeBps(200);
+        usdc.mint(alice, 1_000_000e6);
+
+        // Day 0: $1M deposit
+        _deposit(alice, 1_000_000e6);
+
+        // Days 0-30: 0% gross yield + 200 bps mgmt fee drag -> cumActSigned18 = -$1,643.84e18 (< 0)
+        vm.warp(block.timestamp + 30 days);
+        uint256 rateAfterFee = INITIAL_RATE - Math.mulDiv(INITIAL_RATE, 200 * 30 days, 10_000 * 365 days);
+        susdfr.simulateFeeDrop(rateAfterFee);
+        yn.checkpoint();
+
+        // Day 30: 80% Layer-3 credit loss (`lossScaleWad: 1e18 -> 0.2e18`, surviving principal = $200k)
+        uint256 rateAfterLoss = rateAfterFee / 5;
+        susdfr.setExchangeRate(rateAfterLoss);
+        yn.checkpoint();
+        assertApproxEqAbs(yn.lossScaleWad(), 0.2e18, 1e12);
+
+        // Days 30-90: surviving $200k earns 15.0% p.a. (+$4,931.51 vs $4,109.59 Days 30-90 floor).
+        // Scaled negative fee drag is -$328.77 (not unscaled -$1,643.84), so net Days 30-90 yield
+        // ($4,931.51 - $328.77 = $4,602.74) exceeds Days 30-90 floor ($4,109.59) -> ZERO extra Days 30-90 shortfall!
+        vm.warp(yn.programEndsAt());
+        uint256 rate90 = rateAfterLoss + Math.mulDiv(rateAfterLoss, 1_500 * 60 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate90);
+        yn.checkpoint();
+
+        vm.prank(alice);
+        uint256 paid = yn.claimShortfall();
+        uint256 days0To30FloorOnly = Math.mulDiv(1_000_000e6, 1_400 * 30 days, 10_000 * 365 days);
+        // Net shortfall is <= Days 0-30 floor (Days 30-90 surplus actually slightly reduces it; NEVER exceeds it!)
+        assertLe(paid, days0To30FloorOnly, "scaled negative fee drag must not inflate post-loss shortfall");
+    }
+
+    function test_v5_R1_LOW02_postFinalizationFullAndDustExitsPreserveAboveFloorYieldPreview() public {
+        _fundSubsidy(100_000e6);
+        _deposit(alice, 100_000e6);
+        uint256 bobSh = _deposit(bob, 10_000e6);
+
+        // Days 0-90: 20% p.a. (> 13% blended floor) -> both accrue substantial above-floor yield
+        vm.warp(yn.programEndsAt());
+        uint256 rate90 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 2_000 * 90 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate90);
+        yn.checkpoint();
+
+        (, uint256 aliceAboveAt90, , ) = yn.previewUserFloor(alice);
+        (, uint256 bobAboveAt90, , ) = yn.previewUserFloor(bob);
+        assertGt(aliceAboveAt90, 1_500e18);
+        assertGt(bobAboveAt90, 150e18);
+
+        // Day 95 (post-finalization): Alice full-exits via queue; Bob full-exits via withdrawDustAsSUSDfr
+        vm.warp(block.timestamp + 5 days);
+        vm.prank(alice);
+        yn.requestWithdrawAll(1);
+
+        queue.setMinRedemptionValue(susdfr.convertToAssets(bobSh) + 1);
+        vm.prank(bob);
+        yn.withdrawDustAsSUSDfr();
+
+        (uint256 aSh, uint256 aliceAboveAfter, uint256 aSf, bool aSettled) = yn.previewUserFloor(alice);
+        (uint256 bSh, uint256 bobAboveAfter, uint256 bSf, bool bSettled) = yn.previewUserFloor(bob);
+        assertEq(aSh, 0);
+        assertEq(bSh, 0);
+        assertEq(aSf, 0);
+        assertEq(bSf, 0);
+        assertTrue(aSettled);
+        assertTrue(bSettled);
+        assertEq(aliceAboveAfter, aliceAboveAt90, "post-Day-90 full exit preserves finalized aboveFloorYieldUsdfr");
+        assertEq(bobAboveAfter, bobAboveAt90, "post-Day-90 dust exit preserves finalized aboveFloorYieldUsdfr");
+    }
+
+    function test_v5_optionA_preExemptionDepositSucceedsWhenKycAllowlisted() public {
+        _fundSubsidy(50_000e6);
+        compliance.setProtocolExempt(address(yn), false);
+        assertFalse(compliance.isProtocolExempt(address(yn)));
+        assertTrue(compliance.isAllowed(address(yn)));
+
+        uint256 shares = _deposit(alice, 10_000e6);
+        assertGt(shares, 0, "pre-exemption deposit succeeds when ComplianceRegistry.isAllowed(yn) is true");
+        assertEq(yn.totalActiveShares(), shares);
+
+        // Full withdrawal and shortfall claim still operate normally pre-exemption
+        vm.warp(block.timestamp + 15 days);
+        vm.prank(alice);
+        yn.requestWithdraw(shares);
+        vm.prank(alice);
+        assertGt(yn.claimShortfall(), 0);
     }
 
     // ── 11. Access Control, Pause, Sanctions & Rescue (LOW-01) ───────────
@@ -1391,10 +1639,11 @@ contract YieldNetworkVaultTest is Test {
             10_000 * 365 days
         );
 
-        // Full exit of net withdrawable shares settles either shortfall OR surplus cleanly!
-        (, uint256 pendingSurplus, uint256 netAvail, , , , ) = yn.previewUserFixedTerm(alice);
+        // Full exit always returns 100% of shares (zero skim) and settles any shortfall cleanly!
+        (uint256 activeAvail, uint256 aboveFloor, , ) = yn.previewUserFloor(alice);
+        assertEq(activeAvail, shares);
         vm.prank(alice);
-        yn.requestWithdraw(netAvail);
+        yn.requestWithdraw(shares);
 
         vm.prank(alice);
         uint256 paid = yn.claimShortfall();
@@ -1403,26 +1652,170 @@ contract YieldNetworkVaultTest is Test {
         if (actualYieldBps >= 1_400 && elapsedDays <= 90) {
             assertLe(paid, 1);
             if (actualYieldBps > 1_450) {
-                assertGt(yn.claimableSurplusShares(), 0);
+                assertGt(aboveFloor, 0);
             }
         }
         // CRV-YN-03 Direction A (Rule Alpha): when elapsedDays > 90 with zero pre-expiry checkpoints,
-        // ZERO post-Day-90 yield is pulled backward into Days 1-90 (zero Treasury confiscation).
+        // ZERO post-Day-90 yield is pulled backward into Days 1-90.
         if (elapsedDays > 90 && checkpoints == 0) {
-            assertEq(yn.claimableSurplusShares(), 0);
+            assertEq(aboveFloor, 0);
         }
         if (actualYieldBps < 1_200) {
-            assertEq(pendingSurplus, 0);
-            assertEq(yn.claimableSurplusShares(), 0);
+            assertEq(aboveFloor, 0);
         }
-        // Exact share conservation: vault holds ONLY claimableSurplusShares after Alice's full exit!
+        // Exact share conservation: vault holds 0 sUSDfr after Alice's full exit!
         assertEq(yn.totalActiveShares(), 0);
-        assertEq(susdfr.balanceOf(address(yn)), yn.claimableSurplusShares());
-        assertEq(netAvail + yn.claimableSurplusShares(), shares);
+        assertEq(susdfr.balanceOf(address(yn)), 0);
         assertEq(yn.totalActivePrincipal18(), 0);
         assertEq(yn.totalPrincipalFloorProduct36(), 0);
         assertEq(yn.unsettledUserCount(), 0);
         assertEq(yn.reservedSubsidyObligationUsdc(), 0);
+    }
+
+    /// @notice Regression test for CRV-YN5-03 (Corrovera P7):
+    ///         Full pre-Day-90 exit crystallizes earned Cycle-1 shortfall into an isolated
+    ///         exitedShortfall18 receivable so re-depositing without claiming first neither relocks
+    ///         Cycle-1 shortfall nor allows Cycle-2 above-floor yield to erase it.
+    function testFix_CRV_YN5_03_redepositBeforeClaimPreservesCycle1ShortfallAndAllowsImmediateClaim() public {
+        _fundSubsidy(100_000e6);
+        // Cycle 1 (Days 0-30): Alice deposits $1M; 0% sUSDfr yield -> $11,506.849315 earned shortfall
+        uint256 c1Shares = _deposit(alice, 1_000_000e6);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(alice);
+        yn.requestWithdraw(c1Shares);
+
+        uint256 expectedC1Shortfall = Math.mulDiv(1_000_000e18, 1_400 * 30 days, 10_000 * 365 days) / 1e12;
+        assertEq(expectedC1Shortfall, 11_506_849315);
+        {
+            (uint256 tot, uint256 claimed, uint256 claimable, , bool unlocked) = yn.previewUserShortfall(alice);
+            assertEq(tot, expectedC1Shortfall);
+            assertEq(claimed, 0);
+            assertEq(claimable, expectedC1Shortfall);
+            assertTrue(unlocked);
+        }
+
+        // Alice re-deposits $1M into Cycle 2 WITHOUT claiming Cycle 1 first
+        uint256 c2Shares = _deposit(alice, 1_000_000e6);
+
+        // Immediately after Cycle-2 deposit, Cycle-1 shortfall must remain unlocked and claimable
+        {
+            (, , uint256 claimableNow, , bool unlockedNow) = yn.previewUserShortfall(alice);
+            assertTrue(unlockedNow, "CRV-YN5-03: Cycle-1 receivable must not relock on Cycle-2 deposit");
+            assertEq(claimableNow, expectedC1Shortfall);
+        }
+
+        // Cycle 2 (Days 30-90): 30% p.a. strong above-floor upside (far above 13%/12% floor)
+        vm.warp(block.timestamp + 60 days);
+        uint256 rate90 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 3_000 * 60 days, 10_000 * 365 days);
+        susdfr.setExchangeRate(rate90);
+        yn.checkpoint();
+
+        // Both Cycle-2 above-floor upside AND Cycle-1 unpaid shortfall must be preserved simultaneously!
+        {
+            (uint256 activeSh, uint256 aboveFloor, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+            assertEq(activeSh, c2Shares);
+            assertGt(aboveFloor, 20_000e18, "Cycle-2 upside must remain 100% intact");
+            assertEq(unpaidShortfall, expectedC1Shortfall, "CRV-YN5-03: Cycle-2 upside must not erase Cycle-1 shortfall");
+        }
+
+        // Settle Alice at Day 90 and verify Sylva CANNOT sweep Alice's Cycle-1 shortfall via withdrawExcessSubsidy
+        address[] memory accts = new address[](1);
+        accts[0] = alice;
+        yn.settleUsers(accts);
+        assertEq(yn.reservedSubsidyObligationUsdc(), expectedC1Shortfall);
+        assertEq(yn.excessSubsidyUsdc(), yn.subsidyBalanceUsdc() - expectedC1Shortfall);
+
+        // Alice claims exact Cycle-1 shortfall AND keeps 100% of her Cycle-2 sUSDfr shares
+        uint256 aliceUsdcBefore = usdc.balanceOf(alice);
+        vm.prank(alice);
+        uint256 paid = yn.claimShortfall();
+        assertEq(paid, expectedC1Shortfall);
+        assertEq(usdc.balanceOf(alice) - aliceUsdcBefore, expectedC1Shortfall);
+
+        vm.prank(alice);
+        ( , uint256 exitedC2) = yn.requestWithdrawAll(c2Shares);
+        assertEq(exitedC2, c2Shares);
+        assertEq(yn.reservedSubsidyObligationUsdc(), 0);
+    }
+
+    /// @notice Verifies Cycle-1 exitedShortfall18 can be claimed (including partial escrow top-up) while
+    ///         Cycle-2 is active and stays 100% immune to Cycle-2 Layer-3 loss scaling, while Cycle-2's
+    ///         own active shortfall stays strictly locked until Day 90 or Cycle-2 exit.
+    function testFix_CRV_YN5_03_exitedShortfallClaimableMidCycle2AndImmuneToLossAndCycle2Lock() public {
+        // Underfund Sylva escrow initially to $5,000 USDC to exercise partial-escrow re-deposit case
+        YieldNetworkVault ynLow = new YieldNetworkVault(
+            admin,
+            guardian,
+            complianceAdmin,
+            sylva,
+            address(usdc),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            10_000_000 * 1e6
+        );
+        compliance.setAllowed(address(ynLow), true);
+        compliance.setProtocolExempt(address(ynLow), true);
+        vm.startPrank(sylva);
+        usdc.approve(address(ynLow), type(uint256).max);
+        ynLow.fundSubsidy(5_000e6);
+        vm.stopPrank();
+
+        vm.startPrank(alice);
+        usdc.approve(address(ynLow), type(uint256).max);
+        uint256 c1Shares = ynLow.deposit(1_000_000e6, 1, block.timestamp + 1 hours);
+        vm.stopPrank();
+
+        // Day 30: 0% yield -> $11,506.849315 Cycle-1 shortfall; Alice exits 100% and immediately re-deposits Cycle 2
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(alice);
+        ynLow.requestWithdraw(c1Shares);
+        uint256 expectedC1 = Math.mulDiv(1_000_000e18, 1_400 * 30 days, 10_000 * 365 days) / 1e12;
+
+        vm.prank(alice);
+        ynLow.deposit(500_000e6, 1, block.timestamp + 1 hours);
+
+        // Day 45: 0% yield (Cycle 2 also accrues active shortfall) + 40% Layer-3 credit loss!
+        vm.warp(block.timestamp + 15 days);
+        susdfr.setExchangeRate((INITIAL_RATE * 60) / 100);
+        ynLow.checkpoint();
+
+        // While Cycle 2 is active and Sylva only has $5,000, Alice can claim $5,000 immediately (from Cycle 1)
+        (uint256 totBefore, , uint256 claimableBefore, uint256 pendingBefore, bool unlockedBefore) =
+            ynLow.previewUserShortfall(alice);
+        assertGt(totBefore, expectedC1, "Cycle-2 active shortfall accrued on top of Cycle-1 receivable");
+        assertTrue(unlockedBefore);
+        assertEq(claimableBefore, 5_000e6);
+        assertEq(pendingBefore, totBefore - 5_000e6);
+
+        vm.prank(alice);
+        uint256 paid1 = ynLow.claimShortfall();
+        assertEq(paid1, 5_000e6);
+
+        // Sylva tops up $20,000; Alice can claim ONLY the remaining Cycle-1 balance ($6,506.849315), NOT Cycle-2 active shortfall!
+        vm.prank(sylva);
+        ynLow.fundSubsidy(20_000e6);
+
+        (, , uint256 claimableMid, , bool unlockedMid) = ynLow.previewUserShortfall(alice);
+        assertTrue(unlockedMid);
+        assertEq(claimableMid, expectedC1 - 5_000e6);
+
+        vm.prank(alice);
+        uint256 paid2 = ynLow.claimShortfall();
+        assertEq(paid2, expectedC1 - 5_000e6);
+        assertEq(paid1 + paid2, expectedC1);
+
+        // Once Cycle-1 receivable is exhausted, Cycle-2's active shortfall stays strictly locked until Day 90 or exit
+        (, , uint256 claimableAfter, , bool unlockedAfter) = ynLow.previewUserShortfall(alice);
+        assertFalse(unlockedAfter);
+        assertEq(claimableAfter, 0);
+
+        uint64 endsAt = ynLow.programEndsAt();
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt));
+        ynLow.claimShortfall();
     }
 }
 
@@ -1433,7 +1826,6 @@ contract YieldNetworkVaultHandler is Test {
     MockUSDC6 public immutable usdc;
     MockSusdfr24 public immutable susdfr;
     address public immutable sylva;
-    address public immutable treasury;
     address[] public actors;
 
     constructor(
@@ -1441,14 +1833,12 @@ contract YieldNetworkVaultHandler is Test {
         MockUSDC6 usdc_,
         MockSusdfr24 susdfr_,
         address sylva_,
-        address treasury_,
         address[] memory actors_
     ) {
         yn = yn_;
         usdc = usdc_;
         susdfr = susdfr_;
         sylva = sylva_;
-        treasury = treasury_;
         actors = actors_;
     }
 
@@ -1466,14 +1856,14 @@ contract YieldNetworkVaultHandler is Test {
 
     function actWithdraw(uint256 actorSeed, uint256 pct) external {
         address u = actors[actorSeed % actors.length];
-        (, , uint256 netAvail, , , , ) = yn.previewUserFixedTerm(u);
-        if (netAvail == 0) return;
+        (uint256 activeAvail, , , ) = yn.previewUserFloor(u);
+        if (activeAvail == 0) return;
         pct = bound(pct, 1, 100);
         vm.prank(u);
         if (pct == 100) {
             try yn.requestWithdrawAll(1) {} catch {}
         } else {
-            uint256 toWithdraw = (netAvail * pct) / 100;
+            uint256 toWithdraw = (activeAvail * pct) / 100;
             if (toWithdraw == 0) return;
             try yn.requestWithdraw(toWithdraw) {} catch {}
         }
@@ -1506,13 +1896,6 @@ contract YieldNetworkVaultHandler is Test {
         try yn.claimShortfall() {} catch {}
     }
 
-    function actClaimSurplus() external {
-        uint256 avail = yn.claimableSurplusShares();
-        if (avail == 0) return;
-        vm.prank(treasury);
-        try yn.claimSurplusShares(treasury, avail) {} catch {}
-    }
-
     function actSweepExcess() external {
         uint256 ex = yn.excessSubsidyUsdc();
         if (ex == 0) return;
@@ -1533,7 +1916,6 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
     YieldNetworkVaultHandler internal handler;
 
     address internal sylva = makeAddr("invSylva");
-    address internal treasury = makeAddr("invTreasury");
     address[] internal actors;
 
     function setUp() public {
@@ -1553,7 +1935,6 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
             makeAddr("invGuardian"),
             makeAddr("invCompliance"),
             sylva,
-            treasury,
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -1579,7 +1960,7 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
             usdc.approve(address(yn), type(uint256).max);
         }
 
-        handler = new YieldNetworkVaultHandler(yn, usdc, susdfr, sylva, treasury, actors);
+        handler = new YieldNetworkVaultHandler(yn, usdc, susdfr, sylva, actors);
         targetContract(address(handler));
     }
 
@@ -1596,7 +1977,6 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
                 uint256 activePrincipal18,
                 ,
                 uint256 floorFactorPaid,
-                ,
                 ,
                 ,
                 ,
@@ -1622,7 +2002,7 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
         assertEq(yn.totalPrincipalFloorProduct36(), sumProduct);
         assertEq(yn.totalOwedShortfallUsdc(), sumOwed);
         assertEq(yn.unsettledUserCount(), sumUnsettledCount);
-        assertEq(susdfr.balanceOf(address(yn)), sumShares + yn.claimableSurplusShares());
+        assertEq(susdfr.balanceOf(address(yn)), sumShares);
         assertGe(usdc.balanceOf(address(yn)), yn.subsidyBalanceUsdc());
         assertEq(usdfr.balanceOf(address(yn)), 0);
 

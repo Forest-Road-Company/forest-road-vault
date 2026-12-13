@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 Yield Network Vault v5.0 Option A Sync (`33` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `contracts/src/partners/YieldNetworkVault*.sol` (`2` files), `contracts/storage-layout.json`, `contracts/test/` (`4` files), `docs/threat-model.md`, `frontend/` (`23` files), `tools/frontend-env-from-manifest.mjs`, `tools/lib/yn-manifest-gate.mjs` (`33` files total) | `acfb8fecc53a059f1770483972bb3f53e5bde112` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,121` allowlisted blobs scanned, `0` transformations). Synchronizes Yield Network Vault v5.0 Option A (Corrovera Round-2 verdict GO: `0C/0H/0M/0L`, `11/11` prior findings verified closed): one-way 90-day yield floor (`14%/13%/12%` cumulative) with 100% upside pass-through, isolated `UserAccount.exitedShortfall18` + `activeClaimed18`, Option A pre-exemption launch with dual-keyed points & finality build gates (`tools/lib/yn-manifest-gate.mjs`), unified fail-closed `isYnPointsEnabled()`, `force-dynamic` SSR on `/points` and `/yn`, and canonical v5.0 vault address quarantine (`0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5`). Private keepers (`keeper-signer/`, `yn-checkpoint-keeper/`), local bootstrap scripts, and internal remediation docs remain withheld (`4,492` blocked paths, `0` leaks). |
+
 ## 13 December 2026 BSC Primary Mint Manifest Pin Sync (`tools/lib/bsc-manifest-pin.mjs`)
 
 | Surface | Private Source Commit | Scope & Transformation |

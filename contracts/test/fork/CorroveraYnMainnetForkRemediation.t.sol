@@ -49,6 +49,7 @@ interface ILivePoints {
     function trackedBalances(address account) external view returns (uint256 sUSDfrBal, uint256 usdfrBal);
     function pointsOfWallet(address account) external view returns (uint256);
     function reconcile(address account) external;
+    function retireProtocolCustodyPoints(address custody) external;
 }
 
 interface ILiveController {
@@ -167,7 +168,6 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             OPS_SAFE,
             OPS_SAFE,
             sylva,
-            TREASURY_SAFE,
             USDC,
             USDFR,
             SUSDFR,
@@ -277,9 +277,8 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         );
         assertEq(yn.lossScaleWad(), 1e18, "lossScaleWad unslashed during reversible impairment");
 
-        (, uint256 pendingSurplusShares, , uint256 pendingSurplus18, , , ) = yn.previewUserFixedTerm(alice);
-        assertEq(pendingSurplusShares, 0, "ZERO phantom surplus shares allocated while impaired");
-        assertEq(pendingSurplus18, 0, "ZERO phantom surplus USDfr booked against Alice");
+        (, uint256 aboveFloor18, , ) = yn.previewUserFloor(alice);
+        assertEq(aboveFloor18, 0, "ZERO phantom above-floor yield booked against Alice while impaired");
     }
 
     /// @notice Inverts CRV-YN-02a [HIGH] on live mainnet block 26,559,720:
@@ -574,39 +573,52 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         assertEq(yn.subsidyBalanceUsdc(), 0);
     }
 
-    /// @notice Inverts CRV-YN4-08 [MEDIUM] on live Ethereum mainnet block 26,559,720:
-    ///         (1) deposit() strictly reverts YN_VaultNotProtocolExempt() if ComplianceRegistry.isProtocolExempt(yn) is false;
-    ///         (2) Once protocol-exempt before first deposit, live PointsModule tracks 0 shares and accrues 0 stranded points!
-    function testForkFix_CRV_YN4_08_liveMainnetProtocolExemptEnforcedZeroStrandedPoints() public {
+    /// @notice Verifies Option A zero-wait pre-exemption launch on live Ethereum mainnet block 26,559,720:
+    ///         (1) deposit() succeeds immediately once OperationsSafe calls ComplianceRegistry.setAllowed(yn, true),
+    ///             even before the 5-day Timelock governance vote for setProtocolExempt(yn, true);
+    ///         (2) Once Timelock subsequently executes setProtocolExempt(yn, true) +
+    ///             PointsModule.retireProtocolCustodyPoints(yn), trackedBalances(yn) and pointsOfWallet(yn)
+    ///             reset cleanly to 0 and all subsequent deposits accrue 0 stranded points on address(yn)!
+    function testForkFix_V5_OptionA_preExemptionDepositThenGovernanceExemptionAndCustodyPointsRetirement() public {
         _fork();
         _catchUpAccrual();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, TREASURY_SAFE,
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
             USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
         vm.prank(OPS_SAFE);
         ILiveCompliance(COMPLIANCE).setAllowed(address(yn), true);
         assertFalse(ILiveCompliance(COMPLIANCE).isProtocolExempt(address(yn)));
 
-        // (1) Attempting deposit BEFORE setProtocolExempt(yn, true) MUST revert YN_VaultNotProtocolExempt()!
+        // (1) Deposit succeeds immediately pre-exemption (0-day governance wait via OPS_SAFE KYC allowlist)
         deal(USDC, alice, 1_000_000e6);
         vm.startPrank(alice);
         IERC20(USDC).approve(address(yn), 1_000_000e6);
-        vm.expectRevert(YieldNetworkVault.YN_VaultNotProtocolExempt.selector);
-        yn.deposit(1_000_000e6, 1, block.timestamp + 1 hours);
+        yn.deposit(500_000e6, 1, block.timestamp + 1 hours);
         vm.stopPrank();
 
-        // (2) Timelock marks yn protocol-exempt BEFORE first deposit -> 0 PointsModule tracking & 0 stranded points!
-        vm.prank(TIMELOCK);
-        ILiveCompliance(COMPLIANCE).setProtocolExempt(address(yn), true);
-        vm.prank(alice);
-        yn.deposit(1_000_000e6, 1, block.timestamp + 1 hours);
+        vm.warp(block.timestamp + 5 days);
+        _catchUpAccrual();
+        assertGt(ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "pre-exemption custody accrues temporary points");
 
-        (uint256 trackedBal, ) = ILivePoints(POINTS).trackedBalances(address(yn));
-        assertEq(trackedBal, 0, "live PointsModule tracks 0 shares on protocol-exempt YN vault!");
+        // (2) 5 days later: Timelock atomically exempts yn and retires 100% of temporary custody points!
+        vm.startPrank(TIMELOCK);
+        ILiveCompliance(COMPLIANCE).setProtocolExempt(address(yn), true);
+        ILivePoints(POINTS).retireProtocolCustodyPoints(address(yn));
+        vm.stopPrank();
+
+        (uint256 trackedBalAfter, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        assertEq(trackedBalAfter, 0, "retireProtocolCustodyPoints zeros trackedBalances(yn)");
+        assertEq(ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "retireProtocolCustodyPoints zeros pointsOfWallet(yn)");
+
+        // Subsequent deposit accrues ZERO points on protocol-exempt address(yn)
+        vm.prank(alice);
+        yn.deposit(500_000e6, 1, block.timestamp + 1 hours);
         vm.warp(block.timestamp + 10 days);
         _catchUpAccrual();
+        (uint256 trackedBalLater, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        assertEq(trackedBalLater, 0, "live PointsModule tracks 0 shares on protocol-exempt YN vault!");
         assertEq(ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "ZERO stranded PointsModule points on address(yn)!");
     }
 
@@ -819,7 +831,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         _catchUpAccrual();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, TREASURY_SAFE,
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
             USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
         vm.prank(OPS_SAFE);
@@ -878,7 +890,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         // (1) Un-upgraded live sUSDfr lacks accountingIndices() -> constructor reverts fail-closed!
         vm.expectRevert();
         new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, TREASURY_SAFE,
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
             USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
 
@@ -911,7 +923,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         // (3a) Cure -> RT-08 view BEFORE accrueFees() vs post-checkpoint parity, PLUS RT-01a feeRecipient transfer
         //      and RT-02 mid-interval setPerformanceFee(1000 -> 500) -> ZERO false Layer-3 slash!
         vm.clearMockedCalls();
-        (, uint256 prePendSh, , uint256 prePendUsdfr, , uint256 preShortfall, ) = yn.previewUserFixedTerm(alice);
+        (uint256 preActive, uint256 preAboveFloor, uint256 preShortfall, ) = yn.previewUserFloor(alice);
 
         uint256 treasBal = ILiveSusdfr(SUSDFR).balanceOf(TREASURY_SAFE);
         if (treasBal > 0) {
@@ -924,9 +936,9 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         yn.checkpoint();
         assertEq(yn.lossEventCount(), 0, "live mainnet RT-01a + RT-02: ZERO false Layer-3 slash!");
         assertEq(yn.lossScaleWad(), 1e18);
-        (, uint256 postPendSh, , uint256 postPendUsdfr, , uint256 postShortfall, ) = yn.previewUserFixedTerm(alice);
-        assertEq(prePendSh, postPendSh, "live mainnet RT-08: exact view vs state pendingSurplusShares parity");
-        assertEq(prePendUsdfr, postPendUsdfr, "live mainnet RT-08: exact view vs state pendingSurplusUsdfr parity");
+        (uint256 postActive, uint256 postAboveFloor, uint256 postShortfall, ) = yn.previewUserFloor(alice);
+        assertEq(preActive, postActive, "live mainnet RT-08: exact view vs state activeShares parity");
+        assertEq(preAboveFloor, postAboveFloor, "live mainnet RT-08: exact view vs state aboveFloorYield parity");
         assertEq(preShortfall, postShortfall, "live mainnet RT-08: exact view vs state unpaidShortfall parity");
 
         // (3b) RT-03a on live mainnet: $5M external deposit + real 10 bps Layer-3 USDfr.burn(SUSDFR, ...) -> CAUGHT!

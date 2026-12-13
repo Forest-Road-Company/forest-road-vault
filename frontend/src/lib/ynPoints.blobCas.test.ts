@@ -228,6 +228,38 @@ describe("blobYnHistoryStore CAS & clear invariants", () => {
     expect(blobMocks.get).not.toHaveBeenCalled();
   });
 
+  it("rejects legacy v4 'surplus' event kind in persisted Blob snapshots during load()", async () => {
+    const store = blobYnHistoryStore()!;
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "etag-legacy-surplus"},
+      stream: streamOf(
+        makeWire({
+          events: [
+            {
+              kind: "deposit",
+              blockNumber: "26600010",
+              logIndex: 0,
+              timestamp: "1790000120",
+              owner: ALICE,
+              shares: "100",
+            },
+            {
+              kind: "surplus",
+              blockNumber: "26600020",
+              logIndex: 0,
+              timestamp: "1790000240",
+              owner: ALICE,
+              shares: "10",
+            },
+          ],
+          balances: [[ALICE.toLowerCase(), "90"]],
+        }),
+      ),
+    });
+    expect(await store.load(KEY)).toBeNull();
+  });
+
   it("overwrites a remote Blob with valid header cursors but corrupt body on 412 conflict", async () => {
     const store = blobYnHistoryStore()!;
     blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
@@ -341,7 +373,7 @@ describe("blobYnHistoryStore CAS & clear invariants", () => {
           case "users": {
             const who = String(req.args?.[0] ?? "").toLowerCase();
             const bal = who === ALICE.toLowerCase() && (req.blockNumber ?? FINALIZED) >= FROM + 10n ? 100n : 0n;
-            return [bal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false] as const;
+            return [bal, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false] as const;
           }
         }
       }
@@ -700,7 +732,7 @@ describe("blobYnHistoryStore CAS & clear invariants", () => {
           }
           if (isBob) {
             // Return mismatched totalActiveShares (999n) for Bob to trigger dropHistory(deps, H1)
-            return [[0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false], 999n, false, false];
+            return [[0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false, false], 999n, false, false];
           }
           return (baseMulticall as (r: unknown) => Promise<unknown>)(req);
         },

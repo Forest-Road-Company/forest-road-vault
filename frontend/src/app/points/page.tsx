@@ -5,7 +5,11 @@ import { PointsDashboard } from "@/components/app/PointsDashboard";
 import { PointsLeaderboard } from "@/components/app/PointsLeaderboard";
 import { PointsHeroStage, PointsMaturityLab, PointsRuleExperiments } from "@/components/site/PointsVisuals";
 import { IS_MAINNET } from "@/config/contracts";
-import { ynVaultAddress, ynVaultBuildEnabled } from "@/lib/yieldNetworkVault";
+import { ynVaultAddress } from "@/lib/yieldNetworkVault";
+import { isYnPointsEnabled } from "@/lib/ynPointsFlag.server";
+
+// CRV-YN5-02: Render dynamically so runtime YN_POINTS_ENABLED switches never diverge from /api/points/*.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = pageMetadata({
   title: "Points | Forest Road Vault",
@@ -21,7 +25,10 @@ const positions = [
 ] as const;
 
 export default function PointsPage() {
-  const ynEnabled = IS_MAINNET && ynVaultBuildEnabled() && Boolean(ynVaultAddress());
+  const ynEnabled =
+    IS_MAINNET &&
+    Boolean(ynVaultAddress()) &&
+    isYnPointsEnabled();
   return (
     <div className="points-experience">
       <section className="points-main-hero" data-viewport-replay="">
@@ -48,7 +55,7 @@ export default function PointsPage() {
           <div className="points-section-head points-section-head--center">
             <p>Live wallet read</p><h2 className="display">Connect to inspect your ledger.</h2><span>The read is public and transaction-free. Connecting neither starts nor resets accrual.</span>
           </div>
-          <PointsDashboard />
+          <PointsDashboard ynPointsEnabled={ynEnabled} />
         </div>
       </section>
 

@@ -67,8 +67,7 @@ added tomorrow reds this document rather than quietly escaping the model.
 | `RESERVE_ADMIN_ROLE` | governance | reserve valuation acts, which are deliberately authenticated because a governance write-down leaves `live > recorded` on purpose. |
 | `SETTLEMENT_KEEPER_ROLE` | keeper EOA | drives redemption-queue settlement. Capture is a LIVENESS risk only: it cannot change who is owed, and the queue is reconstructable from events. |
 | `COMPLIANCE_ADMIN_ROLE` | compliance ops | maintains the `ComplianceRegistry` allowlist. Capture blocks minting for honest users and admits unscreened ones; it moves no value directly. |
-| `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` only, undeployed until 12 Dec 2026) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
-| `TREASURY_ROLE` | Forest Road Treasury Safe (`YieldNetworkVault` only, undeployed until 12 Dec 2026) | collects realized program yield surplus above the floor collar and governs `tvlCapUsdc` / partner-vault admin bounds; cannot divert depositor principal or reserved subsidy. |
+| `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` v5.0 only, undeployed) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
 
 ### 2.2 Modules not covered by the component sections below
 
@@ -132,10 +131,11 @@ added tomorrow reds this document rather than quietly escaping the model.
 - Internal cross-module narrow interfaces (`IAssessedBaseSource`, `IPointsReconcile`,
   `IQueueModulesExt`, `IReserveAccrualCheckpointer`, `ISusdfrBindingExt`, `IUSDfrPause`) — compile-time
   ABI boundaries between Stage 2 / partner modules with no runtime state or authority.
-- `YieldNetworkVaultMath` — linked pure/view epoch-collar, floor-shortfall, and share-accounting
-  library for `YieldNetworkVault` v4.5 (partner yield wrapper, Corrovera Fix-Check #5 UNCONDITIONAL
-  GO, awaiting 12 December 2026 CREATE2 deployment with initial `tvlCapUsdc` set to 0). Owns no
-  storage or authority; host retains all role, pause, and reentrancy boundaries.
+- `YieldNetworkVaultMath` — linked one-way yield-floor, shortfall-accounting, and share-accounting
+  library for `YieldNetworkVault` v5.0 (partner yield wrapper guaranteeing a 90-day 14% / 13% / 12%
+  cumulative floor from Sylva's isolated USDC escrow while passing through 100% of all `sUSDfr`
+  yield above the floor to depositors; undeployed, pending delta audit and new protocol-exemption
+  governance). Owns no storage or authority; host retains all role, pause, and reentrancy boundaries.
 - `BorrowerPayoutLib` (added 2026-09-22) is the borrower-payout allowlist. Principal may leave
   the reserve only for a destination where `ComplianceRegistry.isFundingRecipientAllowed` is
   true: approved by `DEFAULT_ADMIN_ROLE`, the timelock, and not jurisdiction-blocked. The
@@ -189,6 +189,11 @@ Section 4 walks the value-moving path. These contracts sit off it and are modell
   draw, one ledger per manager, created by the factory at `initialize`. Only the owning manager can
   write (`onlyManager`, an inline caller guard rather than a role, which is why the access-control
   suite pins inline guards separately).
+- `CivilDate30360`: pure stateless library for Gregorian civil-date conversion, calendar-month
+  end-of-month stepping, and US 30/360 NASD day-count math linked into the reserve accrual
+  libraries. No storage, no roles, and no value custody; its risk is an arithmetic or calendar
+  formula bug rather than a caller privilege bug, so it is covered by differential math and
+  accrual unit suites rather than access-control probes.
 - `ConservativeImpairmentMath` — pure arithmetic for the conservative senior mark. No state, no
   privileges; its risk is a wrong formula, not a wrong caller, so it is covered by the invariant
   tier rather than by access control.

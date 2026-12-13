@@ -15,7 +15,8 @@ import {createArchiveRpcTransport, isLogSizeLimitError} from "@/lib/archiveTrans
 import {EXPECTED_CHAIN} from "@/lib/chain";
 import {isVerifiedPointsModuleImplementation} from "@/lib/morphoPoints.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
-import {ynVaultAddress, ynVaultBuildEnabled} from "@/lib/yieldNetworkVault";
+import {ynVaultAddress} from "@/lib/yieldNetworkVault";
+import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
 import {
   YnPointsIntegrityError,
   replayYnVaultPoints,
@@ -53,7 +54,6 @@ export const YN_POINTS_TOPICS = {
   Deposited: encodeEventTopics({abi: YN_POINTS_ABI, eventName: "Deposited"})[0],
   WithdrawalRequested: encodeEventTopics({abi: YN_POINTS_ABI, eventName: "WithdrawalRequested"})[0],
   DustWithdrawnAsSUSDfr: encodeEventTopics({abi: YN_POINTS_ABI, eventName: "DustWithdrawnAsSUSDfr"})[0],
-  SurplusSharesRetained: encodeEventTopics({abi: YN_POINTS_ABI, eventName: "SurplusSharesRetained"})[0],
 } as const;
 
 export const RATE_EPOCH_TOPIC = encodeEventTopics({abi: POINTS_HISTORY_ABI, eventName: "RateEpochAppended"})[0];
@@ -66,9 +66,11 @@ export type YnPointsConfig = {
 
 /**
  * Resolves Yield Network Vault points configuration. Active on mainnet only when
- * `NEXT_PUBLIC_YN_VAULT_ENABLED === "true"` and `NEXT_PUBLIC_YN_VAULT_ADDRESS` is a valid EIP-55
- * non-zero address. Optional `YN_VAULT_FROM_BLOCK` pins the deployment block for faster cold scans
- * and creation-block code verification; when omitted, scans safely from `PROTOCOL_DEPLOYMENT_BLOCK`.
+ * `NEXT_PUBLIC_YN_VAULT_ENABLED === "true"`, `YN_POINTS_ENABLED === "true"`, the build is not
+ * locked to Phase-1 pre-exemption launch (`YN_PRE_EXEMPTION_BUILD !== "true"`), and
+ * `NEXT_PUBLIC_YN_VAULT_ADDRESS` is a valid EIP-55 non-zero address (`CRV-YN5-01`, `CRV-YN5-05`).
+ * Optional `YN_VAULT_FROM_BLOCK` pins the deployment block for faster cold scans and creation-block
+ * code verification; when omitted, scans safely from `PROTOCOL_DEPLOYMENT_BLOCK`.
  */
 export function ynPointsConfig(
   env: Record<string, string | undefined> = process.env,
@@ -77,7 +79,7 @@ export function ynPointsConfig(
 ): YnPointsConfig | null {
   if (!mainnet) return null;
   // Pass explicit empty strings so absent keys never trigger build-time default-parameter fallback.
-  if (!ynVaultBuildEnabled(env.NEXT_PUBLIC_YN_VAULT_ENABLED ?? "")) return null;
+  if (!isYnPointsEnabled(env)) return null;
   const vault = ynVaultAddress(env.NEXT_PUBLIC_YN_VAULT_ADDRESS ?? "");
   if (!vault) return null;
   const rawFrom = env.YN_VAULT_FROM_BLOCK?.trim();
@@ -130,8 +132,6 @@ export function decodeYnLog(
       return {...base, kind: "deposit", owner: decoded.args.depositor, shares: decoded.args.sharesOut};
     case "WithdrawalRequested":
       return {...base, kind: "withdraw", owner: decoded.args.owner, shares: decoded.args.shares};
-    case "SurplusSharesRetained":
-      return {...base, kind: "surplus", owner: decoded.args.account, shares: decoded.args.surplusShares};
     case "DustWithdrawnAsSUSDfr":
       return {...base, kind: "dust", owner: decoded.args.owner, shares: decoded.args.sharesOut};
   }
@@ -365,7 +365,7 @@ function parseYnSnapshot(text: string, expectedKey: string): YnHistorySnapshot |
       if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return null;
       const ev = rawEvent as Record<string, unknown>;
       if (
-        (ev.kind !== "deposit" && ev.kind !== "withdraw" && ev.kind !== "surplus" && ev.kind !== "dust") ||
+        (ev.kind !== "deposit" && ev.kind !== "withdraw" && ev.kind !== "dust") ||
         typeof ev.blockNumber !== "string" ||
         !UINT_STR.test(ev.blockNumber) ||
         typeof ev.logIndex !== "number" ||
@@ -1283,7 +1283,6 @@ async function extendVaultEvents(
   const topics = [
     YN_POINTS_TOPICS.Deposited,
     YN_POINTS_TOPICS.WithdrawalRequested,
-    YN_POINTS_TOPICS.SurplusSharesRetained,
     YN_POINTS_TOPICS.DustWithdrawnAsSUSDfr,
   ] as Hex[];
   let from = h.scannedTo === 0n ? startBlock : h.scannedTo + 1n;

@@ -8,6 +8,7 @@ import {verifyCuratorDeploymentBinding} from "./curator-vault-manifest.mjs";
 import {verifyReownOriginPolicy} from "../frontend/src/lib/reownOriginPolicy.mjs";
 import {isPrivateOrReservedHost as sharedIsPrivateOrReservedHost} from "../frontend/src/lib/serverHostGuard.mjs";
 import {PHASE1_ADDRESSES, verifyBscBuildEnv} from "./lib/bsc-deployment-manifest-lib.mjs";
+import {validateYnPointsEnvPolicy, verifyYnVaultMainnetRpc as verifyYnVaultMainnetRpcShared} from "./lib/yn-manifest-gate.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.join(here, "..", "frontend");
@@ -916,6 +917,16 @@ if (verifyBuildEnv && buildChainId === 1) {
     }
     parsedYnFromBlock = BigInt(rawYnFromBlock);
   }
+  // CRV-YN5-01: Validate YN_POINTS_ENABLED whenever set on mainnet (even when YN is still staged/disabled).
+  const rawYnPointsEnabledGlobal = process.env.YN_POINTS_ENABLED;
+  if (
+    rawYnPointsEnabledGlobal !== undefined &&
+    rawYnPointsEnabledGlobal !== "" &&
+    rawYnPointsEnabledGlobal !== "true" &&
+    rawYnPointsEnabledGlobal !== "false"
+  ) {
+    throw new Error('YN_POINTS_ENABLED must be "true" or "false" with no whitespace when set');
+  }
   const hasYnConfig = Boolean(
     flags.NEXT_PUBLIC_YN_VAULT_ENABLED ||
       (rawYnVaultAddr !== undefined && rawYnVaultAddr !== "") ||
@@ -990,6 +1001,20 @@ if (verifyBuildEnv && buildChainId === 1) {
         );
       }
     }
+    if (
+      ynManifest.preExemptionLaunch !== undefined &&
+      typeof ynManifest.preExemptionLaunch !== "boolean"
+    ) {
+      throw new Error(
+        "1-yield-network-vault-mainnet.json has an invalid preExemptionLaunch flag (expected boolean when present)",
+      );
+    }
+    const ynPreExemptionLaunch = ynManifest.preExemptionLaunch === true;
+    validateYnPointsEnvPolicy({
+      enabled: Boolean(flags.NEXT_PUBLIC_YN_VAULT_ENABLED),
+      preExemptionLaunch: ynPreExemptionLaunch,
+      rawYnPointsEnabled: process.env.YN_POINTS_ENABLED,
+    });
     checkedExtra.push("NEXT_PUBLIC_YN_VAULT_ADDRESS");
     if (rawYnSylvaAddr) checkedExtra.push("NEXT_PUBLIC_YN_SYLVA_ADDRESS");
     if (parsedYnFromBlock !== null) checkedExtra.push("YN_VAULT_FROM_BLOCK");
@@ -998,6 +1023,7 @@ if (verifyBuildEnv && buildChainId === 1) {
         vault: rawYnVaultAddr,
         expectedCodeHash: ynManifest.vaultCodeHash,
         fromBlock: parsedYnFromBlock ?? parsedYnManifestBlock,
+        preExemptionLaunch: ynPreExemptionLaunch,
       };
     }
   }
@@ -1198,137 +1224,15 @@ async function verifyMainnetArchiveRpc(rpcUrl, deployment) {
 async function verifyYnVaultMainnetRpc(ethRpcUrl, ynCheck, deployment) {
   if (!ynCheck) return;
   const {keccak256, toFunctionSelector} = requireFromFrontend("viem");
-  const code = await rpcCall(ethRpcUrl, "eth_getCode", [ynCheck.vault, "latest"]);
-  if (typeof code !== "string" || !/^0x[0-9a-fA-F]*$/.test(code) || /^0x0*$/i.test(code)) {
-    throw new Error(`YieldNetworkVault has no deployed runtime bytecode at ${ynCheck.vault}`);
-  }
-  if (ynCheck.expectedCodeHash && keccak256(code).toLowerCase() !== ynCheck.expectedCodeHash.toLowerCase()) {
-    throw new Error(`YieldNetworkVault runtime bytecode hash at ${ynCheck.vault} does not match pinned manifest`);
-  }
-  if (ynCheck.fromBlock !== null && ynCheck.fromBlock !== undefined) {
-    const archiveUrl = process.env.ETHEREUM_ARCHIVE_RPC_URL?.trim() || ethRpcUrl;
-    const beforeHex = `0x${(ynCheck.fromBlock - 1n).toString(16)}`;
-    const atHex = `0x${ynCheck.fromBlock.toString(16)}`;
-    const [codeBefore, codeAt] = await Promise.all([
-      rpcCall(archiveUrl, "eth_getCode", [ynCheck.vault, beforeHex]),
-      rpcCall(archiveUrl, "eth_getCode", [ynCheck.vault, atHex]),
-    ]);
-    const isHexData = (c) => typeof c === "string" && /^0x[0-9a-fA-F]*$/.test(c);
-    const hasCode = (c) => isHexData(c) && !/^0x0*$/i.test(c);
-    if (!isHexData(codeBefore) || !isHexData(codeAt)) {
-      throw new Error(
-        `ETHEREUM_ARCHIVE_RPC_URL returned malformed eth_getCode response while verifying YN_VAULT_FROM_BLOCK (${ynCheck.fromBlock})`,
-      );
-    }
-    if (hasCode(codeBefore) || !hasCode(codeAt)) {
-      throw new Error(
-        `YN_VAULT_FROM_BLOCK (${ynCheck.fromBlock}) is not the exact creation block of YieldNetworkVault (${ynCheck.vault})`,
-      );
-    }
-  }
-  const decodeWordAddr = (raw) =>
-    typeof raw === "string" && /^0x0{24}[0-9a-fA-F]{40}$/.test(raw) ? `0x${raw.slice(26).toLowerCase()}` : null;
-  const expectedBindings = [
-    ["usdc()", deployment.stable],
-    ["usdfr()", deployment.usdfr],
-    ["susdfr()", deployment.vault],
-    ["controller()", deployment.controller],
-    ["queue()", deployment.queue],
-    ["compliance()", deployment.compliance],
-    ["reserves()", deployment.reserves],
-  ];
-  await Promise.all(
-    expectedBindings.map(async ([sig, expectedAddr]) => {
-      const sel = toFunctionSelector(sig);
-      const raw = await rpcCall(ethRpcUrl, "eth_call", [{to: ynCheck.vault, data: sel}, "latest"]);
-      if (decodeWordAddr(raw) !== String(expectedAddr).toLowerCase()) {
-        throw new Error(`Live YieldNetworkVault.${sig} does not match canonical mainnet deployment manifest`);
-      }
-    }),
-  );
-  // CRV-YN4-08: Verify YieldNetworkVault is both KYC-allowlisted and protocol-exempt on ComplianceRegistry
-  // before mainnet activation so PointsModule never accrues stranded points on address(yn).
-  const paddedVault = ynCheck.vault.toLowerCase().slice(2).padStart(64, "0");
-  const decodeBoolTrue = (raw) => typeof raw === "string" && /^0x0{63}1$/.test(raw);
-  const [allowedRaw, exemptRaw] = await Promise.all([
-    rpcCall(ethRpcUrl, "eth_call", [
-      {to: deployment.compliance, data: `${toFunctionSelector("isAllowed(address)")}${paddedVault}`},
-      "latest",
-    ]),
-    rpcCall(ethRpcUrl, "eth_call", [
-      {to: deployment.compliance, data: `${toFunctionSelector("isProtocolExempt(address)")}${paddedVault}`},
-      "latest",
-    ]),
-  ]);
-  if (!decodeBoolTrue(allowedRaw)) {
-    throw new Error(`Live ComplianceRegistry.isAllowed(${ynCheck.vault}) is not true`);
-  }
-  if (!decodeBoolTrue(exemptRaw)) {
-    throw new Error(`Live ComplianceRegistry.isProtocolExempt(${ynCheck.vault}) is not true`);
-  }
-  // CRV-YN41-07: Verify PointsModule.trackedBalances(yn) == (0, 0) across both sUSDfr.pointsModule() and
-  // USDfr.pointsModule() whenever wired so pre-exemption dust transfers cannot leave stale phantom points on yn.
-  const pointsModules = new Set();
-  for (const [label, target] of [
-    ["sUSDfr", deployment.vault],
-    ["USDfr", deployment.usdfr],
-  ]) {
-    const pointsRaw = await rpcCall(ethRpcUrl, "eth_call", [
-      {to: target, data: toFunctionSelector("pointsModule()")},
-      "latest",
-    ]);
-    const pm = decodeWordAddr(pointsRaw);
-    if (!pm) {
-      throw new Error(`Live ${label}.pointsModule() returned an invalid address`);
-    }
-    if (pm !== "0x0000000000000000000000000000000000000000") {
-      pointsModules.add(pm);
-    }
-  }
-  for (const pointsModule of pointsModules) {
-    const trackedRaw = await rpcCall(ethRpcUrl, "eth_call", [
-      {to: pointsModule, data: `${toFunctionSelector("trackedBalances(address)")}${paddedVault}`},
-      "latest",
-    ]);
-    if (typeof trackedRaw !== "string" || !/^0x0{128}$/.test(trackedRaw)) {
-      throw new Error(
-        `Live PointsModule.trackedBalances(${ynCheck.vault}) is non-zero; run PointsModule.reconcile(${ynCheck.vault}) before mainnet activation`,
-      );
-    }
-    const pointsRaw = await rpcCall(ethRpcUrl, "eth_call", [
-      {to: pointsModule, data: `${toFunctionSelector("pointsOfWallet(address)")}${paddedVault}`},
-      "latest",
-    ]);
-    if (typeof pointsRaw !== "string" || !/^0x0{64}$/.test(pointsRaw)) {
-      throw new Error(
-        `Live PointsModule.pointsOfWallet(${ynCheck.vault}) is non-zero; run PointsModule.retireProtocolCustodyPoints(${ynCheck.vault}) before mainnet activation`,
-      );
-    }
-  }
-  // Option 1 prerequisite: Verify live sUSDfr exposes passive accountingIndices() with valid RAY indices.
-  let indicesRaw;
-  try {
-    indicesRaw = await rpcCall(ethRpcUrl, "eth_call", [
-      {to: deployment.vault, data: toFunctionSelector("accountingIndices()")},
-      "latest",
-    ]);
-  } catch (err) {
-    throw new Error(
-      `Live sUSDfr (${deployment.vault}) accountingIndices() call reverted or failed (${err instanceof Error ? err.message : String(err)}); complete the Timelock sUSDfr UUPS upgrade before YieldNetworkVault mainnet activation`,
-    );
-  }
-  if (typeof indicesRaw !== "string" || !/^0x[0-9a-fA-F]{128}$/.test(indicesRaw)) {
-    throw new Error(
-      `Live sUSDfr (${deployment.vault}) does not expose valid accountingIndices(); complete the Timelock sUSDfr UUPS upgrade before YieldNetworkVault mainnet activation`,
-    );
-  }
-  const feeIdx = BigInt(`0x${indicesRaw.slice(2, 66)}`);
-  const exitIdx = BigInt(`0x${indicesRaw.slice(66, 130)}`);
-  if (feeIdx === 0n || feeIdx > 10n ** 27n || exitIdx < 10n ** 27n) {
-    throw new Error(
-      `Live sUSDfr (${deployment.vault}) accountingIndices() returned out-of-range values (${feeIdx}, ${exitIdx})`,
-    );
-  }
+  await verifyYnVaultMainnetRpcShared({
+    ethRpcUrl,
+    archiveRpcUrl: process.env.ETHEREUM_ARCHIVE_RPC_URL?.trim() || ethRpcUrl,
+    ynCheck,
+    deployment,
+    rpcCall,
+    keccak256,
+    toFunctionSelector,
+  });
 }
 
 async function verifyMultichainLiveRpcs(checks, mainnetRpcUrl = null, mainnetDeployment = null) {

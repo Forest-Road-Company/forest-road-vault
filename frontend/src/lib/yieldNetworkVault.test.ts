@@ -59,13 +59,19 @@ describe("yieldNetworkVault", () => {
     const artifactKey = (item: {type: string; name?: string; inputs?: readonly {type: string}[]}) =>
       `${item.type}:${item.name ?? ""}(${(item.inputs ?? []).map((i) => i.type).join(",")})`;
 
-    const compiledSet = new Set(artifact.abi.map(artifactKey));
+    const compiledMap = new Map(artifact.abi.map((item) => [artifactKey(item), item]));
     for (const entry of YIELD_NETWORK_VAULT_ABI) {
       if (entry.type === "function" || entry.type === "error") {
-        expect(compiledSet.has(artifactKey(entry))).toBe(true);
+        const compiled = compiledMap.get(artifactKey(entry));
+        expect(compiled, artifactKey(entry)).toBeDefined();
+        if (entry.type === "function" && compiled) {
+          const frontendOuts = (entry.outputs ?? []).map((o) => o.type).join(",");
+          const compiledOuts = (compiled.outputs ?? []).map((o) => o.type).join(",");
+          expect(frontendOuts, `${entry.name} outputs`).toBe(compiledOuts);
+        }
       }
     }
-    // Write ABI must include canonical downstream protocol errors (`[H-02]`)
+    // Write ABI must include canonical downstream protocol errors (`[H-02]`) and omit removed v4 surplus errors
     const writeErrorNames = new Set(
       YIELD_NETWORK_VAULT_WRITE_ABI.filter((e) => e.type === "error").map((e) => ("name" in e ? e.name : "")),
     );
@@ -73,6 +79,7 @@ describe("yieldNetworkVault", () => {
     expect(writeErrorNames.has("Controller_SlippageExceeded")).toBe(true);
     expect(writeErrorNames.has("YN_ShortfallLockedUntilProgramEndOrExit")).toBe(true);
     expect(writeErrorNames.has("YN_AccrualStale")).toBe(true);
+    expect(writeErrorNames.has("YN_InsufficientSurplusShares")).toBe(false);
   });
 
   it("decodes viem positional 5-tuple from RedemptionQueue.request(uint256) ([C-01])", () => {
@@ -118,17 +125,19 @@ describe("yieldNetworkVault", () => {
     expect(est.totalRequiredFloorUsd).toBeCloseTo((1_000_000 * 30 * (0.14 + 0.13 + 0.12)) / 365, 2);
     expect(est.totalBaseYieldUsd).toBeCloseTo((1_000_000 * 90 * 0.105) / 365, 2);
     expect(est.totalSylvaShortfallUsd).toBeCloseTo(est.totalRequiredFloorUsd - est.totalBaseYieldUsd, 2);
+    expect(est.totalAboveFloorUpsideUsd).toBe(0);
+    expect(est.totalCombinedYieldUsd).toBeCloseTo(est.totalRequiredFloorUsd, 2);
     expect(est.blendedAprPct).toBeCloseTo(13.0, 2);
 
-    // Above-fixed variable APR yields zero shortfall AND exact retained delta (depositor stays fixed at 13.00% blended)
-    const aboveFixed = estimate90DayLaunchFloor(1_000_000, 16.5);
-    expect(aboveFixed.totalSylvaShortfallUsd).toBe(0);
-    expect(aboveFixed.totalRetainedSurplusUsd).toBeCloseTo(
-      aboveFixed.totalBaseYieldUsd - aboveFixed.totalRequiredFloorUsd,
+    // Above-floor variable APR yields zero shortfall AND 100% upside pass-through to depositors (16.50% blended)
+    const aboveFloor = estimate90DayLaunchFloor(1_000_000, 16.5);
+    expect(aboveFloor.totalSylvaShortfallUsd).toBe(0);
+    expect(aboveFloor.totalAboveFloorUpsideUsd).toBeCloseTo(
+      aboveFloor.totalBaseYieldUsd - aboveFloor.totalRequiredFloorUsd,
       2,
     );
-    expect(aboveFixed.totalCombinedYieldUsd).toBeCloseTo(aboveFixed.totalRequiredFloorUsd, 2);
-    expect(aboveFixed.blendedAprPct).toBeCloseTo(13.0, 2);
+    expect(aboveFloor.totalCombinedYieldUsd).toBeCloseTo(aboveFloor.totalBaseYieldUsd, 2);
+    expect(aboveFloor.blendedAprPct).toBeCloseTo(16.5, 2);
 
     // Mid-program depositor entering at Day 45 sees exactly 45 remaining days
     const mid = estimate90DayLaunchFloor(1_000_000, 10.0, 45);
@@ -136,6 +145,18 @@ describe("yieldNetworkVault", () => {
     expect(mid.tiers[0].days).toBe(0);
     expect(mid.tiers[1].days).toBe(15);
     expect(mid.tiers[2].days).toBe(30);
+
+    // Exact break-even APRs MUST evaluate to exact 0 (zero IEEE-754 drift -> no "+$0.00 Sylva")
+    for (const principal of [25_000, 50_000, 100_000, 1_000_000]) {
+      const breakeven90 = estimate90DayLaunchFloor(principal, 13.0, 0);
+      expect(breakeven90.totalSylvaShortfallUsd).toBe(0);
+      expect(breakeven90.totalAboveFloorUpsideUsd).toBe(0);
+      expect(breakeven90.tiers[1].sylvaShortfallUsd).toBe(0);
+      expect(breakeven90.tiers[1].aboveFloorUpsideUsd).toBe(0);
+    }
+    const breakeven60 = estimate90DayLaunchFloor(1_000_000, 12.5, 30);
+    expect(breakeven60.totalSylvaShortfallUsd).toBe(0);
+    expect(breakeven60.totalAboveFloorUpsideUsd).toBe(0);
 
     // Adversarial huge / NaN / Infinity inputs MUST NEVER return NaN or Infinity
     for (const [p, apr] of [
@@ -222,7 +243,7 @@ describe("yieldNetworkVault", () => {
         args: [SAMPLE_YN_VAULT, 0n, 20n],
       }),
       encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserShortfall", args: [SAMPLE_YN_VAULT]}),
-      encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserFixedTerm", args: [SAMPLE_YN_VAULT]}),
+      encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "previewUserFloor", args: [SAMPLE_YN_VAULT]}),
       encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "requestWithdrawAll", args: [1n]}),
       encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "withdrawDustAsSUSDfr"}),
       encodeFunctionData({abi: YIELD_NETWORK_VAULT_ABI, functionName: "deposit", args: [1_000_000_000n, 1n, 1_900_000_000n]}),
@@ -264,7 +285,6 @@ describe("yieldNetworkVault", () => {
       programSettled: false,
       cumReq18: 30n * E18,
       cumActSigned18: 25n * E18,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(day89InTerm).toEqual({
@@ -282,7 +302,6 @@ describe("yieldNetworkVault", () => {
       programSettled: false,
       cumReq18: 30n * E18,
       cumActSigned18: 25n * E18,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(day90UnsettledInTerm).toEqual(day89InTerm);
@@ -297,7 +316,6 @@ describe("yieldNetworkVault", () => {
       programSettled: true,
       cumReq18: 0n,
       cumActSigned18: 0n,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(purePostTerm).toEqual({
@@ -316,7 +334,6 @@ describe("yieldNetworkVault", () => {
       programSettled: true,
       cumReq18: 30n * E18,
       cumActSigned18: 25n * E18,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(mixedSettled).toEqual({
@@ -336,7 +353,6 @@ describe("yieldNetworkVault", () => {
       programSettled: false,
       cumReq18: 0n,
       cumActSigned18: 0n,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(postLossInTermDay89?.primaryAmount18).toBe(500n * E18);
@@ -350,7 +366,6 @@ describe("yieldNetworkVault", () => {
       programSettled: false,
       cumReq18: 0n,
       cumActSigned18: 0n,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(postLossInTermDay90PreFinal?.primaryAmount18).toBe(500n * E18);
@@ -365,7 +380,6 @@ describe("yieldNetworkVault", () => {
       programSettled: true,
       cumReq18: 0n,
       cumActSigned18: 0n,
-      settledSurplus18: 0n,
       claimedShortfall18: 0n,
     });
     expect(postLossSettled?.primaryAmount18).toBe(500n * E18);

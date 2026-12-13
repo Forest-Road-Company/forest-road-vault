@@ -3,16 +3,14 @@
  *
  * YieldNetworkVault is marked protocol-exempt on ComplianceRegistry (and reconciled to zero in
  * PointsModule) so the wrapper contract itself never accrues pooled points on-chain. Instead,
- * Forest Road attributes points off-chain to each depositor by replaying the vault's four
+ * Forest Road attributes points off-chain to each depositor by replaying the vault's three
  * active-share lifecycle events through the exact PointsModule share formula reused from
  * `morphoPoints.ts` (1x base sUSDfr rate, forward-only rate epochs, 365-day 1x -> 2x maturity ramp).
  *
  * Every mutation of `UserAccount.activeShares` in YieldNetworkVaultMath emits one of:
  *  - `Deposited(depositor, usdcIn, usdfrMinted, sharesOut)` -> +sharesOut
- *  - `SurplusSharesRetained(account, surplusUsdfr18, surplusShares, settlementRate)` -> -surplusShares
  *  - `WithdrawalRequested(owner, queueRequestId, shares)` -> -shares
- *  - `DustWithdrawnAsSUSDfr(owner, sharesOut, surplusSharesSkimmed)` -> -sharesOut
- *    (surplusSharesSkimmed is already emitted in SurplusSharesRetained in the same transaction)
+ *  - `DustWithdrawnAsSUSDfr(owner, sharesOut)` -> -sharesOut
  *
  * Protocol-exempt and jurisdiction-blocked owners are withheld by `ynPoints.server.ts` at the
  * finalized block, matching `morphoPoints.server.ts` and the public leaderboard.
@@ -40,7 +38,7 @@ export type YnPositionEvent = {
   blockNumber: bigint;
   logIndex: number;
   timestamp: bigint;
-  kind: "deposit" | "withdraw" | "surplus" | "dust";
+  kind: "deposit" | "withdraw" | "dust";
   owner: `0x${string}`;
   shares: bigint;
 };

@@ -109,5 +109,12 @@ export const POINTS_VENUES: readonly {key: string; label: string; address: Addre
   },
 ]);
 
+/**
+ * Deterministic CREATE2 Ethereum mainnet YieldNetworkVault v5.0 Option A address (`L-2`).
+ * Always excluded from individual leaderboard rankings on mainnet even before `NEXT_PUBLIC_YN_VAULT_ADDRESS`
+ * is configured in a live Vercel build, so Days 0-5 pre-exemption custody points never rank the wrapper contract.
+ */
+export const CANONICAL_YN_V5_VAULT_ADDRESS: Address = "0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5";
+
 /** How many ranked rows one answer carries; the count of every ranked wallet is reported beside them. */
 export const LEADERBOARD_MAX_ROWS = 1_000;

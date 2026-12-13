@@ -10,7 +10,7 @@ import {
   type PublicClient,
 } from "viem";
 import {CONTRACTS, IS_MAINNET, PROTOCOL_DEPLOYMENT_BLOCK} from "@/config/contracts";
-import {LEADERBOARD_MAX_ROWS, POINTS_VENUES} from "@/config/pointsLeaderboard";
+import {CANONICAL_YN_V5_VAULT_ADDRESS, LEADERBOARD_MAX_ROWS, POINTS_VENUES} from "@/config/pointsLeaderboard";
 import {OWNER_STATUS_ABI, POINTS_ABI, VAULT_POINTS_ABI} from "@/lib/abi";
 import {createArchiveRpcTransport, isLogSizeLimitError} from "@/lib/archiveTransport.server";
 import {EXPECTED_CHAIN} from "@/lib/chain";
@@ -22,7 +22,8 @@ import {
 } from "@/lib/morphoPoints.server";
 import {loadPendleLeaderboard, type PendleLeaderboardAnswer} from "@/lib/pendlePoints.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
-import {ynVaultAddress, ynVaultBuildEnabled} from "@/lib/yieldNetworkVault";
+import {ynVaultAddress} from "@/lib/yieldNetworkVault";
+import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
 import {loadYnVaultLeaderboard, type YnLeaderboard} from "@/lib/ynPoints.server";
 
 /**
@@ -957,22 +958,37 @@ export function leaderboardVenues(
   mainnet = IS_MAINNET,
 ): readonly LeaderboardVenue[] {
   if (!mainnet) return POINTS_VENUES;
-  const vault = ynVaultAddress(env.NEXT_PUBLIC_YN_VAULT_ADDRESS ?? "");
-  if (!vault || POINTS_VENUES.some((v) => v.address.toLowerCase() === vault.toLowerCase())) {
-    return POINTS_VENUES;
-  }
-  const ynActive = ynVaultBuildEnabled(env.NEXT_PUBLIC_YN_VAULT_ENABLED ?? "");
-  return [
-    ...POINTS_VENUES,
-    {
+  const configuredVault = ynVaultAddress(env.NEXT_PUBLIC_YN_VAULT_ADDRESS ?? "");
+  const ynActive = isYnPointsEnabled(env);
+  const ynNote = (isPrimary: boolean) =>
+    isPrimary && ynActive
+      ? "sUSDfr held through the Yield Network partner vault. Each depositor is credited with Yield Network points in the table."
+      : "sUSDfr held through the Yield Network partner vault; pooled wrapper custody is never ranked as an individual participant.";
+
+  const venues: LeaderboardVenue[] = [...POINTS_VENUES];
+  const seen = new Set(venues.map((v) => v.address.toLowerCase()));
+
+  if (configuredVault && !seen.has(configuredVault.toLowerCase())) {
+    seen.add(configuredVault.toLowerCase());
+    venues.push({
       key: "yield-network-vault",
       label: "Yield Network Vault",
-      address: vault,
-      note: ynActive
-        ? "sUSDfr held through the Yield Network partner vault. Each depositor is credited with Yield Network points in the table."
-        : "sUSDfr held through the Yield Network partner vault; pooled wrapper custody is never ranked as an individual participant.",
-    },
-  ];
+      address: configuredVault,
+      note: ynNote(true),
+    });
+  }
+  // L-2: Always exclude the canonical v5.0 CREATE2 vault address on mainnet even before the live build
+  // sets NEXT_PUBLIC_YN_VAULT_ADDRESS during the Option A pre-exemption window.
+  if (!seen.has(CANONICAL_YN_V5_VAULT_ADDRESS.toLowerCase())) {
+    seen.add(CANONICAL_YN_V5_VAULT_ADDRESS.toLowerCase());
+    venues.push({
+      key: configuredVault ? "yield-network-vault-v5" : "yield-network-vault",
+      label: "Yield Network Vault",
+      address: CANONICAL_YN_V5_VAULT_ADDRESS,
+      note: ynNote(!configuredVault),
+    });
+  }
+  return venues;
 }
 
 function defaultDeps(): LeaderboardDeps | null {

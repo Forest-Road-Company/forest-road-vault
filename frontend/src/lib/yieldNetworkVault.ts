@@ -67,7 +67,7 @@ export const YN_VAULT_READ_SIGNATURES = [
   "users(address)",
   "withdrawals(uint256)",
   "previewUserShortfall(address)",
-  "previewUserFixedTerm(address)",
+  "previewUserFloor(address)",
   "getUserRequestCount(address)",
   "getUserRequestIdsSlice(address,uint256,uint256)",
 ] as const;
@@ -110,10 +110,10 @@ const YN_CORE_ABI = parseAbi([
   "function reservedSubsidyObligationUsdc() view returns (uint256)",
   "function lossScaleWad() view returns (uint256)",
   "function depositorAllowed(address account) view returns (bool)",
-  "function users(address account) view returns (uint256 activeShares, uint256 activePrincipal18, uint256 depositedBasis18, uint256 floorFactorPaid, int256 yieldIndexPaid, uint256 cumReq18, int256 cumActSigned18, uint256 claimedShortfall18, uint256 settledSurplus18, uint256 owedUsdcSnapshot, bool countedUnsettled, bool programSettled)",
+  "function users(address account) view returns (uint256 activeShares, uint256 activePrincipal18, uint256 depositedBasis18, uint256 floorFactorPaid, int256 yieldIndexPaid, uint256 cumReq18, int256 cumActSigned18, uint256 claimedShortfall18, uint256 owedUsdcSnapshot, bool countedUnsettled, bool programSettled)",
   "function withdrawals(uint256 requestId) view returns (address owner, uint256 shares, uint64 requestedAt, uint256 claimedUsdfr)",
   "function previewUserShortfall(address account) view returns (uint256 totalAccruedUsdc, uint256 claimedUsdc, uint256 claimableNowUsdc, uint256 pendingSylvaTopUpUsdc, bool claimUnlocked)",
-  "function previewUserFixedTerm(address account) view returns (uint256 grossActiveShares, uint256 pendingSurplusShares, uint256 netWithdrawableShares, uint256 pendingSurplusUsdfr, uint256 settledSurplusUsdfr, uint256 unpaidShortfallUsdc, bool isProgramSettled)",
+  "function previewUserFloor(address account) view returns (uint256 activeShares, uint256 aboveFloorYieldUsdfr, uint256 unpaidShortfallUsdc, bool isProgramSettled)",
   "function getUserRequestCount(address account) view returns (uint256)",
   "function getUserRequestIdsSlice(address account, uint256 offset, uint256 limit) view returns (uint256[])",
   // User write actions (strictly depth-0 only on /api/rpc)
@@ -133,7 +133,6 @@ const YN_CORE_ABI = parseAbi([
   "error YN_LegacyVestingActive()",
   "error YN_UsdfrPaused()",
   "error YN_SeniorImpairmentActive()",
-  "error YN_VaultNotProtocolExempt()",
   "error YN_InvalidRecipient(address recipient)",
   "error YN_DeadlineExpired(uint256 deadline, uint256 currentTimestamp)",
   "error YN_SlippageExceeded(uint256 minExpected, uint256 actual)",
@@ -143,7 +142,6 @@ const YN_CORE_ABI = parseAbi([
   "error YN_DepositBelowMinimum(uint256 amountUsdc, uint256 minUsdc)",
   "error YN_TvlCapExceeded(uint256 projectedTvlUsdc, uint256 tvlCapUsdc)",
   "error YN_InsufficientActiveShares(uint256 requested, uint256 available)",
-  "error YN_InsufficientSurplusShares(uint256 requested, uint256 available)",
   "error YN_RemainingPositionBelowQueueMinimum(uint256 remainingValueUsdfr, uint256 minRedemptionValue)",
   "error YN_PositionAboveQueueMinimum(uint256 positionValueUsdfr, uint256 minRedemptionValue)",
   "error YN_NotWithdrawalOwner(uint256 requestId, address caller)",
@@ -177,7 +175,7 @@ export type YnTierBreakdown = {
   requiredFloorUsd: number;
   baseYieldUsd: number;
   sylvaShortfallUsd: number;
-  retainedSurplusUsd: number;
+  aboveFloorUpsideUsd: number;
 };
 
 export type Yn90DayEstimate = {
@@ -188,7 +186,7 @@ export type Yn90DayEstimate = {
   totalRequiredFloorUsd: number;
   totalBaseYieldUsd: number;
   totalSylvaShortfallUsd: number;
-  totalRetainedSurplusUsd: number;
+  totalAboveFloorUpsideUsd: number;
   totalCombinedYieldUsd: number;
   blendedAprPct: number;
   principalClamped: boolean;
@@ -196,7 +194,8 @@ export type Yn90DayEstimate = {
 };
 
 /**
- * Pure deterministic simple-linear 90-day fixed-rate estimator matching `YieldNetworkVault.floorFactorAt`.
+ * Pure deterministic simple-linear 90-day one-way yield-floor estimator matching `YieldNetworkVault.floorFactorAt`
+ * (shortfalls covered by Sylva escrow; 100% of above-floor sUSDfr yield passes through to depositors).
  * Flags `principalClamped` / `aprClamped` explicitly so the UI surfaces out-of-range warnings (`CRV-YN-FE-09`).
  */
 export function estimate90DayLaunchFloor(
@@ -229,8 +228,11 @@ export function estimate90DayLaunchFloor(
 
     const requiredFloorUsd = safePrincipal * (t.floorBps / 10_000) * (activeDays / YN_YEAR_DAYS);
     const baseYieldUsd = safePrincipal * (safeApr / 100) * (activeDays / YN_YEAR_DAYS);
-    const sylvaShortfallUsd = Math.max(0, requiredFloorUsd - baseYieldUsd);
-    const retainedSurplusUsd = Math.max(0, baseYieldUsd - requiredFloorUsd);
+    const rawTierDeltaUsd =
+      (safePrincipal * (((t.floorBps - safeApr * 100) / 10_000) * activeDays)) / YN_YEAR_DAYS;
+    const clampedTierDeltaUsd = Math.abs(rawTierDeltaUsd) < 1e-9 ? 0 : rawTierDeltaUsd;
+    const sylvaShortfallUsd = Math.max(0, clampedTierDeltaUsd);
+    const aboveFloorUpsideUsd = Math.max(0, -clampedTierDeltaUsd);
 
     tiers.push({
       tier: t.tier,
@@ -240,16 +242,22 @@ export function estimate90DayLaunchFloor(
       requiredFloorUsd,
       baseYieldUsd,
       sylvaShortfallUsd,
-      retainedSurplusUsd,
+      aboveFloorUpsideUsd,
     });
   }
 
   const coveredDays = tiers.reduce((acc, x) => acc + x.days, 0);
   const totalRequiredFloorUsd = tiers.reduce((acc, x) => acc + x.requiredFloorUsd, 0);
   const totalBaseYieldUsd = tiers.reduce((acc, x) => acc + x.baseYieldUsd, 0);
-  const totalSylvaShortfallUsd = Math.max(0, totalRequiredFloorUsd - totalBaseYieldUsd);
-  const totalRetainedSurplusUsd = Math.max(0, totalBaseYieldUsd - totalRequiredFloorUsd);
-  const totalCombinedYieldUsd = totalRequiredFloorUsd;
+  const netFloorMinusBaseBpsDays = tiers.reduce(
+    (acc, x) => acc + x.days * (x.floorBps - safeApr * 100),
+    0,
+  );
+  const rawNetDeltaUsd = (safePrincipal * (netFloorMinusBaseBpsDays / 10_000)) / YN_YEAR_DAYS;
+  const clampedNetDeltaUsd = Math.abs(rawNetDeltaUsd) < 1e-9 ? 0 : rawNetDeltaUsd;
+  const totalSylvaShortfallUsd = Math.max(0, clampedNetDeltaUsd);
+  const totalAboveFloorUpsideUsd = Math.max(0, -clampedNetDeltaUsd);
+  const totalCombinedYieldUsd = totalBaseYieldUsd + totalSylvaShortfallUsd;
   const blendedAprPct =
     safePrincipal > 0 && coveredDays > 0
       ? (totalCombinedYieldUsd / safePrincipal) * (YN_YEAR_DAYS / coveredDays) * 100
@@ -263,7 +271,7 @@ export function estimate90DayLaunchFloor(
     totalRequiredFloorUsd,
     totalBaseYieldUsd,
     totalSylvaShortfallUsd,
-    totalRetainedSurplusUsd,
+    totalAboveFloorUpsideUsd,
     totalCombinedYieldUsd,
     blendedAprPct: Number.isFinite(blendedAprPct) ? blendedAprPct : 0,
     principalClamped,
@@ -381,10 +389,10 @@ const WAD_18 = 10n ** 18n;
 /**
  * Resolves the principal-basis display for a YieldNetworkVault account (YN-01 / D094a / H-02).
  *
- * During the 90-day fixed-rate term — and on Day 90+ for any account whose `programSettled` is
- * still `false` (unfinalized program or unsettled in-term depositor) — every deposit in
- * `activePrincipal18` was normalized by `lossScaleWad`, so `activePrincipal18 * lossScaleWad / 1e18`
- * is the exact surviving principal. Never flip an unsettled account solely on `programState === 4`.
+ * During the 90-day floor program (and on Day 90+ for any account whose `programSettled` is
+ * still `false`, whether unfinalized or unsettled in-term), every deposit in `activePrincipal18`
+ * was normalized by `lossScaleWad`, so `activePrincipal18 * lossScaleWad / 1e18` is the exact
+ * surviving principal. Never flip an unsettled account solely on `programState === 4`.
  *
  * Once `programFinalized` AND `u.programSettled === true` (which only happens post-finalization),
  * subsequent post-term `recordDeposit` calls add raw unscaled `usdfrDelta` into both
@@ -402,7 +410,6 @@ export function computeYnPrincipalBasisDisplay(params: {
   programSettled: boolean | undefined;
   cumReq18: bigint | undefined;
   cumActSigned18: bigint | undefined;
-  settledSurplus18: bigint | undefined;
   claimedShortfall18: bigint | undefined;
 }): YnPrincipalBasisDisplay | null {
   const {
@@ -413,7 +420,6 @@ export function computeYnPrincipalBasisDisplay(params: {
     programSettled,
     cumReq18,
     cumActSigned18,
-    settledSurplus18,
     claimedShortfall18,
   } = params;
   if (
@@ -435,8 +441,7 @@ export function computeYnPrincipalBasisDisplay(params: {
       activePrincipal18 === depositedBasis18 &&
       cumReq18 === 0n &&
       cumActSigned18 === 0n &&
-      claimedShortfall18 === 0n &&
-      settledSurplus18 === 0n;
+      claimedShortfall18 === 0n;
     if (isPostTermOnly) {
       return {
         primaryAmount18: depositedBasis18,
@@ -465,8 +470,6 @@ export const YN_ERROR_MESSAGES: Record<string, string> = {
   YN_UsdfrPaused: "USDfr transfers are currently paused.",
   YN_SeniorImpairmentActive:
     "Deposits are blocked while an active senior impairment mark is declared on canonical sUSDfr.",
-  YN_VaultNotProtocolExempt:
-    "Yield Network vault is awaiting protocol exemption wiring in ComplianceRegistry before accepting deposits.",
   YN_InvalidRecipient: "Recipient address cannot be the vault contract itself.",
   YN_DeadlineExpired: "The transaction deadline expired before inclusion. Retry with a fresh quote.",
   YN_SlippageExceeded: "Execution moved below your minimum output protection. Refresh and retry.",
@@ -475,8 +478,7 @@ export const YN_ERROR_MESSAGES: Record<string, string> = {
   YN_DepositorNotAllowlisted: "Your wallet is not on the active Yield Network depositor allowlist.",
   YN_DepositBelowMinimum: "Deposit is below the vault minimum ($1,000 for the launch deposit, $100+ thereafter).",
   YN_TvlCapExceeded: "This deposit exceeds the current Yield Network vault TVL cap.",
-  YN_InsufficientActiveShares: "Withdrawal exceeds your net withdrawable sUSDfr shares in this vault.",
-  YN_InsufficientSurplusShares: "Requested surplus claim exceeds crystallized retained sUSDfr shares.",
+  YN_InsufficientActiveShares: "Withdrawal exceeds your active sUSDfr shares in this vault.",
   YN_RemainingPositionBelowQueueMinimum:
     "Partial withdrawal would leave a residual below the canonical RedemptionQueue minimum + $1 buffer. Click MAX to withdraw your full balance instead.",
   YN_PositionAboveQueueMinimum:
@@ -489,7 +491,7 @@ export const YN_ERROR_MESSAGES: Record<string, string> = {
   YN_ShortfallLockedUntilProgramEndOrExit:
     "Shortfall claims unlock once the 90-day launch program completes or when you fully exit your active YN position.",
   YN_ProgramStillActive:
-    "Excess Sylva subsidy and retained surplus shares cannot be withdrawn while the 90-day fixed-rate term is still active.",
+    "Excess Sylva subsidy cannot be withdrawn while the 90-day yield floor program is still active.",
   YN_PreLaunchSubsidyLocked: "Pre-launch Sylva escrow is inside its 7-day funding lock window.",
   YN_ExceedsExcessSubsidy: "Requested sweep exceeds the unreserved Sylva subsidy excess.",
   YN_ExceedsRescuableBalance: "Requested rescue exceeds non-protected token balance.",

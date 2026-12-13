@@ -723,11 +723,31 @@ describe("review fixes", () => {
   });
 
   it("excludes mainnet YieldNetworkVault via leaderboardVenues, counts pure-YN blocked wallets, and rejects mismatched YN asOfBlock", async () => {
-    const YN_ADDR = getAddress("0xfA44Cfc6A92794855c8212E3C4f173cA7d39B6d7");
+    const YN_ADDR = getAddress("0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5");
     const YN_BLOCKED = wallet(0x9b01);
+    // L-2: Even when NEXT_PUBLIC_YN_VAULT_ADDRESS is omitted on mainnet, the canonical v5.0 vault is still excluded
+    const venuesUnconfigured = leaderboardVenues({}, true);
+    expect(venuesUnconfigured.some((v) => v.key === "yield-network-vault" && v.address === YN_ADDR)).toBe(true);
+    expect(venuesUnconfigured.find((v) => v.key === "yield-network-vault")?.note).toContain("pooled wrapper custody");
     const venuesOff = leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, true);
     expect(venuesOff.find((v) => v.key === "yield-network-vault")?.note).toContain("pooled wrapper custody");
-    const venues = leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, true);
+    // CRV-YN5-01 & CRV-YN5-05: omitted, "false", typo'd, or Phase-1-locked YN_POINTS_ENABLED all report
+    // pooled wrapper custody (inactive) while keeping YN excluded from user rankings.
+    for (const inactiveEnv of [
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR},
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR, YN_POINTS_ENABLED: "false"},
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR, YN_POINTS_ENABLED: "False"},
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR, YN_POINTS_ENABLED: "0"},
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR, YN_POINTS_ENABLED: "true", YN_PRE_EXEMPTION_BUILD: "true"},
+    ]) {
+      const venuesPreExempt = leaderboardVenues(inactiveEnv, true);
+      expect(venuesPreExempt.some((v) => v.key === "yield-network-vault" && v.address === YN_ADDR)).toBe(true);
+      expect(venuesPreExempt.find((v) => v.key === "yield-network-vault")?.note).toContain("pooled wrapper custody");
+    }
+    const venues = leaderboardVenues(
+      {NEXT_PUBLIC_YN_VAULT_ENABLED: "true", NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR, YN_POINTS_ENABLED: "true"},
+      true,
+    );
     expect(venues.some((v) => v.key === "yield-network-vault" && v.address === YN_ADDR)).toBe(true);
     expect(venues.find((v) => v.key === "yield-network-vault")?.note).toContain("credited with Yield Network points");
     expect(leaderboardVenues({NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_ADDR}, false)).toEqual(POINTS_VENUES);

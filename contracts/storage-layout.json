@@ -1081,6 +1081,22 @@
       {
         "type": "bool",
         "name": "mixed"
+      },
+      {
+        "type": "bool",
+        "name": "thirty360"
+      },
+      {
+        "type": "uint64",
+        "name": "periodNominalSeconds"
+      },
+      {
+        "type": "uint64",
+        "name": "periodActualSeconds"
+      },
+      {
+        "type": "uint8",
+        "name": "anchorDay"
       }
     ]
   },
@@ -1294,6 +1310,10 @@
       {
         "type": "mapping(uint256 facilityId => uint256)",
         "name": "originationGeneration"
+      },
+      {
+        "type": "bool",
+        "name": "thirty360Used"
       }
     ],
     "namespace": "forestroad.storage.ClaimBridgeMixedInterest",
@@ -1600,6 +1620,10 @@
       {
         "type": "bool",
         "name": "mixedInterestEnabled"
+      },
+      {
+        "type": "bool",
+        "name": "thirty360Used"
       }
     ],
     "namespace": "forestroad.storage.ContinuousAccrual",
@@ -1832,14 +1856,6 @@
       },
       {
         "type": "uint256",
-        "name": "claimableSurplusShares"
-      },
-      {
-        "type": "uint256",
-        "name": "totalSurplusSharesRetained"
-      },
-      {
-        "type": "uint256",
         "name": "subsidyBalanceUsdc"
       },
       {
@@ -1940,10 +1956,6 @@
       },
       {
         "type": "uint256",
-        "name": "settledSurplus18"
-      },
-      {
-        "type": "uint256",
         "name": "owedUsdcSnapshot"
       },
       {
@@ -1953,6 +1965,14 @@
       {
         "type": "bool",
         "name": "programSettled"
+      },
+      {
+        "type": "uint256",
+        "name": "exitedShortfall18"
+      },
+      {
+        "type": "uint256",
+        "name": "activeClaimed18"
       }
     ]
   },

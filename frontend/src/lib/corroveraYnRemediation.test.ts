@@ -1,7 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {encodeFunctionData, getAddress, parseAbi, toFunctionSelector} from "viem";
 import {spawnSync} from "node:child_process";
-import {resolve} from "node:path";
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join, resolve} from "node:path";
 
 import {CONTRACTS} from "@/config/contracts";
 import {
@@ -21,7 +23,10 @@ import {
   ynSylvaAddress,
   ynVaultAddress,
 } from "@/lib/yieldNetworkVault";
-import {evaluateRpcProxyBuild} from "../../next.config";
+import {evaluateRpcProxyBuild, resolveYnPreExemptionBuild} from "../../next.config";
+import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
+import * as PointsPageMod from "@/app/points/page";
+import * as YnPageMod from "@/app/yn/page";
 
 const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
 const YN_VAULT = "0x31DF0240c577f16b73b6B7D5ba02268565321220";
@@ -124,10 +129,12 @@ describe("Corrovera Audit Remediation — YieldNetworkVault v4.0 Proxy, Lib, Man
       expect(json.error?.code).toBe(-32602);
     }
 
-    // Unused checkpoint() and unpaginated getUserRequestIds(address) are refused even at depth=0!
+    // Unused checkpoint(), unpaginated getUserRequestIds(address), and removed v4 selectors are refused even at depth=0!
     for (const unusedCall of [
       encodeFunctionData({abi: YN_WRITE_ABI, functionName: "checkpoint", args: []}),
       encodeFunctionData({abi: YN_WRITE_ABI, functionName: "getUserRequestIds", args: [YN_VAULT]}),
+      `${toFunctionSelector("previewUserFixedTerm(address)")}${"0".repeat(64)}`,
+      `${toFunctionSelector("claimSurplusShares(address,uint256)")}${"0".repeat(128)}`,
     ]) {
       expect(
         rpcProxyEntryRefusal(
@@ -140,6 +147,8 @@ describe("Corrovera Audit Remediation — YieldNetworkVault v4.0 Proxy, Lib, Man
     // Upstream was NEVER called for any refused nested write!
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(YN_VAULT_READ_SIGNATURES.length).toBe(22);
+    expect(YN_VAULT_READ_SIGNATURES).toContain("previewUserFloor(address)");
+    expect(YN_VAULT_READ_SIGNATURES).not.toContain("previewUserFixedTerm(address)");
     expect(YN_VAULT_WRITE_SIGNATURES.length).toBe(7);
   });
 
@@ -249,18 +258,22 @@ describe("Corrovera Audit Remediation — YieldNetworkVault v4.0 Proxy, Lib, Man
     expect(rSameSylva.status).not.toBe(0);
     expect(rSameSylva.stderr).toMatch(/must not collide with NEXT_PUBLIC_YN_VAULT_ADDRESS/i);
 
-    // 5. All v4.1 custom errors are present in YIELD_NETWORK_VAULT_ABI & YN_ERROR_MESSAGES
+    // 5. All v5.0 custom errors are present in YIELD_NETWORK_VAULT_ABI & YN_ERROR_MESSAGES (and removed surplus error absent)
     const abiErrorNames = new Set<string>(
       YIELD_NETWORK_VAULT_ABI.filter((item) => item.type === "error").map((item) => item.name),
     );
     for (const errName of [
       "YN_SeniorImpairmentActive",
-      "YN_VaultNotProtocolExempt",
       "YN_InvalidRecipient",
     ]) {
       expect(abiErrorNames.has(errName), errName).toBe(true);
       expect(YN_ERROR_MESSAGES[errName], errName).toBeTruthy();
     }
+    expect(abiErrorNames.has("YN_InsufficientSurplusShares")).toBe(false);
+    expect(YN_ERROR_MESSAGES.YN_InsufficientSurplusShares).toBeUndefined();
+    expect(abiErrorNames.has("YN_VaultNotProtocolExempt")).toBe(false);
+    expect(YN_ERROR_MESSAGES.YN_VaultNotProtocolExempt).toBeUndefined();
+    expect(YN_ERROR_MESSAGES.YN_ProgramStillActive).not.toMatch(/surplus/i);
   });
 
   it("CRV-YN-FE-04 & CRV-YN4-FE-04 [MEDIUM]: parseExactDecimalInput rejects European decimal commas INCLUDING leading-zero 3-decimal forms ('0,500', '0,250', '00,500')", () => {
@@ -438,5 +451,119 @@ describe("Corrovera Audit Remediation — YieldNetworkVault v4.0 Proxy, Lib, Man
     ).toBe(-32602);
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("CRV-YN5-01, CRV-YN5-02, CRV-YN5-04, CRV-YN5-05, CRV-YN5-06: enforces fail-closed YN_POINTS_ENABLED, dynamic SSR, Phase-1 build lock, canonical PointsModule check, and PointsDashboard gating", () => {
+    const validSha = "a".repeat(64);
+    const vercelYnBase = {
+      VERCEL: "1",
+      NEXT_PUBLIC_CHAIN_ID: "1",
+      NEXT_PUBLIC_RPC_URL: "/api/rpc",
+      RPC_PROXY_UPSTREAM_URL: "https://eth-mainnet.g.alchemy.com/v2/demo",
+      NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_YN_VAULT_ADDRESS: YN_VAULT,
+      YN_APPROVED_MANIFEST_SHA256: validSha,
+    };
+
+    // 1. CRV-YN5-01: evaluateRpcProxyBuild requires explicit "true" or "false" when YN enabled and rejects typos even when disabled
+    for (const badVal of [undefined, "", "False", "0", "false ", "true ", "yes"]) {
+      expect(
+        evaluateRpcProxyBuild({...vercelYnBase, YN_POINTS_ENABLED: badVal}).problem,
+        `enabled YN_POINTS_ENABLED=${JSON.stringify(badVal)}`,
+      ).toMatch(/YN_POINTS_ENABLED/);
+    }
+    expect(evaluateRpcProxyBuild({...vercelYnBase, YN_POINTS_ENABLED: "false"}).problem).toBeNull();
+    expect(evaluateRpcProxyBuild({...vercelYnBase, YN_POINTS_ENABLED: "true"}).problem).toBeNull();
+    expect(
+      evaluateRpcProxyBuild({
+        ...vercelYnBase,
+        NEXT_PUBLIC_YN_VAULT_ENABLED: "false",
+        YN_POINTS_ENABLED: "False",
+      }).problem,
+    ).toMatch(/YN_POINTS_ENABLED/);
+    expect(
+      evaluateRpcProxyBuild({
+        ...vercelYnBase,
+        NEXT_PUBLIC_YN_VAULT_ENABLED: "false",
+        YN_POINTS_ENABLED: undefined,
+      }).problem,
+    ).toBeNull();
+
+    // 2. CRV-YN5-01 + CRV-YN5-05: isYnPointsEnabled single fail-closed runtime parser + Phase-1 lock
+    for (const badVal of [undefined, "", "false", "False", "0", "false ", "yes"]) {
+      expect(
+        isYnPointsEnabled({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", YN_POINTS_ENABLED: badVal}, false),
+      ).toBe(false);
+    }
+    expect(isYnPointsEnabled({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", YN_POINTS_ENABLED: "true"}, false)).toBe(true);
+    expect(isYnPointsEnabled({NEXT_PUBLIC_YN_VAULT_ENABLED: "true", YN_POINTS_ENABLED: "true"}, true)).toBe(false);
+    expect(
+      isYnPointsEnabled({
+        NEXT_PUBLIC_YN_VAULT_ENABLED: "true",
+        YN_POINTS_ENABLED: "true",
+        YN_PRE_EXEMPTION_BUILD: "true",
+      }),
+    ).toBe(false);
+
+    // 3. CRV-YN5-05: resolveYnPreExemptionBuild bakes Phase-1 lock from manifest and fails closed when missing/malformed
+    const tmpDir = mkdtempSync(join(tmpdir(), "yn-pre-exempt-"));
+    try {
+      const p1 = join(tmpDir, "phase1.json");
+      const p2 = join(tmpDir, "phase2.json");
+      const badJson = join(tmpDir, "bad.json");
+      const nullJson = join(tmpDir, "null.json");
+      const strFlagJson = join(tmpDir, "strflag.json");
+      writeFileSync(p1, JSON.stringify({preExemptionLaunch: true}), "utf8");
+      writeFileSync(p2, JSON.stringify({preExemptionLaunch: false}), "utf8");
+      writeFileSync(badJson, "{not-json", "utf8");
+      writeFileSync(nullJson, "null", "utf8");
+      writeFileSync(strFlagJson, JSON.stringify({preExemptionLaunch: "false"}), "utf8");
+
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, p1)).toBe("true");
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, p2)).toBe("false");
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, badJson)).toBe("true");
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, nullJson)).toBe("true");
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, strFlagJson)).toBe("true");
+      expect(
+        resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "true"}, join(tmpDir, "missing.json")),
+      ).toBe("true");
+      // Mainnet YN-disabled build also locks pre-exemption="true" so runtime toggles cannot bypass build gates
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "1", NEXT_PUBLIC_YN_VAULT_ENABLED: "false"}, p2)).toBe("true");
+      expect(resolveYnPreExemptionBuild({NEXT_PUBLIC_CHAIN_ID: "11155111", NEXT_PUBLIC_YN_VAULT_ENABLED: "false"}, p1)).toBe("false");
+    } finally {
+      rmSync(tmpDir, {recursive: true, force: true});
+    }
+
+    // 4. CRV-YN5-02: /points and /yn both opt into dynamic SSR so build-time flag never bakes into static HTML/RSC
+    expect(PointsPageMod.dynamic).toBe("force-dynamic");
+    expect(YnPageMod.dynamic).toBe("force-dynamic");
+
+    // 5. CRV-YN5-01 & CRV-YN5-04: tools/frontend-env-from-manifest.mjs rejects malformed global YN_POINTS_ENABLED
+    //    behaviorally and pins Phase-2 converse + canonical deployment.points in verifyPointsCleanAt
+    const manifestCli = resolve(__dirname, "../../../tools/frontend-env-from-manifest.mjs");
+    const badGlobalFlag = spawnSync(process.execPath, [manifestCli, "--verify-build-env"], {
+      encoding: "utf8",
+      env: {
+        NODE_ENV: "test",
+        PATH: process.env.PATH ?? "",
+        NEXT_PUBLIC_CHAIN_ID: "1",
+        NEXT_PUBLIC_RPC_URL: "/api/rpc",
+        NEXT_PUBLIC_PROTOCOL_DEPLOYMENT_BLOCK: "26006832",
+        NEXT_PUBLIC_SUSDFR_FEE_ABI_VERSION: "1",
+        NEXT_PUBLIC_YN_VAULT_ENABLED: "false",
+        YN_POINTS_ENABLED: "False",
+      },
+    });
+    expect(badGlobalFlag.status).not.toBe(0);
+    expect(badGlobalFlag.stderr).toMatch(/YN_POINTS_ENABLED/);
+
+    const gateLibSrc = readFileSync(resolve(__dirname, "../../../tools/lib/yn-manifest-gate.mjs"), "utf8");
+    expect(gateLibSrc).toContain("is in Phase-2 (preExemptionLaunch is not true); set YN_POINTS_ENABLED=true");
+    expect(gateLibSrc).toContain("const expectedPoints = String(deployment.points ?? \"\").toLowerCase()");
+    expect(gateLibSrc).toContain("expected canonical PointsModule");
+
+    // 6. CRV-YN5-06: PointsDashboard gates YnVaultPointsCard on ynPointsEnabled prop
+    const dashboardSrc = readFileSync(resolve(__dirname, "../components/app/PointsDashboard.tsx"), "utf8");
+    expect(dashboardSrc).toContain("ynPointsEnabled && ynVaultBuildEnabled()");
   });
 });

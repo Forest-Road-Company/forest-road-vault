@@ -29,8 +29,9 @@ bootstrap concentration floor for credit exposure, not a deposit cap.
 - `/transparency` — Live on-chain solvency, loan book, loss cascade, redemption queue and
   historical charts (`/api/transparency/history`)
 - `/docs/*` — Public protocol documentation, deployed addresses and dated audit register
-- `/yn` — Partner `YieldNetworkVault` v4.5 surface (default OFF in production behind
-  `NEXT_PUBLIC_YN_VAULT_ENABLED`, strict EIP-55 address checks, and committed SHA-256 manifest pin)
+- `/yn` — Partner `YieldNetworkVault` v5.0 surface (one-way 90-day yield floor with 100% upside
+  pass-through; default OFF in production behind `NEXT_PUBLIC_YN_VAULT_ENABLED`, strict EIP-55
+  address checks, and committed SHA-256 manifest pin)
 - `/liquidity`, `/liquidity/susdfr`, `/liquidity/susdfr-v2` — Internal (`noindex`) Treasury
   Uniswap execution and verification surfaces
 

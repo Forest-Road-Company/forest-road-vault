@@ -1,4 +1,5 @@
 import {execFileSync} from "node:child_process";
+import {existsSync, readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import type { NextConfig } from "next";
 import {PHASE_PRODUCTION_BUILD} from "next/constants.js";
@@ -140,6 +141,17 @@ export function evaluateRpcProxyBuild(
     return {enforced, problem: normalized.problem};
   }
   const env = normalized.env;
+  if (
+    env.YN_POINTS_ENABLED !== undefined &&
+    env.YN_POINTS_ENABLED !== "" &&
+    env.YN_POINTS_ENABLED !== "true" &&
+    env.YN_POINTS_ENABLED !== "false"
+  ) {
+    return {
+      enforced,
+      problem: 'YN_POINTS_ENABLED must be "true" or "false" with no whitespace when set.',
+    };
+  }
   if (!enforced) return {enforced, problem: null};
   if (env.NEXT_PUBLIC_RPC_URL !== "/api/rpc") {
     return {
@@ -247,6 +259,25 @@ export function evaluateRpcProxyBuild(
           "YN_APPROVED_MANIFEST_SHA256 is required (64-hex SHA-256 of the committed mainnet YN deployment manifest) when NEXT_PUBLIC_YN_VAULT_ENABLED=true on mainnet.",
       };
     }
+    // CRV-YN5-01: Require explicit "true" or "false" when YN is enabled on mainnet so omitted or
+    // typo'd values never silently disable Phase-2 points or diverge across pages and routes.
+    if (env.YN_POINTS_ENABLED !== "true" && env.YN_POINTS_ENABLED !== "false") {
+      return {
+        enforced,
+        problem:
+          'YN_POINTS_ENABLED must be explicitly set to "true" or "false" with no whitespace when NEXT_PUBLIC_YN_VAULT_ENABLED=true on mainnet.',
+      };
+    }
+  } else if (
+    env.YN_POINTS_ENABLED !== undefined &&
+    env.YN_POINTS_ENABLED !== "" &&
+    env.YN_POINTS_ENABLED !== "true" &&
+    env.YN_POINTS_ENABLED !== "false"
+  ) {
+    return {
+      enforced,
+      problem: 'YN_POINTS_ENABLED must be "true" or "false" with no whitespace when set.',
+    };
   }
 
   // Validate optional YN_VAULT_FROM_BLOCK whenever set on mainnet (including pre-staged envs)
@@ -277,6 +308,46 @@ export function evaluateRpcProxyBuild(
   }
 
   return {enforced, problem: null};
+}
+
+/**
+ * CRV-YN5-05: Stamp the committed mainnet YN manifest's `preExemptionLaunch` mode into the build.
+ * On Ethereum mainnet (chain 1), returns `"true"` (locked OFF) whenever:
+ * - `NEXT_PUBLIC_YN_VAULT_ENABLED !== "true"` (the YN Phase-2 manifest/finality gate never ran),
+ * - the manifest file is missing, non-object JSON, or has a non-boolean `preExemptionLaunch`, or
+ * - `preExemptionLaunch === true`.
+ * Only an explicitly verified Phase-2 mainnet build (`preExemptionLaunch === false` or omitted)
+ * receives `"false"`, preventing runtime env toggles on YN-disabled or Phase-1 builds from
+ * bypassing the Phase-2 `"latest"`/`"finalized"` cutover gate.
+ */
+export function resolveYnPreExemptionBuild(
+  env: Readonly<Record<string, string | undefined>>,
+  manifestPath: string = fileURLToPath(
+    new URL("../contracts/deployments/1-yield-network-vault-mainnet.json", import.meta.url),
+  ),
+): "true" | "false" {
+  if ((env.NEXT_PUBLIC_CHAIN_ID ?? "").trim() !== "1") {
+    return "false";
+  }
+  if (env.NEXT_PUBLIC_YN_VAULT_ENABLED !== "true") {
+    return "true";
+  }
+  if (!existsSync(manifestPath)) {
+    return "true";
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return "true";
+    }
+    const flag = (parsed as {preExemptionLaunch?: unknown}).preExemptionLaunch;
+    if (flag !== undefined && typeof flag !== "boolean") {
+      return "true";
+    }
+    return flag === true ? "true" : "false";
+  } catch {
+    return "true";
+  }
 }
 
 function checkoutHead(): string | null {
@@ -456,6 +527,7 @@ export default function createNextConfig(phase: string): NextConfig {
       NEXT_PUBLIC_SOLANA_KAMINO_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_KAMINO_MARKET === "true" ? "true" : "false",
       NEXT_PUBLIC_SOLANA_JUPITER_MARKET: canonicalEnv.NEXT_PUBLIC_SOLANA_JUPITER_MARKET === "true" ? "true" : "false",
       NEXT_PUBLIC_YN_VAULT_ENABLED: canonicalEnv.NEXT_PUBLIC_YN_VAULT_ENABLED === "true" ? "true" : "false",
+      YN_PRE_EXEMPTION_BUILD: resolveYnPreExemptionBuild(canonicalEnv),
     },
     turbopack: {
       root: process.cwd(),

@@ -279,7 +279,6 @@ contract CorroveraYnRemediationTest is Test {
             guardian,
             compOfficer,
             sylva,
-            treasury,
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -321,7 +320,7 @@ contract CorroveraYnRemediationTest is Test {
         realSusdfr.seedInitial(nonYnHolder, 9_000_000e18, 9_000_000e24);
 
         YieldNetworkVault ynReal = new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -368,9 +367,9 @@ contract CorroveraYnRemediationTest is Test {
         accts[0] = alice;
         ynReal.settleUsers(accts);
 
-        assertEq(ynReal.claimableSurplusShares(), 0, "ZERO Treasury confiscation of surviving principal");
-        (uint256 remShares, , , , , , , , , , , ) = ynReal.users(alice);
+        (uint256 remShares, , , , , , , , , , ) = ynReal.users(alice);
         assertEq(remShares, aliceShares, "Alice keeps 100% of her 1,000,000 surviving shares");
+        assertEq(realSusdfr.balanceOf(address(ynReal)), aliceShares, "vault holds exact 100% user shares");
 
         vm.prank(alice);
         uint256 shortfallPaid = ynReal.claimShortfall();
@@ -399,9 +398,9 @@ contract CorroveraYnRemediationTest is Test {
         accts[0] = alice;
         yn.settleUsers(accts);
 
-        (uint256 remainingShares, , , , , , , , , , , ) = yn.users(alice);
+        (uint256 remainingShares, , , , , , , , , , ) = yn.users(alice);
         assertEq(remainingShares, aliceShares, "Alice keeps 100% of her principal (ZERO confiscation!)");
-        assertEq(yn.claimableSurplusShares(), 0, "Treasury receives 0 surplus shares on $0 net gain");
+        assertEq(susdfr.balanceOf(address(yn)), aliceShares, "exact 100% user share conservation");
     }
 
     /// @notice Inverts CRV-YN-03 [HIGH] & NEW-04:
@@ -427,7 +426,7 @@ contract CorroveraYnRemediationTest is Test {
             accts[0] = alice;
             yn.settleUsers(accts);
 
-            assertEq(yn.claimableSurplusShares(), 0, "EXACT 0 wei of post-Day-90 coupon confiscated by Treasury");
+            assertEq(susdfr.balanceOf(address(yn)), yn.totalActiveShares(), "100% of shares remain with depositor");
             vm.prank(alice);
             uint256 shortfallPaid = yn.claimShortfall();
             // Days 80-90 (10 days @ 12% on $10M) = $32,876.71 preserved 100% intact!
@@ -506,8 +505,8 @@ contract CorroveraYnRemediationTest is Test {
         vm.stopPrank();
 
         assertEq(bobShortfall, 0, "ZERO Sylva shortfall drained (entrant arbitrage 100% closed!)");
-        assertLt(queuedShares, bobShares, "Treasury retained exact excess above 12% collar");
-        assertGt(yn.claimableSurplusShares(), 380e24, "Treasury captured ~$383.55 surplus above 12% collar");
+        assertEq(queuedShares, bobShares, "Bob keeps 100% of his shares including above-floor upside (v5.0)");
+        assertEq(susdfr.balanceOf(address(yn)), yn.totalActiveShares(), "zero shares skimmed");
 
         // Part B: 5 days after Day 70 checkpoint, instant -0.30% credit loss is CAUGHT (not masked by stale dtRef!)
         vm.warp(yn.launchAt() + 75 days);
@@ -542,8 +541,7 @@ contract CorroveraYnRemediationTest is Test {
 
         vm.prank(alice);
         uint256 shortfallPaid = yn.claimShortfall();
-        assertEq(yn.claimableSurplusShares(), 0, "Treasury seizes ZERO shares");
-        (uint256 remShares, , , , , , , , , , , ) = yn.users(alice);
+        (uint256 remShares, , , , , , , , , , ) = yn.users(alice);
         assertEq(remShares, aliceShares, "Alice retains 100% of her shares");
         assertApproxEqAbs(shortfallPaid, 369_863_013, 5_000, "Alice receives exact $369.86 USDC shortfall");
     }
@@ -592,7 +590,7 @@ contract CorroveraYnRemediationTest is Test {
         realSusdfr.seedInitial(makeAddr("seed"), 10_000_000e18, 10_000_000e24);
 
         YieldNetworkVault ynImp = new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -670,7 +668,7 @@ contract CorroveraYnRemediationTest is Test {
 
         vm.expectRevert(YieldNetworkVault.YN_LegacyVestingActive.selector);
         new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -810,7 +808,7 @@ contract CorroveraYnRemediationTest is Test {
         realSusdfr.seedInitial(makeAddr("seed"), 9_000_000e18, 9_000_000e24);
 
         YieldNetworkVault ynReal = new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -841,12 +839,11 @@ contract CorroveraYnRemediationTest is Test {
         vm.warp(ynReal.launchAt() + 31 days);
         realSusdfr.setState(day30Assets, 1_000_000e18, 0);
 
-        // Alice calls partial requestWithdraw(500_000e24) during temporary impairment -> Treasury STILL skims pro-rata surplus!
+        // Alice calls partial requestWithdraw(500_000e24) during temporary impairment -> 100% of withdrawn shares
+        // go to Alice (zero skim), and 50% pro-rata above-floor overhang retires cleanly!
         vm.prank(alice);
         ynReal.requestWithdraw(500_000e24);
-        uint256 skimmedShares = ynReal.claimableSurplusShares();
-        assertGt(skimmedShares, 6_000e24, "Treasury skims genuine pro-rata surplus even during temporary impairment");
-        uint256 skimmedUsdfr18 = Math.mulDiv(skimmedShares, day30Assets / 10_000_000, 1e24);
+        assertEq(realSusdfr.balanceOf(address(ynReal)), 500_000e24, "zero shares skimmed on partial exit");
 
         // Impairment cures on Day 32; Days 31-90 earn 0%
         vm.warp(ynReal.launchAt() + 32 days);
@@ -858,14 +855,13 @@ contract CorroveraYnRemediationTest is Test {
         accts[0] = alice;
         ynReal.settleUsers(accts);
 
-        // Exact conservation: Alice's net retained sUSDfr yield ($24,657.53 - skimmed $6,660.84) + Sylva shortfall ($3,651.86)
-        // MUST equal Alice's exact cumulative fixed target ($21,648.55), with ZERO phantom unskimmed shortfall!
+        // Exact floor conservation on remaining 500k tranche: remaining 50% Month-1 above-floor cushion (~$6,575)
+        // nets against Days 31-90 floor (~$10,274) so Sylva pays exact shortfall (~$3,699) with ZERO phantom drain!
         vm.prank(alice);
         uint256 shortfallPaid = ynReal.claimShortfall();
-        (, , , , , uint256 cumReq18, int256 cumActSigned18, , uint256 settledSurplus18, , , ) = ynReal.users(alice);
-        assertApproxEqAbs(settledSurplus18, skimmedUsdfr18, 1e14, "settledSurplus18 matches exact skimmed shares value");
-        uint256 aliceNetReturn18 = uint256(cumActSigned18) - settledSurplus18 + shortfallPaid * 1e12;
-        assertApproxEqAbs(aliceNetReturn18, cumReq18, 2e12, "exact fixed-rate conservation (ZERO phantom drain)");
+        (, , , , , uint256 cumReq18, int256 cumActSigned18, , , , ) = ynReal.users(alice);
+        uint256 aliceNetReturn18 = uint256(cumActSigned18) + shortfallPaid * 1e12;
+        assertApproxEqAbs(aliceNetReturn18, cumReq18, 2e12, "exact floor-only conservation (ZERO phantom drain)");
     }
 
     /// @notice Regression NEW-03 / CRV-YN4-01 [HIGH]: Launching YN vault during active senior impairment
@@ -881,7 +877,7 @@ contract CorroveraYnRemediationTest is Test {
         realSusdfr.setState(10_000_000e18, 2_000_000e18, 0);
 
         YieldNetworkVault ynImp = new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -922,7 +918,7 @@ contract CorroveraYnRemediationTest is Test {
         accts[0] = alice;
         ynImp.settleUsers(accts);
 
-        assertEq(ynImp.claimableSurplusShares(), 0, "Treasury takes 0 shares");
+        assertEq(realSusdfr.balanceOf(address(ynImp)), ynImp.totalActiveShares(), "100% shares belong to Alice");
         vm.prank(alice);
         uint256 paid = ynImp.claimShortfall();
         assertApproxEqAbs(paid, 32_054_794_520, 10_000, "Alice receives full 90-day shortfall");
@@ -939,7 +935,7 @@ contract CorroveraYnRemediationTest is Test {
         realSusdfr.seedInitial(makeAddr("seed"), 9_000_000e18, 9_000_000e24);
 
         YieldNetworkVault ynImp = new YieldNetworkVault(
-            admin, guardian, compOfficer, sylva, treasury,
+            admin, guardian, compOfficer, sylva,
             address(usdc), address(usdfr), address(realSusdfr),
             address(controller), address(realQueue), address(compliance),
             50_000_000 * 1e6
@@ -1288,7 +1284,7 @@ contract CorroveraYnV41RemediationTest is Test {
         queue = new RealisticRedemptionQueue(susdfr, _usdfr);
         susdfr.setRedemptionQueue(address(queue));
         yn = new YieldNetworkVault(
-            admin, guardian, compAdmin, sylva, treasury,
+            admin, guardian, compAdmin, sylva,
             address(_usdc), address(_usdfr), address(susdfr),
             address(_controller), address(queue), address(_compliance), tvlCap
         );
@@ -1307,7 +1303,7 @@ contract CorroveraYnV41RemediationTest is Test {
         CanonicalFeeParityQueue queue = new CanonicalFeeParityQueue(susdfr, _usdfr);
         susdfr.setRedemptionQueue(address(queue));
         yn = new YieldNetworkVault(
-            admin, guardian, compAdmin, sylva, treasury,
+            admin, guardian, compAdmin, sylva,
             address(_usdc), address(_usdfr), address(susdfr),
             address(_controller), address(queue), address(_compliance), tvlCap
         );
@@ -1379,7 +1375,7 @@ contract CorroveraYnV41RemediationTest is Test {
         address[] memory accts = new address[](1);
         accts[0] = alice;
         yn.settleUsers(accts);
-        assertEq(yn.claimableSurplusShares(), 0, "ZERO Treasury confiscation");
+        assertEq(susdfr.balanceOf(address(yn)), yn.totalActiveShares(), "100% user share conservation");
         vm.prank(alice);
         uint256 paid = yn.claimShortfall();
         assertApproxEqAbs(paid, 32_054_794_520, 10_000, "Alice keeps 100% of legitimate shortfall");
@@ -1404,12 +1400,12 @@ contract CorroveraYnV41RemediationTest is Test {
             accts[0] = alice;
             yn.settleUsers(accts);
 
-            // Realized +4.438% yield 100% recognized -> $0 Sylva double-dip & exact ~$123.3k Treasury surplus at 1.04438!
+            // Realized +4.438% yield 100% recognized -> $0 Sylva double-dip & Alice keeps full ~$123.3k upside above floor!
             assertApproxEqAbs(uint256(yn.accNetYieldPerShare()), 0.04438356e18, 1e13, "100% performing yield captured");
             assertEq(yn.totalOwedShortfallUsdc(), 0, "ZERO Sylva double-dip payout!");
-            assertEq(yn.finalRateAtProgramEnd(), susdfr.currentExchangeRate(), "surplus priced at live realizedRate (0 lag)");
-            uint256 treasUsdfr = Math.mulDiv(yn.claimableSurplusShares(), susdfr.currentExchangeRate(), 1e24);
-            assertApproxEqAbs(treasUsdfr, 123_287_671_232_876_712_328_767, 50e18, "exact ~$123.3k Treasury surplus");
+            assertEq(yn.finalRateAtProgramEnd(), susdfr.currentExchangeRate(), "finalRateAtProgramEnd tracks live realizedRate");
+            (, uint256 aboveFloorUsdfr, , ) = yn.previewUserFloor(alice);
+            assertApproxEqAbs(aboveFloorUsdfr, 123_287_671_232_876_712_328_767, 50e18, "Alice keeps exact ~$123.3k above-floor upside");
         }
 
         // Vector B: Performing yield (+4%) during $500k impairment followed by $300k real Layer-3 credit write-down!
@@ -1571,13 +1567,13 @@ contract CorroveraYnV41RemediationTest is Test {
             yn.settleUsers(accts);
 
             // Exact post-20%-perf-fee rate = 1.05 - 0.20*0.05 = 1.040000 -> Alice true net profit = $400,000.00!
-            // 90-day floor = $320,547.945205 -> EXACT true Treasury surplus = $79,452.054794 (ZERO >$96k over-skim!)
-            uint256 treasurySkimmedUsdfr = Math.mulDiv(yn.claimableSurplusShares(), netRateAfterCure, 1e24);
+            // 90-day floor = $320,547.945205 -> Alice keeps exact $79,452.054794 above-floor upside (100% shares retained!)
+            (, uint256 aboveFloorUsdfr, , ) = yn.previewUserFloor(alice);
             assertApproxEqAbs(
-                treasurySkimmedUsdfr,
+                aboveFloorUsdfr,
                 79_452_054_794_520_547_945_205,
                 1e14,
-                "EXACT $79,452.05 true surplus (ZERO >$96k over-skim!)"
+                "EXACT $79,452.05 true above-floor upside kept by Alice"
             );
             assertEq(yn.accNetYieldPerShare(), int256(netRateAfterCure - 1e18), "accNetYieldPerShare synchronized with finalRateAtProgramEnd");
         }
@@ -1601,14 +1597,14 @@ contract CorroveraYnV41RemediationTest is Test {
             assertGt(yn.accNetYieldPerShare(), 0.0499e18, "pre-expiry +$500k coupon 100% attributed across 1-block boundary!");
             (, , uint256 claimableNow, , ) = yn.previewUserShortfall(alice);
             assertEq(claimableNow, 0, "ZERO Sylva double-dip on 1-block boundary");
-            uint256 treasUsdfr = Math.mulDiv(yn.claimableSurplusShares(), susdfr.currentExchangeRate(), 1e24);
-            assertApproxEqAbs(treasUsdfr, 179_400e18, 200e18, "Treasury captures exact ~$179.4k surplus");
+            (, uint256 aboveFloorB, , ) = yn.previewUserFloor(alice);
+            assertApproxEqAbs(aboveFloorB, 179_400e18, 200e18, "Alice keeps exact ~$179.4k above-floor upside");
         }
     }
 
     /// @notice Inverts CRV-YN4-06 [MEDIUM]:
-    ///         Forgiven basis-capped surplus overhang is clamped at 100% full exit so a subsequent independent
-    ///         re-deposit suffers ZERO confiscation and receives 100% of its legitimate below-floor shortfall!
+    ///         Prior above-floor overhang is clamped at 100% full exit so a subsequent independent
+    ///         re-deposit suffers ZERO erosion and receives 100% of its legitimate below-floor shortfall!
     function testFix_CRV_YN4_06_fullExitClampsBasisCappedOverhangForCleanRedeposit() public {
         (MockUSDC6 usdc, RealisticSusdfr24 susdfr, , YieldNetworkVault yn) = _deployRealisticStack(20_000_000e6);
         _fundSylva(usdc, yn, 500_000e6);
@@ -1625,11 +1621,10 @@ contract CorroveraYnV41RemediationTest is Test {
         vm.prank(alice);
         yn.requestWithdrawAll(1);
 
-        // Overhang MUST be clamped so cumActSigned18 == cumReq18 (0 unskimmed ghost overhang!)
-        (uint256 activeSh, , , , , uint256 cumReq1, int256 cumAct1, , uint256 settled1, , , ) = yn.users(alice);
+        // Overhang MUST be clamped so cumActSigned18 == cumReq18 (0 ghost overhang!)
+        (uint256 activeSh, , , , , uint256 cumReq1, int256 cumAct1, , , , ) = yn.users(alice);
         assertEq(activeSh, 0);
-        assertEq(settled1, 0);
-        assertEq(uint256(cumAct1), cumReq1, "basis-capped overhang cleanly clamped at 100% exit!");
+        assertEq(uint256(cumAct1), cumReq1, "above-floor overhang cleanly clamped at 100% exit!");
 
         // Episode 2: Day 21 re-deposit $1M @ 0.90; Days 21-90 earn only 10% APY (< blended ~12.6% floor!)
         vm.warp(block.timestamp + 1 days);
@@ -1642,8 +1637,7 @@ contract CorroveraYnV41RemediationTest is Test {
         accts[0] = alice;
         yn.settleUsers(accts);
 
-        assertEq(yn.claimableSurplusShares(), 0, "ZERO confiscation of Alice's Episode-2 below-floor profit!");
-        (uint256 ep2RemShares, , , , , , , , , , , ) = yn.users(alice);
+        (uint256 ep2RemShares, , , , , , , , , , ) = yn.users(alice);
         assertEq(ep2RemShares, ep2Shares, "Alice keeps 100% of her Episode-2 shares");
         vm.prank(alice);
         uint256 ep2Shortfall = yn.claimShortfall();
@@ -1677,8 +1671,8 @@ contract CorroveraYnV41RemediationTest is Test {
     /// @notice Inverts CRV-YN4-09 [LOW]:
     ///         (1) Partial withdraw succeeds under 100% senior impairment using convertToAssets();
     ///         (2) minDepositUsdc() fails closed (type(uint256).max) under 100% impairment instead of snapping to $102;
-    ///         (3) claimSurplusShares(address(yn), ...) and withdrawExcessSubsidy(address(yn), ...) revert YN_InvalidRecipient;
-    ///         (4) Sanctioned SYLVA_ROLE / TREASURY_ROLE caller reverts YN_SanctionedAddress;
+    ///         (3) withdrawExcessSubsidy(address(yn), ...) reverts YN_InvalidRecipient;
+    ///         (4) Sanctioned SYLVA_ROLE caller reverts YN_SanctionedAddress;
     ///         (5) Constructor validates queue.modules() == (susdfr, usdfr, reserves) and bound accrualReserve!
     function testFix_CRV_YN4_09_partialWithdrawImp100MinDepositFailClosedSelfPayoutAndQueueModules() public {
         (MockUSDC6 usdc, RealisticSusdfr24 susdfr, RealisticRedemptionQueue queue, YieldNetworkVault yn) =
@@ -1719,7 +1713,7 @@ contract CorroveraYnV41RemediationTest is Test {
         badQueue.setReservesOverride(address(_reserves));
         vm.expectRevert(YieldNetworkVault.YN_LegacyVestingActive.selector);
         new YieldNetworkVault(
-            admin, guardian, compAdmin, sylva, treasury,
+            admin, guardian, compAdmin, sylva,
             address(_usdc), address(_usdfr), address(badSusdfr),
             address(_controller), address(badQueue), address(_compliance), 10_000_000e6
         );
@@ -1729,7 +1723,7 @@ contract CorroveraYnV41RemediationTest is Test {
         badQueue.setReservesOverride(address(queue));
         vm.expectRevert(YieldNetworkVault.YN_InvalidProtocolBinding.selector);
         new YieldNetworkVault(
-            admin, guardian, compAdmin, sylva, treasury,
+            admin, guardian, compAdmin, sylva,
             address(_usdc), address(_usdfr), address(badSusdfr),
             address(_controller), address(badQueue), address(_compliance), 10_000_000e6
         );
@@ -1880,16 +1874,16 @@ contract CorroveraYnV41RemediationTest is Test {
 
             // I_p cures -> 10% perf fee is now UNACCRUED (R_view = 1.045, HWM_stored = 1.00, feeRate = 1.05)
             susdfr.setImpairments(0, 0);
-            (, , , uint256 viewSurplusBefore, , uint256 viewShortfallBefore, ) = yn.previewUserFixedTerm(alice);
+            (, uint256 viewAboveBefore, uint256 viewShortfallBefore, ) = yn.previewUserFloor(alice);
             uint256 viewReservedBefore = yn.reservedSubsidyObligationUsdc();
 
             // Now execute state-changing checkpoint() (calls accrueFees() first)
             yn.checkpoint();
             assertEq(yn.lossEventCount(), 0, "state checkpoint: 0 false loss");
-            (, , , uint256 viewSurplusAfter, , uint256 viewShortfallAfter, ) = yn.previewUserFixedTerm(alice);
+            (, uint256 viewAboveAfter, uint256 viewShortfallAfter, ) = yn.previewUserFloor(alice);
 
             // View BEFORE accrueFees MUST match post-accrueFees view (ZERO false loss in view!)
-            assertApproxEqAbs(viewSurplusBefore, viewSurplusAfter, 1e14, "view surplus matches post-checkpoint exactly");
+            assertApproxEqAbs(viewAboveBefore, viewAboveAfter, 1e14, "view above-floor yield matches post-checkpoint exactly");
             assertEq(viewShortfallBefore, viewShortfallAfter, "view shortfall matches post-checkpoint exactly");
             assertGe(viewReservedBefore, yn.reservedSubsidyObligationUsdc() > 5 ? yn.reservedSubsidyObligationUsdc() - 5 : 0);
         }
@@ -1948,8 +1942,8 @@ contract CorroveraYnV41RemediationTest is Test {
         accts[0] = alice;
         yn.settleUsers(accts);
 
-        // With 98% of forgiven overhang retired at partial exit, Treasury MUST skim 0 shares AND Alice gets her shortfall!
-        assertEq(yn.claimableSurplusShares(), 0, "ZERO confiscation of Alice's new $1M deposit after 98% partial exit!");
+        // With 98% of above-floor overhang retired at partial exit, Alice keeps 100% of shares AND gets her shortfall!
+        assertEq(susdfr.balanceOf(address(yn)), yn.totalActiveShares(), "100% share conservation after 98% partial exit!");
         vm.prank(alice);
         uint256 paid = yn.claimShortfall();
         assertGt(paid, 2_000e6, "Alice receives her legitimate below-floor shortfall (~$2.8k)!");
@@ -2083,7 +2077,6 @@ contract CorroveraYnV42RemediationTest is Test {
             guardian,
             compAdmin,
             sylva,
-            treasury,
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -2233,8 +2226,8 @@ contract CorroveraYnV42RemediationTest is Test {
 
         (uint256 owedUsdc, , , , ) = yn.previewUserShortfall(alice);
         assertEq(owedUsdc, 0, "ZERO Sylva double-dip on 18% realized APY");
-        uint256 treasUsdfr = Math.mulDiv(yn.claimableSurplusShares(), yn.finalRateAtProgramEnd(), 1e24);
-        assertApproxEqAbs(treasUsdfr, 123_300e18, 500e18, "Treasury receives full ~$123.3k surplus");
+        (, uint256 aboveFloor, , ) = yn.previewUserFloor(alice);
+        assertApproxEqAbs(aboveFloor, 123_300e18, 500e18, "Alice keeps full ~$123.3k above-floor upside");
     }
 
     /// @notice Inverts CRV-YN41-02 Vector B [HIGH]: Real -$300,000 Layer-3 credit burnLoss after tiny queue exit
@@ -2656,7 +2649,7 @@ contract CorroveraYnV42RemediationTest is Test {
 
         // Day 46.5: 36.5d 10% mgmt fee (~1% drop -> ~-$12k fee) + 1% Layer-3 burnLoss in the SAME interval!
         // With 1% loss vs ~1.75% cumulative floor, post-loss position profit ($176.2k) exceeds uncapped surplus ($168.7k),
-        // exercising the exact uncapped `accNetYieldAtLoss` surplus scaling on BOTH `previewUserFixedTerm` AND `u.cumActSigned18`.
+        // exercising the exact uncapped `accNetYieldAtLoss` cushion scaling on BOTH `previewUserFloor` AND `u.cumActSigned18`.
         vm.warp(block.timestamp + 36.5 days);
         susdfr.accrueFeesWithMgmt(36.5 days);
         uint256 rateAfterFee = susdfr.currentExchangeRate();
@@ -2666,8 +2659,8 @@ contract CorroveraYnV42RemediationTest is Test {
         uint256 rateAfterLoss = susdfr.currentExchangeRate();
 
         // Snapshot preview BEFORE checkpoint()
-        (, uint256 prePendSurplusSh, , uint256 prePendSurplusUsdfr, , uint256 preUnpaidShortfall, ) =
-            yn.previewUserFixedTerm(alice);
+        (uint256 preActiveSh, uint256 preAboveUsdfr, uint256 preUnpaidShortfall, ) =
+            yn.previewUserFloor(alice);
 
         yn.checkpoint();
         assertEq(yn.lossEventCount(), 1);
@@ -2675,10 +2668,10 @@ contract CorroveraYnV42RemediationTest is Test {
         assertApproxEqRel(lossScale, Math.mulDiv(1e18, rateAfterLoss, rateAfterFee), 1e12);
 
         // Snapshot preview AFTER checkpoint() -> MUST match pre-checkpoint view AND exact post-fee scaling math!
-        (, uint256 postPendSurplusSh, , uint256 postPendSurplusUsdfr, , uint256 postUnpaidShortfall, ) =
-            yn.previewUserFixedTerm(alice);
-        assertEq(prePendSurplusSh, postPendSurplusSh, "RT-06: exact pre/post checkpoint pendingSurplusShares parity");
-        assertEq(prePendSurplusUsdfr, postPendSurplusUsdfr, "RT-06: exact pre/post checkpoint pendingSurplusUsdfr parity");
+        (uint256 postActiveSh, uint256 postAboveUsdfr, uint256 postUnpaidShortfall, ) =
+            yn.previewUserFloor(alice);
+        assertEq(preActiveSh, postActiveSh, "RT-06: exact pre/post checkpoint activeShares parity");
+        assertEq(preAboveUsdfr, postAboveUsdfr, "RT-06: exact pre/post checkpoint aboveFloorYield parity");
         assertEq(preUnpaidShortfall, postUnpaidShortfall, "RT-06: exact pre/post checkpoint unpaidShortfall parity");
 
         // Non-tautological absolute check: exact post-fee surplus scaled by lossScale =
@@ -2691,13 +2684,13 @@ contract CorroveraYnV42RemediationTest is Test {
         uint256 expectedExactPostFeeSurplus = Math.mulDiv(grossGain - feeUsdfr - cumReq, lossScale, 1e18);
         uint256 buggyPreFeeSurplus = Math.mulDiv(grossGain - cumReq, lossScale, 1e18) - feeUsdfr;
         assertGt(expectedExactPostFeeSurplus, buggyPreFeeSurplus + 100e18, "exact formula strictly exceeds buggy formula by ~$120");
-        assertApproxEqAbs(postPendSurplusUsdfr, expectedExactPostFeeSurplus, 5e15, "RT-06: exact post-fee accNetYieldAtLoss applied!");
+        assertApproxEqAbs(postAboveUsdfr, expectedExactPostFeeSurplus, 5e15, "RT-06: exact post-fee accNetYieldAtLoss applied!");
 
         // Also verify settled storage `u.cumActSigned18` directly matches `cumReq + expectedExactPostFeeSurplus`!
         address[] memory accts = new address[](1);
         accts[0] = alice;
         yn.settleUsers(accts);
-        (, , , , , uint256 storedReq, int256 storedActSigned, , , , , ) = yn.users(alice);
+        (, , , , , uint256 storedReq, int256 storedActSigned, , , , ) = yn.users(alice);
         assertApproxEqAbs(
             uint256(storedActSigned) - storedReq,
             expectedExactPostFeeSurplus,
@@ -2800,7 +2793,7 @@ contract CorroveraYnV42RemediationTest is Test {
             );
             vm.expectRevert(YieldNetworkVault.YN_InvalidProtocolBinding.selector);
             new YieldNetworkVault(
-                admin, guardian, compAdmin, sylva, treasury,
+                admin, guardian, compAdmin, sylva,
                 address(usdc), address(usdfr), address(susdfr),
                 address(controller), address(queue), address(compliance),
                 25_000_000e6
@@ -2820,7 +2813,7 @@ contract CorroveraYnV42RemediationTest is Test {
         susdfr2.seed(address(0xBEEF), 1e18, 1e24);
 
         YieldNetworkVault yn2 = new YieldNetworkVault(
-            admin, guardian, compAdmin, sylva, treasury,
+            admin, guardian, compAdmin, sylva,
             address(usdc), address(usdfrWithPm), address(susdfr2),
             address(ctrl2), address(queue2), address(compliance),
             25_000_000e6
@@ -2969,7 +2962,6 @@ contract YieldNetworkVaultCanonicalFeeImpairmentInvariantTest is StdInvariant, T
             makeAddr("invGuard"),
             makeAddr("invComp"),
             makeAddr("invSylva"),
-            makeAddr("invTreas"),
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -2997,7 +2989,7 @@ contract YieldNetworkVaultCanonicalFeeImpairmentInvariantTest is StdInvariant, T
     }
 
     function invariant_shareAccountingMatchesVaultBalance() public view {
-        assertGe(susdfr.balanceOf(address(yn)), yn.totalActiveShares() + yn.claimableSurplusShares());
+        assertGe(susdfr.balanceOf(address(yn)), yn.totalActiveShares());
     }
 }
 
@@ -3044,32 +3036,24 @@ contract CorroveraYnV43RemediationTest is CorroveraYnV42RemediationTest {
         yn.checkpoint();
 
         // Check pre-settlement views for BOTH Alice and Bob before settling
-        (, uint256 bobPreSh, , uint256 bobPreUsdfr, , uint256 bobShortfall, ) = yn.previewUserFixedTerm(bob);
-        (, uint256 alicePreSh, , uint256 alicePreUsdfr, , uint256 aliceShortfall, ) = yn.previewUserFixedTerm(alice);
+        (uint256 bobPreSh, uint256 bobPreUsdfr, uint256 bobShortfall, ) = yn.previewUserFloor(bob);
+        (uint256 alicePreSh, uint256 alicePreUsdfr, uint256 aliceShortfall, ) = yn.previewUserFloor(alice);
 
         assertEq(bobShortfall, 0, "Bob has 0 shortfall on 20% APR");
         assertEq(aliceShortfall, 0, "Alice has 0 shortfall on 20% APR");
 
-        // Bob's exact profit = $493,150.68; 90d floor on $10M = $320,547.95 -> exact Treasury surplus = ~$172,602.74!
-        assertApproxEqAbs(bobPreUsdfr, 172_602_739_726_027_397_260_274, 50e18, "CRV-YN42-01A: Bob pays 100% exact surplus (0 evasion!)");
-        assertApproxEqAbs(
-            Math.mulDiv(bobPreSh, rateEnd, 1e24),
-            bobPreUsdfr,
-            1e14,
-            "Bob surplus shares priced at exact live rate"
-        );
+        // Bob's exact profit = $493,150.68; 90d floor on $10M = $320,547.95 -> Bob keeps full ~$172,602.74 above-floor upside!
+        assertApproxEqAbs(bobPreUsdfr, 172_602_739_726_027_397_260_274, 50e18, "CRV-YN42-01A: Bob keeps exact above-floor upside");
+        assertEq(bobPreSh, bobShares, "Bob retains 100% of shares");
+        assertGt(alicePreUsdfr, 0, "Alice keeps above-floor upside");
+        assertEq(alicePreSh, 10_000_000e24, "Alice retains 100% of shares");
 
-        // Alice's surplus shares converted at live rate MUST equal her exact USDfr surplus (ZERO +19% over-confiscation!)
-        uint256 aliceSkimmedLiveUsdfr = Math.mulDiv(alicePreSh, rateEnd, 1e24);
-        assertLe(aliceSkimmedLiveUsdfr, alicePreUsdfr + 1e12, "CRV-YN42-01B: ZERO +19% excess share confiscation on Alice!");
-        assertApproxEqAbs(aliceSkimmedLiveUsdfr, alicePreUsdfr, 1e14, "Alice surplus share value == exact cappedSurplus18");
-
-        // Execute settleUsers and confirm 0-wei view-vs-state parity!
+        // Execute settleUsers and confirm 100% shares stay with depositors!
         address[] memory batch = new address[](2);
         batch[0] = alice;
         batch[1] = bob;
         yn.settleUsers(batch);
-        assertEq(yn.claimableSurplusShares(), alicePreSh + bobPreSh, "exact 0-wei view-vs-state parity");
+        assertEq(yn.totalActiveShares(), alicePreSh + bobPreSh, "100% user share conservation on settleUsers");
     }
 
     /// @notice Inverts CRV-YN42-02 Vector A, Vector B, & Vector C [HIGH]:
@@ -3321,18 +3305,18 @@ contract CorroveraYnV43RemediationTest is CorroveraYnV42RemediationTest {
 
             // Late finalization at Day 90 + 30s (> FINALIZATION_SLOT_GRACE)
             vm.warp(yn.programEndsAt() + 30);
-            (, uint256 prePendSh, , uint256 prePendUsdfr, , , ) = yn.previewUserFixedTerm(alice);
-            assertEq(prePendSh, 0, "CRV-YN42-05(1): preview shows 0 surplus shares when live NAV is underwater!");
-            assertEq(prePendUsdfr, 0);
+            (uint256 preActiveSh, , uint256 preShortfall, ) = yn.previewUserFloor(alice);
+            assertEq(preActiveSh, aliceSh, "CRV-YN42-05(1): Alice retains 100% of shares when underwater!");
+            assertEq(preShortfall, 0);
 
             yn.checkpoint();
             address[] memory batch = new address[](1);
             batch[0] = alice;
             yn.settleUsers(batch);
 
-            assertEq(yn.claimableSurplusShares(), 0, "CRV-YN42-05(1): ZERO impaired shares confiscated out of underwater basis!");
-            (uint256 remSh, , , , , , , , , , , ) = yn.users(alice);
+            (uint256 remSh, , , , , , , , , , ) = yn.users(alice);
             assertEq(remSh, aliceSh, "Alice keeps 100% of her shares when underwater");
+            assertEq(susdfr.balanceOf(address(yn)), aliceSh, "100% user share conservation");
         }
 
         // Sub-vector 2: Prior exit uplift 1.00 -> 1.20 + deferred perf fee (R0 = 1.25) -> Day-120 late finalization
@@ -3868,7 +3852,6 @@ contract YieldNetworkVaultMultiUserCarryInvariantTest is StdInvariant, Test {
             makeAddr("muGuard"),
             makeAddr("muComp"),
             makeAddr("muSylva"),
-            makeAddr("muTreas"),
             address(usdc),
             address(usdfr),
             address(susdfr),
@@ -3890,29 +3873,21 @@ contract YieldNetworkVaultMultiUserCarryInvariantTest is StdInvariant, Test {
         targetContract(address(handler));
     }
 
-    function invariant_zeroOverConfiscationAndZeroUnderwaterBasisSkimForAllUsers() public view {
-        uint256 liveRate = susdfr.currentExchangeRate();
+    function invariant_zeroShareSkimmingForAllUsers() public view {
         address[2] memory usersArr = [alice, bob];
+        uint256 sumActive;
         for (uint256 i = 0; i < 2; ++i) {
             address acct = usersArr[i];
-            (uint256 activeSh, , uint256 basis18, , , , , , , , , ) = yn.users(acct);
-            if (activeSh == 0) continue;
-            (, uint256 pendSh, , uint256 pendUsdfr, , , ) = yn.previewUserFixedTerm(acct);
-            uint256 skimmedLiveVal = Math.mulDiv(pendSh, liveRate, 1e24);
-            // CRV-YN42-01B: Skimmed shares at live NAV must NEVER exceed capped USDfr surplus (+1e12 dust)
-            assertLe(skimmedLiveVal, pendUsdfr + 1e12, "ZERO excess share confiscation on any user!");
-            // CRV-YN42-05(1): If user is underwater at live NAV, pending surplus shares MUST be 0!
-            uint256 livePosVal = Math.mulDiv(activeSh, liveRate, 1e24);
-            if (livePosVal <= basis18) {
-                assertEq(pendSh, 0, "ZERO underwater basis confiscation!");
-            } else {
-                assertLe(skimmedLiveVal, (livePosVal - basis18) + 1e12, "surplus strictly bounded by live profit!");
-            }
+            (uint256 activeSh, , , , , , , , , , ) = yn.users(acct);
+            (uint256 previewActive, , , ) = yn.previewUserFloor(acct);
+            assertEq(previewActive, activeSh, "previewUserFloor.activeShares always matches 100% of stored activeShares!");
+            sumActive += activeSh;
         }
+        assertEq(yn.totalActiveShares(), sumActive);
     }
 
     function invariant_shareAccountingSolvencyMultiUser() public view {
-        assertGe(susdfr.balanceOf(address(yn)), yn.totalActiveShares() + yn.claimableSurplusShares());
+        assertGe(susdfr.balanceOf(address(yn)), yn.totalActiveShares());
     }
 }
 
@@ -4020,7 +3995,6 @@ contract CorroveraYnV45FailClosedWalkTest is Test {
             makeAddr("v45Guard"),
             makeAddr("v45Comp"),
             makeAddr("v45Sylva"),
-            makeAddr("v45Treas"),
             address(usdc),
             address(usdfr),
             address(susdfr),
