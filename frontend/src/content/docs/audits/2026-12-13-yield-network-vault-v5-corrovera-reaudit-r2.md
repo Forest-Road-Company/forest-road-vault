@@ -32,13 +32,20 @@ accrual, 5-day `FRV-YN-EXEMPT-02` governance clearing custody balances and point
 keeper `checkpoint()`, and post-exemption deposit.
 
 Rebased cleanly onto `main` in PR #149 (`acfb8fecc53a059f1770483972bb3f53e5bde112`) with verified
-byte-for-byte parity on all Solidity, keeper, frontend, and build-gate files. The `/yn` frontend
-route remains OFF until Phase-1 mainnet deployment and manifest pinning.
+byte-for-byte parity on all Solidity, keeper, frontend, and build-gate files. On **13 December 2026**,
+both contracts deployed live on Ethereum mainnet (`YieldNetworkVaultMath` `0x891c...49C1` at block
+`26,622,820`, tx `0xa77f...a92a`; `YieldNetworkVault` `0xc995...DEd5` at block `26,622,821`, tx
+`0xb29c...977f`), AWS Lambda signer `frv-keeper-signer-yn-checkpoint-keeper` was updated and its KMS
+key enabled, Railway `yn-checkpoint-keeper` entered active `BOT_MODE=send`, `OperationsSafe` enabled
+compliance and depositor allowlisting (`allowlistEnabled = true`), `TreasurySafe` proposed
+`FRV-YN-EXEMPT-02` and set the initial `$100,000,000 USDC` TVL cap, and `/yn` opened live in Option A
+Phase 1 (`PR #152`, `YN_POINTS_ENABLED=false` pending Day-5 `FRV-YN-EXEMPT-02` retroactive points
+cutover on or after 18 December 2026).
 
 ## Non-blocking operational notes
 
 Corrovera recorded three non-blocking informational notes (`CRV-YN5-R2-NOTE-01` through `-03`):
-explicitly updating or unsetting Railway `YN_VAULT_ADDRESS` to `0xc995...DEd5` alongside the AWS
-Lambda signer redeploy before lifting `tvlCapUsdc > 0` (baked directly into the rollout cutover
-checklist and applied on Railway), plus two minor post-launch code hygiene cleanups in
+explicitly updating Railway `YN_VAULT_ADDRESS` to `0xc995...DEd5` alongside the AWS Lambda signer
+redeploy before lifting `tvlCapUsdc > 0` (completed and verified live in `BOT_MODE=send` ahead of
+the `$100M` cap update), plus two minor post-launch code hygiene cleanups in
 `yn-checkpoint-keeper/src/config.ts` and `BootstrapYieldNetworkLocal.mjs`.

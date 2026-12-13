@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 13 December 2026 Live Yield Network Vault v5.0 Option A Documentation & Addresses Sync (`7` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `audit-reports/README.md`, `frontend/src/app/docs/addresses/page.tsx`, `frontend/src/content/audits.ts`, `frontend/src/content/docs/{security,status}.md`, `frontend/src/content/docs/audits/2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2.md` (`7` files) | `45e8735731e3ee0717fb7f8ed2e9d327d8653991` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,126` allowlisted blobs scanned, `0` transformations). Publishes live Ethereum mainnet deployment records for Yield Network Vault v5.0 Option A (`YieldNetworkVaultMath` `0x891c...49C1` block `26,622,820`, `YieldNetworkVault` `0xc995...DEd5` block `26,622,821`, `allowlistEnabled = true`, `$100M` initial TVL cap, `yn-checkpoint-keeper` live in active send mode, `/yn` live in Phase 1 with `YN_POINTS_ENABLED=false`, and `FRV-YN-EXEMPT-02` Pending voting 14 Dec -> earliest execute 18 Dec). Private operational manuals, specs, and source hashes remain withheld (`4,518` blocked paths, `0` leaks). |
+
 ## 13 December 2026 Yield Network Vault v5.0 Option A Phase-1 Manifest Pin Sync (`tools/frontend-env-from-manifest.mjs`)
 
 | Surface | Private Source Commit | Scope & Transformation |

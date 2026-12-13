@@ -43,7 +43,12 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   7 L`), followed by **Corrovera Round-2 Re-Audit `GO`** (`0023e07c`, **`0 C / 0 H / 0 M / 0 L`**,
   **`11/11` prior findings verified CLOSED**, 5/5 ZDR model lineages 0 new actionable findings;
   merged onto `main` in PR #149 `acfb8fec`, paired with live mainnet fork tests at block
-  `26,619,800` and full end-to-end Anvil fork rehearsal at block `26,620,639`).
+  `26,619,800` and full end-to-end Anvil fork rehearsal at block `26,620,639`). Deployed LIVE on
+  Ethereum mainnet the same day (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`,
+  `YieldNetworkVault` `0xc995...DEd5` at block `26,622,821`, `allowlistEnabled = true`, `$100M`
+  initial TVL cap, `yn-checkpoint-keeper` live in active `BOT_MODE=send`) and opened live on
+  `https://forestroadvault.com/yn` in Phase 1 (`PR #152`, `YN_POINTS_ENABLED=false` pending 5-day
+  `FRV-YN-EXEMPT-02` governance execution for retroactive points cutover).
 
 ### Current Open-Finding Status (13 December 2026)
 
@@ -54,9 +59,9 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   25 November 2026 and upgraded on 6 December with batched scans and secondary RPC failover; the
   item is retained **Open** in the register pending independent Corrovera confirmation and live
   liquidation execution.
-- **Yield Network Vault v5.0 Option A:** `0` open Critical/High/Medium/Low findings following
-  Corrovera Round-2 `GO` (`0023e07c` / `acfb8fec`); earlier deployed v4.5 vault (`0xfA44...B6d7`)
-  is kept permanently dormant (`tvlCapUsdc = 0`) unused.
+- **Yield Network Vault v5.0 Option A (LIVE on Ethereum mainnet, `0xc995...DEd5`):** `0` open
+  Critical/High/Medium/Low findings following Corrovera Round-2 `GO` (`0023e07c` / `acfb8fec`);
+  earlier deployed v4.5 vault (`0xfA44...B6d7`) is kept permanently dormant (`tvlCapUsdc = 0`) unused.
 
 Raw working archives and reproduction recipes for unremediated/live mechanisms remain withheld
 under Forest Road's responsible disclosure policy ([SECURITY.md](../SECURITY.md)).

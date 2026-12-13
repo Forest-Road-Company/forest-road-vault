@@ -32,8 +32,16 @@ and `DefaultManager`), **`FRV-YN-STEP0-01`** (upgrading `sUSDfr` to `0x00Be...A3
 policy was re-pinned to the upgraded `ReserveManager` and `sUSDfr` implementations (`PR #146`), and
 **Yield Network Vault v5.0 Option A** (collar-free one-way 90-day floor with 100% upside
 pass-through) completed **Corrovera Round-2 Re-Audit `GO` (`0 C / 0 H / 0 M / 0 L`, `11/11` prior
-findings closed on `0023e07c`)** and merged onto `main` (`PR #149`, `acfb8fec`), superseding the
-permanently dormant v4.5 vault (`0xfA44...B6d7`, `tvlCapUsdc = 0`).
+findings closed on `0023e07c`)**, merged onto `main` (`PR #149`, `acfb8fec`), and **deployed LIVE on
+Ethereum mainnet on 13 December 2026** (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`,
+`YieldNetworkVault` `0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5` at block `26,622,821`, superseding
+the permanently dormant v4.5 vault `0xfA44...B6d7` at `tvlCapUsdc = 0`). The same day, the AWS KMS
+policy signer and Railway `yn-checkpoint-keeper` entered active send mode targeting `0xc995...DEd5`,
+`OperationsSafe` enabled compliance and depositor allowlisting (`allowlistEnabled = true`),
+`TreasurySafe` set the initial `$100,000,000 USDC` TVL cap and proposed `FRV-YN-EXEMPT-02`
+(`Pending`, voting opens 14 Dec `17:41:23 UTC`, earliest execution 18 Dec `17:41:24 UTC`), and
+**[/yn](/yn) opened live in Option A Phase 1** (`YN_POINTS_ENABLED=false` during the 5-day
+exemption window, with full retroactive Day-0 points credited on Phase-2 cutover).
 On 13 December (block `26,621,773`), recorded backing equaled effective claims at
 `11,306,270.272078 USDfr` with `213,420.467390 USDC` idle and `sUSDfr` at `$1.0524+`; detailed
 collateral, queue, and Morpho breakdown figures below reflect the finalized snapshot at block
@@ -43,8 +51,8 @@ collateral, queue, and Morpho breakdown figures below reflect the finalized snap
 `7,763.27 USDC` available liquidity. On **11 December 2026**, **BNB Smart Chain** opened live on
 `forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool (`0x0926...27ec`), cross-chain Buy,
 1:1 Primary Mint (re-pinned 13 Dec), 1:1 Redeem, and Morpho Blue USDT Lending active (BNB Chain
-Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base, Solana, and `/yn`
-website switches remain held OFF pending final web sign-off and YN v5.0 Option A Day-0 deployment. The
+Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base and Solana
+website switches remain held OFF pending final web sign-off. The
 [transparency dashboard](/transparency) shows protocol figures live, and the
 [deployed-addresses page](/docs/addresses) lists every contract.
 
@@ -280,6 +288,7 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 13 Dec | **`FRV-30360-01`, `FRV-YN-STEP0-01`, and `FRV-YN-EXEMPT-01` executed on Ethereum mainnet** (`06:36:35 UTC`, block `26,619,580`), activating US 30/360 linearized accrual across `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, and `DefaultManager` and upgrading `sUSDfr` (`0x00Be...A3f2`) with live `accountingIndices()`. BSC 1:1 Primary Mint re-pinned post-upgrade (`PR #146`). **Yield Network Vault v5.0 Option A deployed LIVE on Ethereum mainnet and opened on [/yn](/yn) (Phase 1):** cleared Corrovera Round-2 `GO` (`0 C / 0 H / 0 M / 0 L`, `11/11` closed on `0023e07c`), deployed `YieldNetworkVaultMath` (`0x891c...49C1`, block `26,622,820`, [`0xa77f...a92a`](https://etherscan.io/tx/0xa77fbe8d78c9609e3177c3056700d0ef0123484cabd4737bbdbce43a7263a92a)) and `YieldNetworkVault` (`0xc995...DEd5`, block `26,622,821`, [`0xb29c...977f`](https://etherscan.io/tx/0xb29ca1afed92aab59d09b3d708101580e22e0fcfbee2ea76f899c7089aea977f)), launched `yn-checkpoint-keeper` in active send mode, enabled compliance and depositor allowlisting ([`0x9ffb...d859a`](https://etherscan.io/tx/0x9ffb78e04aa6cd97bb50d1bbf84bc54fd13107b91f90170b34b4c0355a3d859a)), proposed `FRV-YN-EXEMPT-02` ([`0x0688...f7da8`](https://etherscan.io/tx/0x0688141b244fe1102b9baf6dd1e818d968d359a69eba069222b259dd1adf7da8), voting opens 14 Dec `17:41:23 UTC`, earliest execute 18 Dec `17:41:24 UTC`), set the initial `$100,000,000 USDC` TVL cap ([`0x74af...afa5`](https://etherscan.io/tx/0x74af0362c0e90aafde2a164ced88c3ba4a0d652fee44c6fa9d6012a0ec63afa5)), and enabled `/yn` in Phase 1 (`YN_POINTS_ENABLED=false` until Day-5 retroactive points cutover). |
 | 11 Dec | **BNB Smart Chain LIVE on `forestroadvault.com`:** Seeded the native BSC Curve `sUSDfr/USDT` pool (`0x0926…27ec`, `25,205.77 USDT` + `51,687.65 sUSDfr`), activated the Phase 2 BSC deployment manifest, and enabled BNB Chain Buy, Curve instant swaps, 1:1 Primary Mint, 1:1 Redeem (`BscRedeemComposer`), and Morpho Blue USDT Lending (`0x4392…de8d`; Morpho Borrowing held off pending USDT liquidity). All three 12-13 December governance proposals (`FRV-30360-01`, `FRV-YN-STEP0-01`, `FRV-YN-EXEMPT-01`) are queued on-chain. |
 | 10 Dec | **`FRV-30360-01` queued on-chain** via `FRGovernor` (`proposalEta` `2026-12-12T09:34:23Z`), while `FRV-YN-STEP0-01` and `FRV-YN-EXEMPT-01` conclude their voting windows ahead of queueing for conditional 12 December execution. Off-chain keeper gas-optimization release rolled out across Ethereum, Base, BSC, and Solana keepers (priority-fee floor calibration, quiet-gas deferral, and LayerZero rate-push cooldown hardening). |
 | 8 Dec | **Solana Native Bridge live on-chain:** `FRV-SOL-01` executed on Ethereum (`05:37 UTC`, block `26,583,510`, [`0xbd02…c96c`](https://etherscan.io/tx/0xbd02bceb24ab413b499d43423b8c3472ad666e638dccdfabdf570f9baa94c96c)) and **Solana Squads `#3`** executed at slot `478,881,445` (`05:55 UTC`), unpausing `susdfr_oft` and the three pausable Ethereum Solana composers (`SolanaCctpDepositComposer`, `SolanaCctpBuyComposer`, `SolanaRedeemComposer`, alongside non-pausable `SolanaRateSender`), executing Squads v4 Vault (`4GTK…zk4P7`) application-owner (`OftStore`/`RateState`) acceptance (separate from the 2 Dec native program loader upgrade authority move), and launching all four Solana keepers in active send mode with verified LayerZero V2 ETH-to-Solana rate pushes (`RateState` fresh at `$1.050142`). `yn-checkpoint-keeper` AWS KMS signer provisioned, funded, and wired live in watch mode ahead of conditional 12 December `YieldNetworkVault` v4.5 launch. Base, BSC, Solana, and `/yn` website switches remain OFF pending final web sign-off. |
