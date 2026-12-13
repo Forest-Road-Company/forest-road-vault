@@ -63,7 +63,12 @@ Track A and cross-chain keepers (`UNCONDITIONAL GO`, 9 Dec), and **Yield Network
 (Corrovera Round-2 **`GO`**, `0 C / 0 H / 0 M / 0 L`, `11/11` closed on `0023e07c`, 13 Dec). On
 **13 December 2026 at 06:36:35 UTC** (block `26,619,580`), timelocked proposals `FRV-30360-01`
 (Corrovera fix-check `0 C / 0 H / 0 M / 0 L`) and `FRV-YN-STEP0-01` executed on Ethereum mainnet,
-upgrading `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, `DefaultManager`, and `sUSDfr`. See
+upgrading `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, `DefaultManager`, and `sUSDfr`. Later
+the same day, **Yield Network Vault v5.0 Option A** deployed live on Ethereum mainnet
+(`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`, `YieldNetworkVault` `0xc995...DEd5`
+at block `26,622,821`, `allowlistEnabled = true`, `$100M` initial TVL cap, `yn-checkpoint-keeper`
+live in `BOT_MODE=send`) and opened live on [/yn](/yn) in Phase 1 (`YN_POINTS_ENABLED=false` pending
+5-day governance proposal `FRV-YN-EXEMPT-02`). See
 the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
 
 ## Continuous adversarial testing

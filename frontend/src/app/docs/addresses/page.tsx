@@ -35,6 +35,8 @@ const LIVE_MAINNET_INTEGRATIONS = {
   pendleSyUsdfr: "0xef10D4eD86E12B57f1fA178D3AB7BFd5cC2F97DF",
   bscOftLockbox: "0x9022D706D15273865DbF3deAa34d0DdC465524aB",
   conservativeExitImpairmentSource: "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC",
+  yieldNetworkVaultV5: "0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5",
+  yieldNetworkVaultMathV5: "0x891cEabBba99068a56c4214E0aeD3499D60e49C1",
 } as const;
 
 const CROSS_CHAIN_DEPLOYMENTS: readonly {
@@ -403,6 +405,23 @@ export default function AddressesPage() {
                   <code className="font-mono text-[12px]">SUSDfrOFTAdapter</code>). Excluded from personal wallet leaderboard ranks.
                 </span>
                 <span className="min-w-0"><AddressLink address={LIVE_MAINNET_INTEGRATIONS.bscOftLockbox} /></span>
+              </li>
+              <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
+                <span className="text-[13.5px] font-medium text-ink">Yield Network Vault v5.0 (Option A)</span>
+                <span className="text-[13px] leading-relaxed text-ink-muted">
+                  Allowlist-gated Ethereum partner wrapper served by{" "}
+                  <Link href="/yn" className="u-link text-ink">/yn</Link>{" "}
+                  (live 13 December 2026, blocks 26,622,820 and 26,622,821; $100M initial TVL cap; allowlist ON). Routes USDC into
+                  canonical sUSDfr with a one-way 90-day tiered yield floor (14% / 13% / 12% p.a. simple) funded from an isolated
+                  USDC shortfall escrow and 100% upside pass-through. Excluded from personal wallet leaderboard ranks; points mirror
+                  activates retroactively on Day 5 once governance proposal FRV-YN-EXEMPT-02 executes.
+                </span>
+                <span className="min-w-0 space-y-1">
+                  <span className="block text-[11px] uppercase tracking-[0.14em] text-ink-faint">YieldNetworkVault v5.0</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.yieldNetworkVaultV5} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">YieldNetworkVaultMath v5.0</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.yieldNetworkVaultMathV5} />
+                </span>
               </li>
             </ul>
           </section>

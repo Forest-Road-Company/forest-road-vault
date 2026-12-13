@@ -103,14 +103,14 @@ export const AUDITS: AuditReport[] = [
       "Independent Corrovera verification of all 11 prior findings from Corrovera R1 (CRV-YN5-01..06) and the independent second review (M-1, L-1, L-2, L-4, L-6), unmodified R1 Solidity/frontend PoC replay, new R2 multi-cycle stress PoCs (3/3 Solidity, 4/4 frontend), 123/123 Foundry YN unit/invariant/ACL suites (163,840 invariant calls, 0 reverts), Slither (0 genuine H/M), 612/612 contract-ui-sync, 189/189 YN/web Vitest, 59/59 yn-checkpoint-keeper, keeper-signer policy enforcement, Next.js webpack build + secret scan, and 5-lineage ZDR model panel (10/10 calls parsed, 0 new actionable findings). Explicit limit: Corrovera's local live-fork replay returned BLOCKED_TECHNICAL due to an inactive local Alchemy RPC app (HTTP 403); Forest Road independently passed YieldNetworkVaultFork.t.sol (3/3 at post-upgrade block 26,619,800) and a full live mainnet Anvil fork rehearsal (block 26,620,639).",
     archive: "audit-reports/corrovera-frv-yn-v5-reaudit-r2-0023e07c-2026-12-13/",
     summary:
-      "Verdict: GO (offline verified; 0 Critical / 0 High / 0 Medium / 0 Low open actionable findings). All 11/11 prior findings from Corrovera R1 and the independent second review are verified CLOSED, with exact CREATE2 parity (Math 0x891c...49C1, Vault 0xc995...DEd5) and only three non-blocking informational/operational notes. Merged onto main (acfb8fec) with /yn held OFF until Phase-1 mainnet deployment.",
+      "Verdict: GO (offline verified; 0 Critical / 0 High / 0 Medium / 0 Low open actionable findings). All 11/11 prior findings from Corrovera R1 and the independent second review are verified CLOSED, with exact CREATE2 parity (Math 0x891c...49C1, Vault 0xc995...DEd5) and only three non-blocking informational/operational notes. Merged onto main (PR #149 acfb8fec), deployed live on Ethereum mainnet (blocks 26,622,820-26,622,821; allowlist ON; $100M initial cap; keeper in BOT_MODE=send), and live on /yn in Option A Phase 1 (PR #152; YN_POINTS_ENABLED=false pending FRV-YN-EXEMPT-02 Day-5 retroactive points cutover).",
     findings: [
       {
         id: "CRV-YN5-R2-NOTE-01",
         severity: "Informational",
         title: "Update or unset Railway YN_VAULT_ADDRESS alongside AWS Lambda signer redeploy before lifting tvlCapUsdc",
-        disposition: "Accepted",
-        note: "Operational cutover guardrail: baked directly into the R2 rollout checklist and applied on Railway yn-checkpoint-keeper (cb4e42fb, watching 0xc995...DEd5 in BOT_MODE=watch) ahead of AWS Lambda redeploy and mainnet launch.",
+        disposition: "Remediated",
+        note: "Executed ahead of lifting tvlCapUsdc on 13 December 2026: AWS Lambda policy signer frv-keeper-signer-yn-checkpoint-keeper updated to reviewed artifact 6d5d24c8...63c4 (strictly scoped to 0xc995...DEd5), KMS key 69443a9f...257d enabled, and Railway yn-checkpoint-keeper (cb4e42fb) updated to YN_VAULT_ADDRESS=0xc995...DEd5 and verified live in BOT_MODE=send before TreasurySafe set tvlCapUsdc = $100M.",
       },
       {
         id: "CRV-YN5-R2-NOTE-02",
