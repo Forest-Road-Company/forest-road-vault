@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 14 December 2026 Live On-Chain Status Snapshot Sync (`2` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `frontend/src/content/docs/status.md` (`2` files) | `e26afc2a67b1e138b821f7bcd27d4f5017cb80b6` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,121` allowlisted blobs scanned, `0` transformations). Refreshes all body snapshots on `/docs/status` and `README.md` from 30 November / 8 December to a single pinned Ethereum mainnet block `26,627,169` (`14 December 2026, 07:57:59 UTC`): `11,280,282.11 USDfr` live supply, `11,309,565.40 USDfr` total recognized backing, `8,348,271.10 USDfr` `sUSDfr` vault assets (`74.01%` staked, `$1.052918` share price, `0.3067%` 7-day realized gain / `15.92%` simple / `17.23%` compounded), Digital Assets collateral `$15.63M` (`33.48%` LTV as of `14 Dec 01:22 UTC`), RedemptionQueue `103,879.49 sUSDfr` across `9` open / `18` completed requests (`2,562.12 USDfr` current daily cap from `153,420.47 USDC` seasoned + `60,000.00 USDC` seasoning), and live ETH/BSC Morpho market liquidity. Private `docs/operations/OPERATIONS_MANUAL.md` and source hashes remain withheld (`4,558` blocked paths, `0` leaks). |
+
 ## 14 December 2026 Corrovera Core Smart-Contract & 4-Chain Verification Brief Sync (`8` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |
