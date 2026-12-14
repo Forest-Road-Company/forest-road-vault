@@ -88,6 +88,25 @@ export type AuditReport = {
 /** Newest first. This is the order the register renders. */
 export const AUDITS: AuditReport[] = [
   {
+    slug: "2026-12-14-core-verification-brief-corrovera",
+    file: "audits/2026-12-14-core-verification-brief-corrovera.md",
+    title: "Corrovera core smart-contract & 4-chain verification brief (14 December 2026)",
+    eyebrow: "External review",
+    date: "2026-12-14",
+    dateLabel: "14 December 2026",
+    external: true,
+    baseline:
+      "Live Ethereum V2 core (ee9b228a LMV Stage 2 + b3cfcc99 US 30/360) and YieldNetworkVault v5.0 Option A (0023e07c / acfb8fec) verified at repository baseline cb72a904 / 2e8aa18e; pinned read-only blocks ETH 26,626,505 / 26,626,633 / 26,626,822, Base 70,187,312, BSC 139,245,651, Solana slot 481,301,018",
+    scope:
+      "Public production edition scoped strictly to deployed live protocol contracts: Ethereum Mainnet core accounting and solvency (USDfr, sUSDfr impl 0x00Be...A3f2, MintRedeemController, ReserveManager, RedemptionQueue, SUSDfrExitValueOracle, ComplianceRegistry, WaterfallEngine, DefaultManager, sGROVE, ForestRoadTimelock 48h), YieldNetworkVault v5.0 (0xc995...DEd5) + YieldNetworkVaultMath (0x891c...49C1), and the 4-chain LayerZero v2 OFT bridge (Ethereum lockbox 0x9022...24aB, Base, BSC, and Solana upgrade-authority checks). Explicitly excludes live multisig/key-management configuration, off-chain keepers/web/mobile infrastructure, and external credit/counterparty risks.",
+    method:
+      "AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY: deterministic Foundry stateful invariant execution (41 clean invariants + 15 ACL/queue regression tests across 1,376,256 calls, 0 reverts), live pinned Ethereum mainnet fork stateful invariant testing at block 26,626,822 (2,048 randomized calls across 686 direct USDC donations and 1,362 live Uniswap v4 sUSDfr/USDC swaps, 0 reverts), and read-only 4-chain runtime bytecode, timelock, deployer-privilege, and 0-wei supply conservation verification (0 live writes). Not a substitute for an independent human security audit.",
+    archive: "audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md",
+    summary:
+      "0 Critical / 0 High / 0 Medium smart-contract accounting or principal-loss defects across the live production core and 4-chain bridge scope. Verified 42/42 stateful invariants plus 15 ACL/queue regression tests (1,378,304 total calls including 2,048 live Ethereum mainnet fork calls at block 26,626,822, 0 reverts), exact 0-wei 4-chain sUSDfr bridge supply conservation (100,787.172802 sUSDfr), 17/17 runtime bytecode parity, live 48h Ethereum / 5-day Solana timelocks, and 0/4 deployer admin roles. Public production brief published directly in the public repository.",
+    findings: [],
+  },
+  {
     slug: "2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2",
     file: "audits/2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2.md",
     title: "Corrovera Round-2 re-audit of Yield Network Vault v5.0 Option A (0023e07c)",

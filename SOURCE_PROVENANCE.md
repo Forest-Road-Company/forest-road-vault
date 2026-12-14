@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 14 December 2026 Corrovera Core Smart-Contract & 4-Chain Verification Brief Sync (`8` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `audit-reports/README.md`, `audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`, `frontend/src/components/site/AuditFindings.tsx`, `frontend/src/content/audits.ts`, `frontend/src/content/docs/{security,status}.md`, `frontend/src/content/docs/audits/2026-12-14-core-verification-brief-corrovera.md` (`8` files) | `544c51abad0ff5144b1c5792b86c3bbd09c557a7` | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,121` allowlisted blobs scanned, `0` transformations). Publishes the owner-approved 14 December 2026 Corrovera Core Smart-Contract & 4-Chain Verification Brief (Public Production Edition) directly in `audit-reports/` and registers it on `/docs/audit/2026-12-14-core-verification-brief-corrovera` (`0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regression tests across `1,378,304` calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822` with `0` reverts, exact `0`-wei 4-chain `sUSDfr` bridge conservation at `100,787.172802 sUSDfr`, `17/17` runtime bytecode parity, `48h` Ethereum / `5-day` Solana timelocks, and `0/4` deployer admin roles). Internal drafts, private operational manuals, and withheld pre-launch modules remain blocked (`4,558` blocked paths, `0` leaks). |
+
 ## 13 December 2026 Live Yield Network Vault v5.0 Option A Documentation & Addresses Sync (`7` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

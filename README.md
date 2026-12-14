@@ -71,7 +71,13 @@ source for review scope, material findings and current dispositions, spanning:
   `UNCONDITIONAL GO` + `yn-checkpoint-keeper` closure (`2026-12-09`), and **Yield Network Vault
   v5.0 Option A** Corrovera Round-1 (`CONDITIONAL GO`, `0C/0H/3M/3L`) + independent second review +
   **Corrovera Round-2 `GO`** (`2026-12-13`, **`0C/0H/0M/0L`**, **`11/11` closed** on `0023e07c`,
-  merged in PR #149 `acfb8fec`).
+  merged in PR #149 `acfb8fec`), and the **Corrovera Core Smart-Contract & 4-Chain Verification
+  Brief (Public Production Edition)** (`2026-12-14`,
+  [`audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md),
+  `0C/0H/0M` across live production contracts, `42` stateful invariants + `15` ACL/queue tests /
+  `1,378,304` calls including `2,048` live Ethereum fork calls at block `26,626,822` with `0`
+  reverts, exact `0`-wei 4-chain `sUSDfr` conservation across Ethereum, Base, BSC, and Solana,
+  `17/17` runtime bytecode parity, and `0/4` deployer roles).
 
 Evidence reduces risk; it does not prove that contracts, governance, custody, keepers, signers or
 loan facts cannot fail. Material open items and retained limits include:
