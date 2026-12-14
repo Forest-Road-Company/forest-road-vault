@@ -12,17 +12,17 @@ real-world payments.
 > **Regulatory notice (Directive 6):** Nothing in this repository is a securities-law
 > representation or an offer to sell any instrument; token characterization is a matter for counsel.
 
-## Current deployment status (13 December 2026)
+## Current deployment status (14 December 2026)
 
 **Ethereum V2 is live on mainnet** (deployed block `26,006,832`, September 2026; **LMV Stage 2
 executed 6 December 2026** at block `26,569,101`; **`FRV-30360-01` US 30/360 and `FRV-YN-STEP0-01`
 executed 13 December 2026** at block `26,619,580`) with continuous cash and PIK interest accrual
 active from genesis and bootstrap administration surrendered to timelocked governance.
 
-| Surface | Status (13 December 2026) |
+| Surface | Status (14 December 2026) |
 | --- | --- |
-| **Ethereum V2 core** | Live on mainnet: 15 active performing facilities (16 originated; Digital Assets Facility #1 `20 USDfr` repaid in full 7 Dec; at block `26,621,773` on 13 Dec recorded backing equaled effective claims at `11,306,270.272078 USDfr`, idle `213,420.467390 USDC`, `sUSDfr` share price `$1.0524+`, `0.00%` net default rate). |
-| **Morpho Blue market** | Live USDC/sUSDfr market (`https://forestroadvault.com/markets`, lending/borrowing/Treasury switches ON; `50,009.87 USDC` lent, `7,763.27 USDC` available liquidity on 30 Nov). |
+| **Ethereum V2 core** | Live on mainnet: 15 active performing facilities (16 originated; Digital Assets Facility #1 `20 USDfr` repaid in full 7 Dec; at block `26,627,169` on 14 Dec `USDfr` supply was `11,280,282.11 USDfr`, total recognized backing `11,309,565.40 USDfr`, idle `213,420.47 USDC`, `sUSDfr` vault assets `$8,348,271.10` at share price `$1.052918`, `0.00%` net default rate). |
+| **Morpho Blue market** | Live USDC/sUSDfr market (`https://forestroadvault.com/markets`, lending/borrowing/Treasury switches ON; `50,009.87 USDC` supplied, `42,246.59 USDC` borrowed, `7,763.27 USDC` available liquidity on 14 Dec). |
 | **Uniswap v4 & Pendle** | Live `USDfr/USDC` and `sUSDfr/USDC` Uniswap v4 pools plus Pendle SY wrappers (`SY-sUSDfr`, `SY-USDfr`). |
 | **Base Mainnet stack** | `FRV-BASE-01` executed 29 Nov (`0x54f5...c94d`), `FRV-BASE-02` Part 2 (`3.0M` compose gas) executed 6 Dec (`0xb91c...c43c`, Base block `66,725,330`), and `FRV-BASE-02` Part 1 (`300k` ETH-to-Base rate gas) executed 7 Dec (`0x30c0...75e6`, Ethereum block `26,576,462`); Base `SUSDfrOFT`, rate feed, Curve StableSwap-NG pool (`0xe2E0...D240`), Morpho Blue 86% market (`0xfd1b...826e`), and all 3 Base keepers are live on chain. All Base frontend switches remain OFF pending final web sign-off. |
 | **BNB Smart Chain** | **LIVE on `forestroadvault.com` (11 December 2026, re-pinned 13 December 2026):** Phase 1 LayerZero `SUSDfrOFT` token bridge (`SUSDfrOFTAdapter` <-> `SUSDfrOFT`, `ADR-0045`), Phase 2 `BscRedeemComposer` (`0x3bbe...530C`, unpaused 7 Dec via `FRV-BSC-REDEEM-01`), seeded Curve `sUSDfr/USDT` pool (`0x0926...27ec`, `25.2k USDT` + `51.7k sUSDfr`), Morpho Blue 86% market (`0x4392...de8d`), and all 3 BSC keepers + `bsc-watch` are live; Buy, Curve, 1:1 Primary Mint (re-pinned post-upgrade on 13 Dec via PR #146), 1:1 Redeem, and Morpho Lending are ON on `forestroadvault.com` (Morpho Borrowing held OFF pending USDT seed and liquidation float). The separate BSC credit protocol (`ADR-0037`) is **not deployed** on BSC mainnet. |

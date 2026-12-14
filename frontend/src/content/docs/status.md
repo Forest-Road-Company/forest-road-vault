@@ -42,19 +42,20 @@ policy signer and Railway `yn-checkpoint-keeper` entered active send mode target
 (`Pending`, voting opens 14 Dec `17:41:23 UTC`, earliest execution 18 Dec `17:41:24 UTC`), and
 **[/yn](/yn) opened live in Option A Phase 1** (`YN_POINTS_ENABLED=false` during the 5-day
 exemption window, with full retroactive Day-0 points credited on Phase-2 cutover).
-On 13 December (block `26,621,773`), recorded backing equaled effective claims at
-`11,306,270.272078 USDfr` with `213,420.467390 USDC` idle and `sUSDfr` at `$1.0524+`; detailed
-collateral, queue, and Morpho breakdown figures below reflect the finalized snapshot at block
-26,530,474 (20:25 UTC, 30 November 2026, updated for Facility #1's full repayment on 7 December):
-`11,198,150 USDfr` supply, USD 37.88 million Gross Collateral & Reserves (`343.22%` of loans),
-`0.00%` net default rate, and the Morpho USDC/sUSDfr market live with `50,009.87 USDC` lent and
-`7,763.27 USDC` available liquidity. On **11 December 2026**, **BNB Smart Chain** opened live on
-`forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool (`0x0926...27ec`), cross-chain Buy,
-1:1 Primary Mint (re-pinned 13 Dec), 1:1 Redeem, and Morpho Blue USDT Lending active (BNB Chain
-Morpho Borrowing remains held OFF pending borrower/liquidation liquidity). Base and Solana
-website switches remain held OFF pending final web sign-off. The
-[transparency dashboard](/transparency) shows protocol figures live, and the
-[deployed-addresses page](/docs/addresses) lists every contract.
+All protocol, loan-book, collateral, queue, and Morpho figures below reflect a single pinned
+Ethereum mainnet snapshot at **block `26,627,169` (`07:57:59 UTC`, 14 December 2026)**:
+`11,280,282.11 USDfr` live minted supply, `11,309,565.40 USDfr` total recognized backing
+(`11,096,144.93 USDfr` deployed credit face plus `213,420.47 USDC` idle reserve),
+`8,348,271.10 USDfr` in `sUSDfr` vault assets (`$1.052918` share price), USD 37.03 million Gross
+Collateral & Reserves (`333.73%` of loans), `0.00%` net default rate, and the Ethereum Morpho
+USDC/sUSDfr market live with `50,009.87 USDC` supplied (`42,246.59 USDC` borrowed,
+`7,763.27 USDC` available liquidity). On **11 December 2026**, **BNB Smart Chain** opened live on
+`forestroadvault.com` with the seeded Curve `sUSDfr/USDT` pool (`0x0926...27ec`,
+`25,205.77 USDT` + `51,687.65 sUSDfr`), cross-chain Buy, 1:1 Primary Mint (re-pinned 13 Dec),
+1:1 Redeem, and Morpho Blue USDT Lending active (BNB Chain Morpho Borrowing remains held OFF
+pending borrower/liquidation liquidity). Base and Solana website switches remain held OFF pending
+final web sign-off. The [transparency dashboard](/transparency) shows protocol figures live, and
+the [deployed-addresses page](/docs/addresses) lists every contract.
 
 Minting USDfr and redeeming it directly for USDC require a KYC-verified address. Holding,
 transferring and staking are open to any wallet that is not sanctions- or jurisdiction-blocked.
@@ -64,25 +65,20 @@ transferring and staking are open to any wallet that is not sanctions- or jurisd
 Fifteen active facilities (16 originated; Digital Assets pilot Facility #1 of `20 USDfr` principal
 and `0.527730 USDfr` accrued interest, `20.527730 USDfr` total face, was repaid in full on 7
 December 2026) remain outstanding. Three distinct principal/balance bases are reported separately
-so portfolio tables reconcile without ambiguity:
+so portfolio tables reconcile without ambiguity at **block `26,627,169` (`14 December 2026, 07:57:59 UTC`)**:
 
-- **30 November snapshot (block `26,530,474`), adjusted for Facility #1's 7 December full payoff:**
-  `10,833,422 USDfr` live contractual principal (incl. 30 Sep capitalized PIK) and `11,037,049 USDfr`
-  deployed credit face incl. accrued interest after deducting Facility #1's full `20.527730 USDfr`
-  repaid face (`11,037,050 USDfr` if deducting only its `20 USDfr` principal).
-- **8 December cutoff snapshot (block `26,584,271`):**
-  (1) **Cumulative original funded principal:** `10,826,596.91 USDfr`;
-  (2) **Live contractual principal (incl. capitalized PIK on loans 2, 4, 6, 8, 10 minus repaid Facility #1):** `10,833,421.53 USDfr`;
-  (3) **Deployed credit face (incl. uncapitalized accrued interest):** `11,069,917.25 USDfr` (`+236,495.72 USDfr` above live contractual principal, `+243,320.34 USDfr` above cumulative original funded principal).
+1. **Cumulative original funded principal (all 16 originated facilities):** `10,826,596.91 USDfr`;
+2. **Live contractual principal (incl. 30 Sep capitalized PIK on loans 2, 4, 6, 8, 10 minus repaid Facility #1):** `10,833,421.53 USDfr`;
+3. **Deployed credit face (incl. uncapitalized accrued interest):** `11,096,144.93 USDfr` (`+262,723.40 USDfr` above live contractual principal, `+269,548.02 USDfr` above cumulative original funded principal).
 
 All active facilities are performing, every payment due so far has been made (including the first
 quarterly Renewables payment date on 30 September and Facility #1's full payoff on 7 December), and
 past-due exposure is zero.
 
-| Sector | Facilities | Live contractual principal (incl. capitalized PIK, 30 Nov adj.) | Deployed credit face (incl. uncapitalized accrued interest, 30 Nov adj.) | Rate | Loan-to-value | Next payment | Maturity |
+| Sector | Facilities | Live contractual principal (incl. capitalized PIK, 14 Dec) | Deployed credit face (incl. uncapitalized accrued interest, 14 Dec) | Rate | Loan-to-value | Next payment | Maturity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Renewables | 12: five USD 1m tranches to one borrower (each booked as a cash leg and a PIK leg, with 30 Sep PIK interest capitalized), one USD 176,577 mixed cash+PIK facility (9.00% cash / 7.75% PIK), and one USD 500,000 mixed cash+PIK facility (related party, 6.00% cash / 9.00% PIK, funded 30 Nov) | 5,683,422 | 5,828,635 | 16.60% blended fixed (16.75% on USD 5.18m; 15.00% on USD 0.50m) | 55% on USD 5.18m; 4.25% on USD 0.50m | 31 Dec 2026 (30 Sep paid), then every 92 days (first cash interest on mixed facility 16 due 30 Jan 2027) | 30 Nov 2028 (USD 0.50m) and 29 May 2029 (USD 5.18m) |
-| Digital Assets (related party) | 3 active (4 originated; USD 20 pilot Facility #1 repaid in full 7 Dec): USD 2.4m, USD 2.0m and USD 0.75m cash-pay facilities | 5,150,000 | 5,208,414 | 12.5% fixed | 31.58%: collateral valued at USD 16.49m on 30 Nov (01:58 UTC) | 24 Jan, 26 Jan and 2 Feb 2027 (USD 5.15m tranches), then every 90 days | 26 Oct to 4 Nov 2027 |
+| Renewables | 12: five USD 1m tranches to one borrower (each booked as a cash leg and a PIK leg, with 30 Sep PIK interest capitalized), one USD 176,577 mixed cash+PIK facility (9.00% cash / 7.75% PIK), and one USD 500,000 mixed cash+PIK facility (related party, 6.00% cash / 9.00% PIK, funded 30 Nov) | 5,683,422 | 5,863,955 | 16.60% blended fixed (16.75% on USD 5.18m; 15.00% on USD 0.50m) | 55% on USD 5.18m; 4.25% on USD 0.50m | 31 Dec 2026 (30 Sep paid), then every 92 days (first cash interest on mixed facility 16 due 30 Jan 2027) | 30 Nov 2028 (USD 0.50m) and 29 May 2029 (USD 5.18m) |
+| Digital Assets (related party) | 3 active (4 originated; USD 20 pilot Facility #1 repaid in full 7 Dec): USD 2.4m, USD 2.0m and USD 0.75m cash-pay facilities | 5,150,000 | 5,232,190 | 12.5% fixed | 33.48%: collateral valued at USD 15.63m on 14 Dec (01:22 UTC) | 24 Jan, 26 Jan and 2 Feb 2027 (USD 5.15m tranches), then every 90 days | 26 Oct to 4 Nov 2027 |
 
 **Concentration denominator (admission floor vs. actual book).** On-chain admission checks in
 `CollateralRegistry` measure concentration against `max(totalBookExposure, USD 100 million bootstrap floor)`.
@@ -91,9 +87,9 @@ The global per-borrower default limit is 15% (`USD 15 million` at floor). Govern
 [`0x5ff3…5f7c`](https://etherscan.io/tx/0x5ff34e9f50e3b0c016845104c6da87ad77caca50d6e0cf506669a42d7c8c5f7c))
 set 35% (`USD 35 million` at floor) borrower-limit overrides for the two existing borrowers and
 lifted Digital Assets class concentration from 20% to 35%. Divided by **actual outstanding book**
-at block `26,584,271` (`$11.07M`), Renewables accounts for `52.83%` and Digital Assets for `47.16%`
+at block `26,627,169` (`$11.10M`), Renewables accounts for `52.85%` and Digital Assets for `47.15%`
 of the live book (above the 35% class parameters), whereas against the `$100M` admission-floor
-denominator enforced on-chain those classes stand at `5.85%` and `5.22%`, leaving substantial
+denominator enforced on-chain those classes stand at `5.86%` and `5.23%`, leaving substantial
 admission headroom under the configured 35% caps.
 
 **Related party.** The digital-assets sector lends to Forest Road's own trading subsidiary, and
@@ -106,24 +102,27 @@ profitably while staying liquid.
 
 Digital-asset collateral is valued daily with 2-of-n attester signatures. Healthy daily marks are
 screened off-chain against LTV thresholds and submitted directly to `AttestationOracle.attest()`
-(which records the signed valuation without running on-chain LTV threshold checks; all 31
-confirmed valuations across December blocks `26,533,872`–`26,584,271` were submitted via direct
-`AttestationOracle.attest()`). When a mark breaches the class's margin-call (`82.5%` LTV under
-executed `FRV-010`) or liquidation (`90%` under `FRV-010`) threshold (or cures an open margin
-call), keepers relay the signed valuation through the separate `MtmAtomicExecutor.execute()`
+(which records the signed valuation without running on-chain LTV threshold checks; daily healthy
+valuations continue to settle through direct `AttestationOracle.attest()`, most recently attested
+on **14 December 2026 at `01:22:12 UTC`**). When a mark breaches the class's margin-call (`82.5%`
+LTV under executed `FRV-010`) or liquidation (`90%` under `FRV-010`) threshold (or cures an open
+margin call), keepers relay the signed valuation through the separate `MtmAtomicExecutor.execute()`
 route, which attests the mark and executes liquidation, margin call, or cure atomically in the
 same transaction (and intentionally reverts on a healthy mark with no open call). New lending in
-the class may start at no more than 75% loan-to-value. On 30 November (01:58 UTC), attested
-collateral across the four Digital Assets facilities stood at USD 16,489,259 against USD 5,208,435
-of principal and accrued interest (`31.58%` loan-to-value). Any amount lent to these facilities is
-no longer idle cash, so until it is repaid it lowers the daily exit capacity described under Exits.
+the class may start at no more than 75% loan-to-value. On **14 December 2026 (`01:22:12 UTC`)**,
+attested collateral across the three active Digital Assets facilities stood at **USD 15,628,374**
+against **USD 5,232,190** of principal and accrued interest (**`33.48%` loan-to-value**). Any
+amount lent to these facilities is no longer idle cash, so until it is repaid it lowers the daily
+exit capacity described under Exits.
 
 ## Where the yield comes from
 
-The sUSDfr exchange rate rose from 1.043584 to 1.046707 USDfr in the seven days to 30 November
-(blocks 26,480,074 to 26,530,474), a 0.30% gain (`0.2992%`). That is about 15.6% a year simple
-(`15.60%`), or 16.9% compounded (`16.86%`). Both the Morpho sUSDfr/USDC market oracle and Pendle
-SY track this same exchange rate (`1.046707`), and Pendle shows this realized rate as the
+The sUSDfr exchange rate rose from `1.049699` to `1.052918` USDfr over the seven days to
+**14 December 2026** (blocks `26,576,769` to `26,627,169`, `7.031` elapsed days), a `0.31%` gain
+(`0.3067%`). That is about `15.9%` a year simple (`15.92%`), or `17.2%` compounded (`17.23%`),
+consistent with the live continuous-accrual rate on `/api/yield` (`17.10%` gross senior APY /
+`15.39%` net senior APY as of 14 December). Both the Morpho sUSDfr/USDC market oracle and Pendle
+SY track this same exchange rate (`1.052918`), and Pendle shows this realized rate as the
 underlying APY. It is a past rate, not a forecast, and it excludes any value from the points
 program.
 
@@ -133,16 +132,17 @@ Three things set it:
    contractual principal (`16.60%` blended on `USD 5,683,422` of Renewables contractual principal
    and `12.50%` on `USD 5,150,000` of Digital Assets contractual principal = `14.64886%`, truncated
    to whole basis points as `14.64%` on-chain; weighting instead by deployed credit face incl.
-   accrued interest of `USD 5.83m` / `USD 5.21m` would give `~14.67%`), alongside `USD 203,400` of
-   idle USDC reserve (`USD 11.24` million total backing). Contractual coupon figures are nominal
-   annualized projections before protocol and vault fees, not guaranteed or realized cash returns.
-2. 71.3% (`71.29%`) of USDfr is staked (`7,982,693` of `11,198,150 USDfr`). Unstaked USDfr earns
-   nothing, so sUSDfr holders receive the interest on the whole USD 11.04 million loan book, about
-   1.38 times their own capital.
+   accrued interest of `USD 5.86m` / `USD 5.23m` gives `~14.67%`), alongside `USD 213,420` of
+   idle USDC reserve (`USD 11.31` million total recognized backing). Contractual coupon figures
+   are nominal annualized projections before protocol and vault fees, not guaranteed or realized
+   cash returns.
+2. `74.0%` (`74.01%`) of minted USDfr is staked (`8,348,271` of `11,280,282 USDfr`). Unstaked
+   USDfr earns nothing, so sUSDfr holders receive the interest on the whole `USD 11.10` million
+   loan book, about `1.33` times their own capital.
 3. A 10% protocol fee on interest and a 10% performance fee on vault gains above the high-water
    mark come out first.
 
-The rate moves with each of these. With all USDfr staked, the same book would produce about 11.6%
+The rate moves with each of these. With all USDfr staked, the same book would produce about `11.4%`
 simple. The leverage works the same way on losses: a credit loss beyond the protection layers
 below falls on sUSDfr holders alone.
 
@@ -162,16 +162,16 @@ on the shared sGROVE coverage reserve, and only then on sUSDfr holders. By contr
 custody incidents (`CuratorModule.absorbGlobalLoss`) and impaired direct USDfr-to-USDC exit draws
 can draw globally across all curator classes rather than being confined to one class.
 
-| Layer | Capital (block `26,584,271` / 30 Nov) | Requirement & target | How it works |
+| Layer | Capital (14 Dec, block `26,627,169`) | Requirement & target | How it works |
 | --- | --- | --- | --- |
-| 1. Curator first-loss, posted by Forest Road | Class 2 Renewables: `500,000.00 USDfr`; Class 5 Digital Assets: `1.00 USDfr` (Classes 1, 3, 4: `0 USDfr`) | Renewables: `5,848,279 USDfr` required / `10,000,000 USDfr` target (`0` headroom); Digital Assets: `5,221,638 USDfr` required / `10,000,000 USDfr` target (`0` headroom) | Absorbs ordinary facility credit losses in its own class only; reserve custody incidents (`absorbGlobalLoss`) and impaired direct exits can draw globally across classes |
+| 1. Curator first-loss, posted by Forest Road | Class 2 Renewables: `500,000.00 USDfr`; Class 5 Digital Assets: `1.00 USDfr` (Classes 1, 3, 4: `0 USDfr`) | Renewables: `5,863,955 USDfr` required / `10,000,000 USDfr` target (`0` headroom); Digital Assets: `5,232,190 USDfr` required / `10,000,000 USDfr` target (`0` headroom) | Absorbs ordinary facility credit losses in its own class only; reserve custody incidents (`absorbGlobalLoss`) and impaired direct exits can draw globally across classes |
 | 2. sGROVE coverage reserve | `10,000 USDfr` | Shared across all classes | Shared by every class; a single loss can use all of it |
-| 3. sUSDfr holders | `7,982,693 USDfr` of vault assets (30 Nov; `$8,050,249.04` on 8 Dec) | Residual senior absorber | Bears every loss the first two layers do not cover, bounded by vested `sUSDfr.totalAssets()` |
+| 3. sUSDfr holders | `8,348,271 USDfr` of vault assets | Residual senior absorber | Bears every loss the first two layers do not cover, bounded by vested `sUSDfr.totalAssets()` |
 
 In Renewables, Forest Road's own first-loss capital equals 8.8% of current principal (`500,000`
 USDfr against `5,683,422` USDfr), at least an order of magnitude more than the default rate we
 expect on these facilities. Digital Assets relies mainly on its daily-attested liquid collateral,
-described above (`31.58%` current loan-to-value), rather than its `1.00 USDfr` class pool.
+described above (`33.48%` current loan-to-value), rather than its `1.00 USDfr` class pool.
 
 **Vested-loss ceiling.** If a realized credit loss exceeds curator capital, sGROVE coverage, and
 the vault's vested `sUSDfr.totalAssets()`, `DefaultManager.realizeLoss` reverts rather than
@@ -194,25 +194,28 @@ USDfr to **USDC** through `MintRedeemController.redeem` is a separate, KYC-gated
   `requestedAt`, and applied dynamically to already-irrevocable pending requests) and cannot be cancelled.
 - After the hold, requests fill strictly first in, first out in **USDfr**.
 - Settlement can distribute at most **1.67% of settlement-qualified idle USDC**
-  (`ReserveManager.settlementLiquidity()`) in each one-day window: `3,397 USDfr` on 30 November,
-  from `203,400 USDC` of seasoned idle reserves. Separately from the request hold above, newly
+  (`ReserveManager.settlementLiquidity()`) in each one-day window: **`2,562.12 USDfr`** on
+  **14 December 2026**, from **`153,420.47 USDC`** of seasoned idle reserves (out of
+  `213,420.47 USDC` total idle reserves, with `60,000.00 USDC` of recent primary mint inflows
+  currently in its 21-day seasoning window). Separately from the request hold above, newly
   deposited primary USDC seasons for **21 days** before entering `settlementLiquidity()`, whereas
   verified borrower servicing receipts qualify immediately.
 - Each request is priced in USDfr at the conservative share value when it settles, not when it is made.
 
-On 30 November, 8,843.15 sUSDfr was queued across seven open requests (`15` earlier requests have
-already completed).
+On **14 December 2026** (block `26,627,169`), **`103,879.49 sUSDfr`** was queued across **9 open
+requests** (`18` earlier requests have already completed out of `27` total requests submitted).
 
 Because the daily cap is `1.67%` of remaining settlement-qualified idle reserves, each day's
 allowance decays multiplicatively (`remaining_t = remaining_0 × (1 - 0.0167)^t`) rather than
-stopping abruptly at day 60. Assuming all `203,400 USDC` is seasoned and every daily USDfr payout
-is subsequently redeemed for USDC with no new cash inflows, cumulative 60-day settlements reach
-`~129,352 USDfr` (`63.6%`), leaving `~74,047.99 USDC` idle after day 60 and a day-61 settlement
-budget of `~1,236.60 USDfr` (`1.67% × 74,047.99`). Larger exits therefore depend on new cash
-inflows: deposits, scheduled coupons (starting 31 December 2026 and late January / early February
-2027), and principal repayments (with final Renewables maturity in May 2029). Direct
-USDfr-to-USDC redemption by KYC-verified holders is instant but draws on the same idle USDC
-reserve.
+stopping abruptly at day 60. Once all `213,420.47 USDC` of current idle reserves is seasoned,
+assuming every daily USDfr payout is redeemed for USDC with no new cash inflows, cumulative 60-day
+settlements reach `~135,725 USDfr` (`63.6%`), leaving `~77,696 USDC` idle after day 60 and a
+day-61 settlement budget of `~1,297.52 USDfr` (`1.67% × 77,695.96`; from the currently seasoned
+`153,420.47 USDC` alone, 60-day cumulative settlements are `~97,568 USDfr`). Larger exits
+therefore depend on new cash inflows: deposits, scheduled coupons (starting 31 December 2026 and
+late January / early February 2027), and principal repayments (with final Renewables maturity in
+May 2029). Direct USDfr-to-USDC redemption by KYC-verified holders is instant but draws on the
+same idle USDC reserve.
 
 In a large exit, waits would run to months. The queue exists so that no holder can force a fire
 sale or overtake another.
@@ -225,9 +228,10 @@ market price, which can differ from par or the vault's exchange rate:
 
 Forest Road intends to keep USDfr as liquid as is feasible while still earning a high rate for
 sUSDfr holders. Separately, [/markets](/markets) hosts both the live Ethereum Morpho Blue
-USDC/sUSDfr market (`50,009.87 USDC` total supplied and `7,763.27 USDC` available liquidity on
-30 November 2026) and the live BNB Smart Chain Morpho Blue USDT/sUSDfr market
-(`0x4392…de8d`, USDT lending live since 11 December 2026; borrowing held off pending liquidity).
+USDC/sUSDfr market (`50,009.87 USDC` total supplied, `42,246.59 USDC` borrowed, and
+`7,763.27 USDC` available liquidity on 14 December 2026) and the live BNB Smart Chain Morpho Blue
+USDT/sUSDfr market (`0x4392…de8d`, USDT lending live since 11 December 2026 with `0.00 USDT`
+supplied/borrowed; borrowing held off pending liquidity).
 
 ## Security findings in the deployed contracts
 
