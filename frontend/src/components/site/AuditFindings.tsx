@@ -92,6 +92,14 @@ function renderInlineCode(text: string) {
 }
 
 export function AuditFindingsList({ findings }: { findings: AuditFinding[] }) {
+  if (findings.length === 0) {
+    return (
+      <p className="mt-4 text-[14px] leading-relaxed text-ink-muted">
+        No smart-contract accounting or principal-loss findings were identified within the
+        in-scope verification boundary.
+      </p>
+    );
+  }
   return (
     <ul className="mt-6 space-y-3">
       {findings.map((f) => (

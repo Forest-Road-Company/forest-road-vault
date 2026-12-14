@@ -1,8 +1,13 @@
 # Published Audit Reports
 
-This directory holds the two historical **August 2026 Ethereum V1** external review PDFs published
-by explicit Forest Road owner carve-out for counterparty diligence:
+This directory holds the Forest Road owner-approved public assurance artifacts:
 
+- [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md):
+  Corrovera Automated Security & Formal Verification Suite core smart-contract and 4-chain
+  verification brief (Public Production Edition, 14 December 2026; `0 C / 0 H / 0 M`, `42`
+  invariants + `15` ACL/queue tests across `1,378,304` stateful calls including `2,048` live
+  Ethereum mainnet fork calls at block `26,626,822` with `0` reverts, exact `0`-wei 4-chain bridge
+  supply conservation).
 - `corrovera-mainnet-v1-full-audit-20260816.pdf`: Corrovera Security review of the retired
   Ethereum V1 deployment (16 August 2026).
 - `cantina-managed-review-20260827.pdf`: Cantina Managed review of the supply gateway (27 August
@@ -50,7 +55,19 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   `https://forestroadvault.com/yn` in Phase 1 (`PR #152`, `YN_POINTS_ENABLED=false` pending 5-day
   `FRV-YN-EXEMPT-02` governance execution for retroactive points cutover).
 
-### Current Open-Finding Status (13 December 2026)
+- **14 December 2026:** **Corrovera Core Smart-Contract & 4-Chain Verification Brief (Public
+  Production Edition)** published at
+  [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md)
+  and indexed on the live **[Audit Register](https://forestroadvault.com/docs/audit/2026-12-14-core-verification-brief-corrovera)**
+  (`AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY`): `0 C / 0 H / 0 M` across live
+  production Ethereum V2 core, `YieldNetworkVault v5.0`, `sGROVE` governance, and 4-chain LayerZero
+  v2 OFT bridge surfaces; `42` stateful invariants + `15` ACL/queue regression tests (`1,378,304`
+  total calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822`, `0`
+  reverts); exact `0`-wei 4-chain `sUSDfr` bridge conservation (`100,787.172802 sUSDfr` across
+  Ethereum, Base, BSC, and Solana); `17/17` runtime bytecode parity; `48h` Ethereum / `5-day`
+  Solana timelocks; and `0/4` deployer admin roles.
+
+### Current Open-Finding Status (14 December 2026)
 
 - **`LMV-09`, `LMV-14`, and `LMV-18`:** Remediated on live Ethereum mainnet proxies via Stage 2 on
   6 December 2026 (block `26,569,101`, tx `0xdd4b...00f3`).

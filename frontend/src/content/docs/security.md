@@ -42,7 +42,7 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 13 December 2026).** Commit `ee9b228a`
+**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 14 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-14`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
@@ -68,8 +68,14 @@ the same day, **Yield Network Vault v5.0 Option A** deployed live on Ethereum ma
 (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`, `YieldNetworkVault` `0xc995...DEd5`
 at block `26,622,821`, `allowlistEnabled = true`, `$100M` initial TVL cap, `yn-checkpoint-keeper`
 live in `BOT_MODE=send`) and opened live on [/yn](/yn) in Phase 1 (`YN_POINTS_ENABLED=false` pending
-5-day governance proposal `FRV-YN-EXEMPT-02`). See
-the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
+5-day governance proposal `FRV-YN-EXEMPT-02`). On **14 December 2026**, Corrovera completed an
+automated core smart-contract and 4-chain live verification campaign across deployed production
+contracts (`0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regression tests across
+`1,378,304` calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822` with
+`0` reverts, exact `0`-wei 4-chain `sUSDfr` bridge supply conservation at `100,787.172802 sUSDfr`,
+`17/17` runtime bytecode parity, and `0/4` deployer admin roles; published as the
+[14 December 2026 Verification Brief](/docs/audit/2026-12-14-core-verification-brief-corrovera)).
+See the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
 
 ## Continuous adversarial testing
 
