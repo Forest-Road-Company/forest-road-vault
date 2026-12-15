@@ -503,7 +503,26 @@ export function createBaseEthRpcClient(ethRpcUrl: string, signal?: AbortSignal) 
   });
 }
 
-/** Bounded Base + Ethereum `BridgeReader` instances with cached per-request chain-id and block consistency checks. */
+const MAX_BASE_CODE_CACHE = 256;
+const cachedBaseContractCode = new Map<string, Hex>();
+
+function setBoundedBaseCode(key: string, code: Hex): void {
+  cachedBaseContractCode.delete(key);
+  if (cachedBaseContractCode.size >= MAX_BASE_CODE_CACHE) {
+    const oldest = cachedBaseContractCode.keys().next().value;
+    if (oldest !== undefined) cachedBaseContractCode.delete(oldest);
+  }
+  cachedBaseContractCode.set(key, code);
+}
+
+/** Test helper: clears module-level verified chainId and immutable contract code caches. */
+export function resetBaseReaderCacheForTests(): void {
+  verifiedBaseChainByUrl.clear();
+  pendingBaseChainChecks.clear();
+  cachedBaseContractCode.clear();
+}
+
+/** Bounded Base + Ethereum `BridgeReader` instances with cross-request verified chain-id and immutable code caching. */
 export function createBaseBridgeReaders(
   ethRpcUrl: string,
   baseRpcUrl: string,
@@ -513,12 +532,20 @@ export function createBaseBridgeReaders(
     const client = createPublicClient({
       transport: makeBoundedTransport(url, signal),
     });
+    const chainCacheKey = `${chainId}:${url}`;
     let chainCheck: Promise<number> | null = null;
-    const verifiedChain = () => {
-      chainCheck ??= client.getChainId().catch((err) => {
-        chainCheck = null;
-        throw err;
-      });
+    const verifiedChain = (): Promise<number> => {
+      if (verifiedBaseChainByUrl.has(chainCacheKey)) return Promise.resolve(chainId);
+      chainCheck ??= client
+        .getChainId()
+        .then((actual) => {
+          if (actual === chainId) verifiedBaseChainByUrl.add(chainCacheKey);
+          return actual;
+        })
+        .catch((err) => {
+          chainCheck = null;
+          throw err;
+        });
       return chainCheck;
     };
     return {
@@ -533,7 +560,15 @@ export function createBaseBridgeReaders(
         }
         return {number: block.number, hash: block.hash, timestamp: block.timestamp};
       },
-      code: (at, block) => client.getCode({address: at, blockNumber: block}),
+      async code(at, block) {
+        const codeKey = `${chainId}:${url}:${at.toLowerCase()}`;
+        const cached = cachedBaseContractCode.get(codeKey);
+        if (cached !== undefined) return cached;
+        const result = await client.getCode({address: at, blockNumber: block});
+        // Only cache non-empty deployed contract runtime code; never cache "0x" EOAs or empty responses.
+        if (result && result !== "0x") setBoundedBaseCode(codeKey, result);
+        return result;
+      },
       storage: (at, slot, block) => client.getStorageAt({address: at, slot, blockNumber: block}),
       async read<T>(at: Address, abi: Abi, name: string, args: readonly unknown[], block: bigint): Promise<T> {
         const result = await client.call({to: at, data: encodeFunctionData({abi, functionName: name, args}), blockNumber: block});

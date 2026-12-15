@@ -77,6 +77,31 @@ export function bridgeClients(config:ReturnType<typeof loadBscBuyConfig>,signal?
 }
 const verifiedBscChainByUrl=new Set<string>();
 const pendingBscChainChecks=new Map<string,Promise<void>>();
+const verifiedBridgeChainByUrl=new Set<string>();
+const MAX_BRIDGE_CODE_CACHE=256;
+const cachedBridgeContractCode=new Map<string,Hex>();
+
+/** Test helper: clears module-level verified chainId and immutable contract code caches. */
+export function resetBscReaderCacheForTests():void{
+  verifiedBscChainByUrl.clear();
+  pendingBscChainChecks.clear();
+  verifiedBridgeChainByUrl.clear();
+  cachedBridgeContractCode.clear();
+}
+
+function bridgeClientUrl(client:{transport?:{url?:unknown}}):string|null{
+  const u=client.transport?.url;
+  return typeof u==="string"&&u.length>0?u:null;
+}
+
+function setBoundedBridgeCode(key:string,code:Hex):void{
+  cachedBridgeContractCode.delete(key);
+  if(cachedBridgeContractCode.size>=MAX_BRIDGE_CODE_CACHE){
+    const oldest=cachedBridgeContractCode.keys().next().value;
+    if(oldest!==undefined)cachedBridgeContractCode.delete(oldest);
+  }
+  cachedBridgeContractCode.set(key,code);
+}
 
 /** Verifies and caches upstream `eth_chainId` once per BSC RPC URL so mispointed providers fail closed. */
 export async function ensureBscRpcChainId(config:ReturnType<typeof loadBscBridgeBase>,signal?:AbortSignal):Promise<void>{
@@ -91,6 +116,7 @@ export async function ensureBscRpcChainId(config:ReturnType<typeof loadBscBridge
       const actual=await bridgeClients(config,AbortSignal.timeout(8_000)).bsc.getChainId();
       if(actual!==network.bscChainId)throw new BridgeUnavailable("BNB Chain provider returned an unexpected chain ID.");
       verifiedBscChainByUrl.add(cacheKey);
+      verifiedBridgeChainByUrl.add(cacheKey);
     })().finally(()=>{pendingBscChainChecks.delete(cacheKey);});
     pending.catch(()=>{});
     pendingBscChainChecks.set(cacheKey,pending);
@@ -105,14 +131,32 @@ export async function ensureBscRpcChainId(config:ReturnType<typeof loadBscBridge
 }
 
 export function bridgeReader(client:ReturnType<typeof bridgeClients>["ethereum"]|ReturnType<typeof bridgeClients>["bsc"]):BridgeReader {
+  const rpcUrl=bridgeClientUrl(client as {transport?:{url?:unknown}});
+  const chainCacheKey=rpcUrl?`${client.chain.id}:${rpcUrl}`:null;
+  const verifyChainId=async():Promise<number>=>{
+    if(chainCacheKey&&verifiedBridgeChainByUrl.has(chainCacheKey))return client.chain.id;
+    const actual=await client.getChainId();
+    if(actual===client.chain.id&&chainCacheKey)verifiedBridgeChainByUrl.add(chainCacheKey);
+    return actual;
+  };
   return {
     chainId:client.chain.id,
     async block(number){
-      const [actual,block]=await Promise.all([client.getChainId(),client.getBlock(number===undefined?{blockTag:"latest"}:{blockNumber:number})]);
+      const [actual,block]=await Promise.all([verifyChainId(),client.getBlock(number===undefined?{blockTag:"latest"}:{blockNumber:number})]);
       if(actual!==client.chain.id || block.number===null || !block.hash || (number!==undefined && block.number!==number))throw new BridgeUnavailable("A bridge provider returned the wrong network or block.");
       return {number:block.number,hash:block.hash,timestamp:block.timestamp};
     },
-    code:(at,block)=>client.getCode({address:at,blockNumber:block}),
+    async code(at,block){
+      const codeKey=rpcUrl?`${client.chain.id}:${rpcUrl}:${at.toLowerCase()}`:null;
+      if(codeKey){
+        const cached=cachedBridgeContractCode.get(codeKey);
+        if(cached!==undefined)return cached;
+      }
+      const result=await client.getCode({address:at,blockNumber:block});
+      // Only cache non-empty deployed contract runtime code; never cache "0x" EOAs or empty responses.
+      if(codeKey&&result&&result!=="0x")setBoundedBridgeCode(codeKey,result);
+      return result;
+    },
     storage:(at,slot,block)=>client.getStorageAt({address:at,slot,blockNumber:block}),
     async read<T>(at:Address,abi:Abi,name:string,args:readonly unknown[],block:bigint):Promise<T>{
       const result=await client.call({to:at,data:encodeFunctionData({abi,functionName:name,args}),blockNumber:block});

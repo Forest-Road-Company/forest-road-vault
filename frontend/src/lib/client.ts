@@ -12,6 +12,7 @@ export function publicClient(): PublicClient {
     cached = createPublicClient({
         chain: EXPECTED_CHAIN,
         transport: appTransport(),
+        ...(EXPECTED_CHAIN.id === 1 ? {batch: {multicall: {wait: 16}}} : {}),
     });
     return cached;
 }

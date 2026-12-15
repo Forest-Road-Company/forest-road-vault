@@ -2054,12 +2054,215 @@ export function checkRpcProxyRateLimit(
   return {allowed: true, retryAfterSec: 0};
 }
 
-/** Clears the per-instance chain-check, primary cooldown, and fallback rate-limit memory. Tests only. */
+type TimedCacheEntry = {value: unknown; expiresAt: number};
+
+export const RPC_PROXY_CHAIN_ID_CACHE_TTL_MS = 60_000;
+export const RPC_PROXY_BLOCK_NUMBER_CACHE_TTL_MS = 6_000;
+export const RPC_PROXY_CODE_CACHE_TTL_MS = 10 * 60_000;
+export const RPC_PROXY_HISTORICAL_BLOCK_CACHE_TTL_MS = 10 * 60_000;
+export const RPC_PROXY_HISTORICAL_BLOCK_MIN_DEPTH = 64n;
+const RPC_PROXY_READ_CACHE_MAX_ENTRIES = 128;
+
+const MICRO_CACHE_HEX_QUANTITY = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})$/;
+const MICRO_CACHE_NON_EMPTY_BYTECODE = /^0x(?:[0-9a-fA-F]{2})+$/;
+const MICRO_CACHE_BLOCK_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+const chainIdMicroCache = new Map<string, TimedCacheEntry>();
+const blockNumberMicroCache = new Map<string, TimedCacheEntry>();
+const historicalBlockMicroCache = new Map<string, TimedCacheEntry>();
+const codeMicroCache = new Map<string, TimedCacheEntry>();
+const latestObservedTip = new Map<string, bigint>();
+
+function readTimedLru(
+  cache: Map<string, TimedCacheEntry>,
+  key: string,
+  now: number,
+): {hit: true; value: unknown} | {hit: false} {
+  const entry = cache.get(key);
+  if (!entry) return {hit: false};
+  if (now >= entry.expiresAt) {
+    cache.delete(key);
+    return {hit: false};
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return {hit: true, value: entry.value};
+}
+
+function writeTimedLru(
+  cache: Map<string, TimedCacheEntry>,
+  key: string,
+  value: unknown,
+  expiresAt: number,
+  maxEntries: number,
+): void {
+  cache.delete(key);
+  if (cache.size >= maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, {value, expiresAt});
+}
+
+function noteObservedTip(tipKey: string, blockNum: bigint): void {
+  const prev = latestObservedTip.get(tipKey);
+  if (prev === undefined || blockNum > prev) {
+    if (!latestObservedTip.has(tipKey) && latestObservedTip.size >= RPC_PROXY_READ_CACHE_MAX_ENTRIES) {
+      const oldest = latestObservedTip.keys().next().value;
+      if (oldest !== undefined) latestObservedTip.delete(oldest);
+    }
+    latestObservedTip.set(tipKey, blockNum);
+  }
+}
+
+function readRpcMicroCache(
+  upstreamUrl: string,
+  chainId: number,
+  entry: JsonRpcRequest,
+  now: number,
+): {hit: true; value: unknown} | {hit: false} {
+  const baseKey = `${chainId}:${upstreamUrl}`;
+  const params = entry.params ?? [];
+  if (entry.method === "eth_chainId" && params.length === 0) {
+    return readTimedLru(chainIdMicroCache, baseKey, now);
+  }
+  if (entry.method === "eth_blockNumber" && params.length === 0) {
+    return readTimedLru(blockNumberMicroCache, baseKey, now);
+  }
+  if (
+    entry.method === "eth_getBlockByNumber" &&
+    params.length === 2 &&
+    typeof params[0] === "string" &&
+    MICRO_CACHE_HEX_QUANTITY.test(params[0]) &&
+    params[1] === false
+  ) {
+    const tip = latestObservedTip.get(baseKey);
+    const blockNum = BigInt(params[0]);
+    if (tip !== undefined && blockNum + RPC_PROXY_HISTORICAL_BLOCK_MIN_DEPTH <= tip) {
+      return readTimedLru(historicalBlockMicroCache, `${baseKey}:${blockNum.toString(16)}`, now);
+    }
+    return {hit: false};
+  }
+  if (
+    entry.method === "eth_getCode" &&
+    params.length === 2 &&
+    typeof params[0] === "string" &&
+    ADDRESS.test(params[0]) &&
+    params[1] === "latest"
+  ) {
+    return readTimedLru(codeMicroCache, `${baseKey}:${params[0].toLowerCase()}:latest`, now);
+  }
+  return {hit: false};
+}
+
+function writeRpcMicroCache(
+  upstreamUrl: string,
+  chainId: number,
+  entry: JsonRpcRequest,
+  result: unknown,
+  now: number,
+): void {
+  const baseKey = `${chainId}:${upstreamUrl}`;
+  const params = entry.params ?? [];
+  if (entry.method === "eth_chainId" && params.length === 0) {
+    if (
+      typeof result === "string" &&
+      MICRO_CACHE_HEX_QUANTITY.test(result) &&
+      BigInt(result) === BigInt(chainId)
+    ) {
+      writeTimedLru(
+        chainIdMicroCache,
+        baseKey,
+        result,
+        now + RPC_PROXY_CHAIN_ID_CACHE_TTL_MS,
+        RPC_PROXY_READ_CACHE_MAX_ENTRIES,
+      );
+    }
+    return;
+  }
+  if (entry.method === "eth_blockNumber" && params.length === 0) {
+    if (typeof result === "string" && MICRO_CACHE_HEX_QUANTITY.test(result)) {
+      noteObservedTip(baseKey, BigInt(result));
+      writeTimedLru(
+        blockNumberMicroCache,
+        baseKey,
+        result,
+        now + RPC_PROXY_BLOCK_NUMBER_CACHE_TTL_MS,
+        RPC_PROXY_READ_CACHE_MAX_ENTRIES,
+      );
+    }
+    return;
+  }
+  if (entry.method === "eth_getBlockByNumber" && params.length === 2) {
+    if (
+      params[0] === "latest" &&
+      isPlainObject(result) &&
+      typeof result.number === "string" &&
+      MICRO_CACHE_HEX_QUANTITY.test(result.number)
+    ) {
+      // Never cache "latest" blocks; only record the observed tip for immutable depth checks.
+      noteObservedTip(baseKey, BigInt(result.number));
+      return;
+    }
+    if (
+      typeof params[0] === "string" &&
+      MICRO_CACHE_HEX_QUANTITY.test(params[0]) &&
+      params[1] === false &&
+      isPlainObject(result) &&
+      typeof result.number === "string" &&
+      MICRO_CACHE_HEX_QUANTITY.test(result.number) &&
+      typeof result.hash === "string" &&
+      MICRO_CACHE_BLOCK_HASH.test(result.hash)
+    ) {
+      const blockNum = BigInt(params[0]);
+      const tip = latestObservedTip.get(baseKey);
+      if (
+        BigInt(result.number) === blockNum &&
+        tip !== undefined &&
+        blockNum + RPC_PROXY_HISTORICAL_BLOCK_MIN_DEPTH <= tip
+      ) {
+        writeTimedLru(
+          historicalBlockMicroCache,
+          `${baseKey}:${blockNum.toString(16)}`,
+          result,
+          now + RPC_PROXY_HISTORICAL_BLOCK_CACHE_TTL_MS,
+          RPC_PROXY_READ_CACHE_MAX_ENTRIES,
+        );
+      }
+    }
+    return;
+  }
+  if (
+    entry.method === "eth_getCode" &&
+    params.length === 2 &&
+    typeof params[0] === "string" &&
+    ADDRESS.test(params[0]) &&
+    params[1] === "latest" &&
+    typeof result === "string" &&
+    MICRO_CACHE_NON_EMPTY_BYTECODE.test(result)
+  ) {
+    // Only cache non-empty deployed contract runtime bytecode; never cache "0x" EOAs.
+    writeTimedLru(
+      codeMicroCache,
+      `${baseKey}:${params[0].toLowerCase()}:latest`,
+      result,
+      now + RPC_PROXY_CODE_CACHE_TTL_MS,
+      RPC_PROXY_READ_CACHE_MAX_ENTRIES,
+    );
+  }
+}
+
+/** Clears the per-instance chain-check, primary cooldown, fallback rate-limit, and read micro-cache memory. Tests only. */
 export function resetRpcProxyStateForTests(): void {
   settledChains.clear();
   pendingChains.clear();
   primaryCooldownUntil.clear();
   rpcProxyRateBuckets.clear();
+  chainIdMicroCache.clear();
+  blockNumberMicroCache.clear();
+  historicalBlockMicroCache.clear();
+  codeMicroCache.clear();
+  latestObservedTip.clear();
 }
 
 function resolveFallbackUpstream(
@@ -2538,9 +2741,26 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
       if (candidateAdmitted.length === 0) {
         return {ok: true, refusals: nextRefusals, outcomes: new Map()};
       }
+      const cacheNow = Date.now();
+      const mergedOutcomes = new Map<number, {result: unknown} | {error: JsonRpcError}>();
+      const toForward: JsonRpcRequest[] = [];
+      const toForwardSlots: number[] = [];
+      for (let i = 0; i < candidateAdmitted.length; i += 1) {
+        const entry = candidateAdmitted[i]!;
+        const cached = readRpcMicroCache(candidate.url, chainId, entry, cacheNow);
+        if (cached.hit) {
+          mergedOutcomes.set(i + 1, {result: cached.value});
+        } else {
+          toForward.push(entry);
+          toForwardSlots.push(i + 1);
+        }
+      }
+      if (toForward.length === 0) {
+        return {ok: true, refusals: nextRefusals, outcomes: mergedOutcomes};
+      }
       const forwarded = await forward(
         {url: candidate.url, secrets: combinedSecrets},
-        candidateAdmitted,
+        toForward,
         asBatch,
         attemptTimeoutMs,
         request.signal,
@@ -2548,7 +2768,16 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
       if (!forwarded.ok) {
         return {ok: false, failure: forwarded.failure, retryAfter: forwarded.retryAfter};
       }
-      return {ok: true, refusals: nextRefusals, outcomes: forwarded.outcomes};
+      const writeNow = Date.now();
+      for (let i = 0; i < toForward.length; i += 1) {
+        const slot = toForwardSlots[i]!;
+        const outcome = forwarded.outcomes.get(i + 1)!;
+        mergedOutcomes.set(slot, outcome);
+        if ("result" in outcome) {
+          writeRpcMicroCache(candidate.url, chainId, toForward[i]!, outcome.result, writeNow);
+        }
+      }
+      return {ok: true, refusals: nextRefusals, outcomes: mergedOutcomes};
     };
 
     let lastFailure: {failure: FailureName; retryAfter?: number} = {failure: "upstreamUnavailable"};

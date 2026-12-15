@@ -59,8 +59,8 @@ describe("GET /api/points/yn", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ok: true, enabled: false});
     expect(res.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
-    expect(res.headers.get("cdn-cache-control")).toContain("s-maxage=60");
-    expect(res.headers.get("vercel-cdn-cache-control")).toContain("s-maxage=60");
+    expect(res.headers.get("cdn-cache-control")).toContain("s-maxage=180");
+    expect(res.headers.get("vercel-cdn-cache-control")).toContain("s-maxage=180");
     expect(loader).toHaveBeenCalledWith(MIXED, undefined, expect.any(Number));
     const arrivedAt = loader.mock.calls[0]?.[2] as number;
     expect(arrivedAt).toBeGreaterThanOrEqual(before);

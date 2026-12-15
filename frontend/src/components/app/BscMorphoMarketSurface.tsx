@@ -12,7 +12,7 @@ import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {useAccount} from "wagmi";
 import {decodeFunctionResult, encodeFunctionData, formatUnits, type Address, type Hex} from "viem";
 import {fmtAmount} from "@/lib/format";
-import {BSC_MARKET_POLL} from "@/lib/polling";
+import {BSC_MARKET_POLL, BSC_MARKET_POLL_IDLE} from "@/lib/polling";
 import {bridgeRequest, bscReadClient, switchToBsc} from "@/lib/bscBuyClient";
 import {MARKET_TOKEN_ABI, marketAction, parseMarketAmount, type MarketAction} from "@/lib/morphoMarket";
 import {postActionValues, repaymentQuote, safeBorrowMaximum, safeCollateralMaximum} from "@/lib/morphoMarketActions";
@@ -108,6 +108,10 @@ export function BscMorphoMarketSurface({
   }, [wallet, chainId]);
   useEffect(() => () => { submitGenRef.current += 1; }, []);
   const now = useNowSeconds(1_000, active);
+  const pollInterval = wallet
+    ? BSC_MARKET_POLL.refetchInterval
+    : BSC_MARKET_POLL_IDLE.refetchInterval;
+  const maxSnapshotAgeMs = wallet ? 45_000 : 90_000;
   const configQuery = useQuery({
     queryKey: ["bsc-morpho-config"],
     queryFn: loadBscMarket,
@@ -115,21 +119,21 @@ export function BscMorphoMarketSurface({
     staleTime: 0,
     retry: 1,
     ...BSC_MARKET_POLL,
-    refetchInterval: active ? BSC_MARKET_POLL.refetchInterval : false,
+    refetchInterval: active ? pollInterval : false,
   });
   const loaded = configQuery.data;
   const launch = !configQuery.isError ? loaded?.launch ?? CLOSED_BSC_MARKET_LAUNCH : CLOSED_BSC_MARKET_LAUNCH;
   const marketQuery = useQuery({
     queryKey: ["bsc-morpho-market", loaded?.config.marketId ?? null, wallet ?? null],
-    queryFn: () => readBscMorphoMarket(bscReadClient(), loaded!.config, wallet),
+    queryFn: () => readBscMorphoMarket(bscReadClient(), loaded!.config, wallet, {verifyClosingHead: false}),
     enabled: active && !!loaded,
     ...BSC_MARKET_POLL,
-    refetchInterval: active ? BSC_MARKET_POLL.refetchInterval : false,
-    staleTime: 10_000,
+    refetchInterval: active ? pollInterval : false,
+    staleTime: wallet ? 20_000 : 45_000,
     retry: 1,
   });
   const displayNow = now === null ? null : now * 1_000 + 999;
-  const fresh = !!marketQuery.data && !marketQuery.isError && displayNow !== null && isMarketQuoteCurrent(marketQuery.data, displayNow) && displayNow - marketQuery.data.readAt < 30_000;
+  const fresh = !!marketQuery.data && !marketQuery.isError && displayNow !== null && isMarketQuoteCurrent(marketQuery.data, displayNow) && displayNow - marketQuery.data.readAt < maxSnapshotAgeMs;
   const snapshot = fresh ? marketQuery.data : undefined;
   const account = snapshot?.account;
   const onBsc = chainId === BSC_MORPHO.chainId;

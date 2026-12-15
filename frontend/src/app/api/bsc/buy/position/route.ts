@@ -26,7 +26,7 @@ export async function GET(request:Request){
     if(!oftCode || oftCode==="0x" || keccak256(oftCode).toLowerCase()!==config.bindings.codeHashes.oft.toLowerCase())throw new Error("OFT identity changed");
     if(!vaultCode || vaultCode==="0x" || !expectedVaultHash || keccak256(vaultCode).toLowerCase()!==expectedVaultHash.toLowerCase())throw new Error("Vault identity changed");
     const balance=await s.read<bigint>(config.bindings.oft,BRIDGE_VIEW_ABI,"balanceOf",[owner],sh.number);
-    const value=await e.read<bigint>(bridge.vault,BRIDGE_VIEW_ABI,"previewRedeem",[balance*10n**6n],eh.number);
+    const value=balance>0n?await e.read<bigint>(bridge.vault,BRIDGE_VIEW_ABI,"previewRedeem",[balance*10n**6n],eh.number):0n;
     const [ea,sa]=await Promise.all([e.block(eh.number),s.block(sh.number)]);if(ea.hash!==eh.hash || sa.hash!==sh.hash)throw new Error("Position block changed");
     const now=BigInt(Date.now());for(const h of [eh,sh])if(h.timestamp*1000n<now-90_000n || h.timestamp*1000n>now+15_000n)throw new Error("Stale position head");
     return new Response(bridgeJson({ok:true,account:owner,balance,value,ethereumBlock:eh,bscBlock:sh}),{headers:{...BRIDGE_RESPONSE_HEADERS,"content-type":"application/json"}});

@@ -55,10 +55,10 @@ describe("/api/yield", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     expect(ok.headers.get("cdn-cache-control")).toBe(
-      "public, s-maxage=60, stale-while-revalidate=300, stale-if-error=600",
+      "public, s-maxage=300, stale-while-revalidate=600, stale-if-error=600",
     );
     expect(ok.headers.get("vercel-cdn-cache-control")).toBe(
-      "public, s-maxage=60, stale-while-revalidate=300, stale-if-error=600",
+      "public, s-maxage=300, stale-while-revalidate=600, stale-if-error=600",
     );
     expect(await ok.json()).toEqual({...SAMPLE_YIELD, stale: false});
 

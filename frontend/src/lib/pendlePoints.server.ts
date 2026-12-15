@@ -20,7 +20,7 @@ const TIMEOUT_MS = 8_000;
 const MAX_MARKETS = 8;
 const MAX_WALLET_RESPONSE_BYTES = 256 * 1024;
 const MAX_LEADERBOARD_RESPONSE_BYTES = 4 * 1024 * 1024;
-const WALLET_CACHE_TTL_MS = 60_000;
+const WALLET_CACHE_TTL_MS = 180_000;
 const MAX_WALLET_CACHE = 500;
 /** Raw points, 1e18 to a point: a uint256 at most. */
 const RAW = /^(0|[1-9]\d{0,77})$/;

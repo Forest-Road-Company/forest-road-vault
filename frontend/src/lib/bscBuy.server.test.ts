@@ -1,14 +1,14 @@
 import {encodeFunctionData,encodeFunctionResult,parseAbi} from "viem";
 import {afterEach,describe,expect,it,vi} from "vitest";
 import {BRIDGE,BRIDGE_VIEW_ABI,BSC_ASSETS,buyPayload,depositPayload,executorOptions,plainSend,sendCalldata} from "./bscBridge";
-import {BSC_READ_MAX_CALL_GAS,BSC_READ_MAX_SEND_NATIVE_FEE_WEI,BSC_READ_SELECTORS,bridgeClients,bridgeReader,bridgeFetch,extractBscSendSimulationFrom,loadBscBuyConfig,readBridgeBody,validateBscReadRequest} from "./bscBuy.server";
+import {BSC_READ_MAX_CALL_GAS,BSC_READ_MAX_SEND_NATIVE_FEE_WEI,BSC_READ_SELECTORS,bridgeClients,bridgeReader,bridgeFetch,extractBscSendSimulationFrom,loadBscBuyConfig,readBridgeBody,resetBscReaderCacheForTests,validateBscReadRequest} from "./bscBuy.server";
 import {BSC_MORPHO} from "./bscMorphoMarket";
 import {redeemPayload,REDEEM} from "./bscRedeem";
 import {MORPHO_MARKET_ABI} from "./morphoMarket";
 import {fixtureBindings,ALICE} from "@/test/fixtures/bscBridge";
 
 const env=()=>({NEXT_PUBLIC_CROSS_CHAIN_BUY:"true",NEXT_PUBLIC_CHAIN_ID:"1",BSC_BUY_ENABLED:"true",BSC_BUY_DEPLOYMENT_JSON:JSON.stringify(fixtureBindings()),BSC_BUY_ETHEREUM_RPC_URL:"https://ethereum.invalid/private-key",BSC_BUY_BSC_RPC_URL:"https://bsc.invalid/private-key"});
-afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
+afterEach(()=>{resetBscReaderCacheForTests();vi.unstubAllGlobals();vi.useRealTimers();});
 describe("BSC server configuration and RPC boundary",()=>{
   it("requires both flags and the mainnet build before touching deployment JSON",()=>{
     for(const change of [{BSC_BUY_ENABLED:"false"},{NEXT_PUBLIC_CROSS_CHAIN_BUY:"false"},{NEXT_PUBLIC_CHAIN_ID:"11155111"}])expect(()=>loadBscBuyConfig({...env(),...change,BSC_BUY_DEPLOYMENT_JSON:"garbage"})).toThrow(/not enabled/);
@@ -193,6 +193,7 @@ describe("BSC server configuration and RPC boundary",()=>{
     expect(await r.read(ALICE,BRIDGE_VIEW_ABI,"balanceOf",[ALICE],100n)).toBe(5n);
     empty=true;await expect(r.read(ALICE,BRIDGE_VIEW_ABI,"balanceOf",[ALICE],100n)).rejects.toThrow(/no data/);
     expect(await r.read(ALICE,parseAbi(["function requireAccrualFresh() view"]),"requireAccrualFresh",[],100n)).toBeUndefined();
+    resetBscReaderCacheForTests();
     wrongChain=true;await expect(r.block()).rejects.toThrow(/wrong network/);wrongChain=false;wrongNumber=true;await expect(r.block(100n)).rejects.toThrow(/wrong network or block/);
   });
   it("rejects a missing provider body and oversized declared request before reading",async()=>{
@@ -205,5 +206,28 @@ describe("BSC server configuration and RPC boundary",()=>{
     const reader={read:()=>new Promise(resolve=>{finish=resolve;}),cancel:vi.fn(async()=>{finish({done:true,value:undefined});}),releaseLock:vi.fn()};
     const request={headers:new Headers({"content-type":"application/json"}),body:{getReader:()=>reader}} as unknown as Request;
     const promise=readBridgeBody(request);const assertion=expect(promise).rejects.toThrow(/timed out/);await vi.advanceTimersByTimeAsync(5000);await assertion;expect(reader.releaseLock).toHaveBeenCalled();
+  });
+  it("caches verified getChainId and non-empty eth_getCode across requests while never caching EOA 0x",async()=>{
+    const EOA="0x0000000000000000000000000000000000000e0a" as const;
+    let chainCalls=0,codeCalls=0;
+    vi.stubGlobal("fetch",vi.fn(async(_url,init)=>{
+      const r=JSON.parse(init?.body as string) as {id:number;method:string;params:unknown[]};
+      if(r.method==="eth_chainId"){chainCalls+=1;return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:"0x1"}));}
+      if(r.method==="eth_getBlockByNumber"){return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:{number:"0x64",hash:`0x${"ab".repeat(32)}`,timestamp:"0x64"}}));}
+      if(r.method==="eth_getCode"){codeCalls+=1;const target=String(r.params[0]).toLowerCase();return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:target===EOA?"0x":"0x6001"}));}
+      return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:"0x"}));
+    }));
+    const cfg=loadBscBuyConfig({...env(),BSC_BUY_ETHEREUM_RPC_URL:"https://ethereum-cache-test.invalid/key"});
+    const r1=bridgeReader(bridgeClients(cfg).ethereum);
+    const r2=bridgeReader(bridgeClients(cfg).ethereum);
+    await r1.block();await r2.block();
+    expect(chainCalls).toBe(1);
+    expect(await r1.code(ALICE,100n)).toBe("0x6001");
+    expect(await r2.code(ALICE,101n)).toBe("0x6001");
+    expect(codeCalls).toBe(1);
+    // EOA ("0x" normalized by viem getCode to undefined) must never be cached.
+    expect(await r1.code(EOA,100n)).toBeUndefined();
+    expect(await r2.code(EOA,101n)).toBeUndefined();
+    expect(codeCalls).toBe(3);
   });
 });

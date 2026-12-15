@@ -9,6 +9,7 @@ import {
   PROTOCOL_DEPLOYMENT_BLOCK,
   SUPPORTS_VAULT_FEE_ACCOUNTING,
 } from "@/config/contracts";
+import {EXPECTED_CHAIN} from "@/lib/chain";
 import {
   ERC20_ABI,
   SHARE_DECIMALS,
@@ -74,10 +75,13 @@ type WalletHistoryCursor = {
   finalizedBlock: bigint | null;
   basisState: ShareBasisState;
   lastScannedBlock: bigint;
+  /** Full chronological events when within the localStorage cap, for incremental reload resume. */
+  events: ShareBasisEvent[] | null;
 };
 
 type WalletHistoryState =
   | {phase: "idle"}
+  | {phase: "skipped_zero"}
   | {phase: "loading"}
   | {phase: "ready"; value: ShareBasisState; lastScannedBlock: bigint}
   | {phase: "error"};
@@ -86,6 +90,165 @@ const POLL = ACCOUNT_POLL;
 /** Keep a 12-block unfinalized tail re-readable across polls so a 1-block tip reorg cannot
  *  permanently double-apply or drop a wallet's deposit/transfer in the lot-based basis tracker. */
 const REORG_TAIL_BLOCKS = 12n;
+/** Overlap window when resuming a persisted browser localStorage cursor across reloads. */
+const PERSISTED_REORG_OVERLAP_BLOCKS = 64n;
+const WALLET_HISTORY_SCHEMA_VERSION = 1;
+const MAX_PERSISTED_EVENTS = 2_000;
+const UNSIGNED_DEC_RE = /^(0|[1-9][0-9]*)$/;
+
+type SerializedBasisEvent =
+  | {
+      kind: "deposit";
+      blockNumber: string;
+      logIndex: number;
+      assets: string;
+      shares: string;
+      thirdPartyFunded?: boolean;
+    }
+  | {kind: "transfer_in"; blockNumber: string; logIndex: number; shares: string}
+  | {kind: "transfer_out"; blockNumber: string; logIndex: number; shares: string};
+
+type PersistedWalletHistoryPayload = {
+  version: number;
+  chainId: number;
+  vaultAddress: string;
+  walletAddress: string;
+  cursor: string;
+  events: SerializedBasisEvent[];
+};
+
+export function walletHistoryStorageKey(
+  chainId: number,
+  vaultAddress: Address,
+  walletAddress: Address,
+): string {
+  return `frv:yield-history:v${WALLET_HISTORY_SCHEMA_VERSION}:${chainId}:${vaultAddress.toLowerCase()}:${walletAddress.toLowerCase()}`;
+}
+
+function parseUnsignedDec(value: unknown): bigint | null {
+  if (typeof value !== "string" || !UNSIGNED_DEC_RE.test(value)) return null;
+  return BigInt(value);
+}
+
+function serializeBasisEvent(event: ShareBasisEvent): SerializedBasisEvent {
+  if (event.kind === "deposit") {
+    return {
+      kind: "deposit",
+      blockNumber: event.blockNumber.toString(),
+      logIndex: event.logIndex,
+      assets: event.assets.toString(),
+      shares: event.shares.toString(),
+      ...(event.thirdPartyFunded ? {thirdPartyFunded: true} : {}),
+    };
+  }
+  return {
+    kind: event.kind,
+    blockNumber: event.blockNumber.toString(),
+    logIndex: event.logIndex,
+    shares: event.shares.toString(),
+  };
+}
+
+function parseBasisEvent(raw: unknown): ShareBasisEvent | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const blockNumber = parseUnsignedDec(obj.blockNumber);
+  const logIndex = obj.logIndex;
+  const shares = parseUnsignedDec(obj.shares);
+  if (
+    blockNumber === null ||
+    typeof logIndex !== "number" ||
+    !Number.isSafeInteger(logIndex) ||
+    logIndex < 0 ||
+    shares === null
+  ) {
+    return null;
+  }
+  if (obj.kind === "deposit") {
+    const assets = parseUnsignedDec(obj.assets);
+    if (assets === null) return null;
+    if (obj.thirdPartyFunded !== undefined && typeof obj.thirdPartyFunded !== "boolean") return null;
+    return {
+      kind: "deposit",
+      blockNumber,
+      logIndex,
+      assets,
+      shares,
+      ...(obj.thirdPartyFunded ? {thirdPartyFunded: true} : {}),
+    };
+  }
+  if (obj.kind === "transfer_in" || obj.kind === "transfer_out") {
+    return {kind: obj.kind, blockNumber, logIndex, shares};
+  }
+  return null;
+}
+
+function loadPersistedWalletHistory(
+  chainId: number,
+  vaultAddress: Address,
+  walletAddress: Address,
+): {cursor: bigint; events: ShareBasisEvent[]} | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(
+      walletHistoryStorageKey(chainId, vaultAddress, walletAddress),
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      parsed.version !== WALLET_HISTORY_SCHEMA_VERSION ||
+      parsed.chainId !== chainId ||
+      typeof parsed.vaultAddress !== "string" ||
+      parsed.vaultAddress.toLowerCase() !== vaultAddress.toLowerCase() ||
+      typeof parsed.walletAddress !== "string" ||
+      parsed.walletAddress.toLowerCase() !== walletAddress.toLowerCase() ||
+      !Array.isArray(parsed.events) ||
+      parsed.events.length > MAX_PERSISTED_EVENTS
+    ) {
+      return null;
+    }
+    const cursor = parseUnsignedDec(parsed.cursor);
+    if (cursor === null) return null;
+    const events: ShareBasisEvent[] = [];
+    for (const item of parsed.events) {
+      const ev = parseBasisEvent(item);
+      if (!ev) return null;
+      events.push(ev);
+    }
+    return {cursor, events};
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedWalletHistory(
+  chainId: number,
+  vaultAddress: Address,
+  walletAddress: Address,
+  cursor: bigint,
+  events: readonly ShareBasisEvent[] | null,
+): void {
+  if (typeof window === "undefined" || !events || events.length > MAX_PERSISTED_EVENTS) return;
+  try {
+    const payload: PersistedWalletHistoryPayload = {
+      version: WALLET_HISTORY_SCHEMA_VERSION,
+      chainId,
+      vaultAddress: vaultAddress.toLowerCase(),
+      walletAddress: walletAddress.toLowerCase(),
+      cursor: cursor.toString(),
+      events: events.map(serializeBasisEvent),
+    };
+    window.localStorage.setItem(
+      walletHistoryStorageKey(chainId, vaultAddress, walletAddress),
+      JSON.stringify(payload),
+    );
+  } catch {
+    // Safe in private browsing, disabled storage, or quota-exceeded environments.
+  }
+}
 
 export function YieldPositionPanel() {
   const {address} = useAccount();
@@ -93,13 +256,16 @@ export function YieldPositionPanel() {
   const {data: blockNumber} = useBlockNumber({query: POLL});
   const [protocolHistory, setProtocolHistory] = useState<ProtocolHistoryState>({phase: "loading"});
   const [walletHistory, setWalletHistory] = useState<WalletHistoryState>({phase: "idle"});
+  const [manualZeroScanWallet, setManualZeroScanWallet] = useState<string | null>(null);
   const historyCursor = useRef<WalletHistoryCursor | null>(null);
   const historyGeneration = useRef(0);
   const pendingHistoryBlock = useRef<bigint | null>(null);
   const incrementalHistoryInFlight = useRef(false);
+  const historyScanEligible = useRef(false);
   const deploymentTimestampCache = useRef<bigint | null>(null);
   const {projectedSeniorIncome, protocolFeeBps} = useBookEconomics();
   const vault = CONTRACTS.sUSDfr;
+  const historyChainId = EXPECTED_CHAIN.id;
 
   const liveYield = useLiveYield();
   const [estimateDepositUsd, setEstimateDepositUsd] = useState<number>(10_000);
@@ -142,7 +308,7 @@ export function YieldPositionPanel() {
   const maxPerformanceFeeBps = feeData?.[3]?.result as number | undefined;
 
   const {data: positionAssets} = useReadContracts({
-    query: POLL,
+    query: {enabled: positionShares !== undefined && positionShares > 0n, ...POLL},
     contracts: [
       {
         address: CONTRACTS.sUSDfr!,
@@ -152,7 +318,8 @@ export function YieldPositionPanel() {
       },
     ],
   });
-  const walletExitAssets = positionAssets?.[0]?.result as bigint | undefined;
+  const walletExitAssets =
+    positionShares === 0n ? 0n : (positionAssets?.[0]?.result as bigint | undefined);
 
   // Protocol-wide cumulative senior income comes from the CDN/server-cached
   // `/api/transparency/history` route instead of scanning deployment-to-tip WaterfallEngine
@@ -171,20 +338,36 @@ export function YieldPositionPanel() {
         if (!response.ok) throw new Error(`history endpoint returned ${response.status}`);
         const parsed = parseTransparencyHistoryResponse(await response.json());
         if (controller.signal.aborted) return;
-        const [startTimestamp, endBlock] = await Promise.all([
-          deploymentTimestampCache.current !== null
-            ? Promise.resolve(deploymentTimestampCache.current)
-            : client.getBlock({blockNumber: PROTOCOL_DEPLOYMENT_BLOCK}).then((b) => {
-                deploymentTimestampCache.current = b.timestamp;
-                return b.timestamp;
-              }),
-          client
-            .getBlock({blockNumber: parsed.asOfBlock})
-            .catch(() => client.getBlock({blockTag: "latest"})),
-        ]);
-        if (controller.signal.aborted) return;
-        const observedSeconds =
-          endBlock.timestamp > startTimestamp ? endBlock.timestamp - startTimestamp : 0n;
+        let observedSeconds: bigint;
+        if (
+          parsed.deploymentTimestamp !== undefined &&
+          parsed.asOfTimestamp !== undefined
+        ) {
+          deploymentTimestampCache.current = parsed.deploymentTimestamp;
+          observedSeconds =
+            parsed.asOfTimestamp > parsed.deploymentTimestamp
+              ? parsed.asOfTimestamp - parsed.deploymentTimestamp
+              : 0n;
+        } else {
+          const [startTimestamp, endBlock] = await Promise.all([
+            parsed.deploymentTimestamp !== undefined
+              ? Promise.resolve(parsed.deploymentTimestamp)
+              : deploymentTimestampCache.current !== null
+                ? Promise.resolve(deploymentTimestampCache.current)
+                : client.getBlock({blockNumber: PROTOCOL_DEPLOYMENT_BLOCK}).then((b) => {
+                    deploymentTimestampCache.current = b.timestamp;
+                    return b.timestamp;
+                  }),
+            parsed.asOfTimestamp !== undefined
+              ? Promise.resolve({timestamp: parsed.asOfTimestamp})
+              : client
+                  .getBlock({blockNumber: parsed.asOfBlock})
+                  .catch(() => client.getBlock({blockTag: "latest"})),
+          ]);
+          if (controller.signal.aborted) return;
+          observedSeconds =
+            endBlock.timestamp > startTimestamp ? endBlock.timestamp - startTimestamp : 0n;
+        }
         setProtocolHistory({
           phase: "ready",
           deliveredSeniorIncome: parsed.seniorIncomeBreakdown.totalDelivered,
@@ -324,13 +507,28 @@ export function YieldPositionPanel() {
     [address, publicClient, vault],
   );
 
+  const balanceKnown = positionShares !== undefined;
+  const hasPositiveBalance = positionShares !== undefined && positionShares > 0n;
+  const manualScanRequested = Boolean(address && manualZeroScanWallet === address.toLowerCase());
+
   const runInitialHistory = useCallback(
     async (generation: number) => {
       if (!address) {
+        historyScanEligible.current = false;
         setWalletHistory({phase: "idle"});
         return;
       }
-      if (!publicClient || !vault) return;
+      if (!publicClient || !vault || !balanceKnown) {
+        historyScanEligible.current = false;
+        return;
+      }
+      const persisted = loadPersistedWalletHistory(historyChainId, vault, address);
+      if (!hasPositiveBalance && persisted === null && !manualScanRequested) {
+        historyScanEligible.current = false;
+        setWalletHistory({phase: "skipped_zero"});
+        return;
+      }
+      historyScanEligible.current = true;
       incrementalHistoryInFlight.current = true;
       setWalletHistory({phase: "loading"});
       try {
@@ -342,7 +540,22 @@ export function YieldPositionPanel() {
           return;
         }
 
-        const events = await readWalletBasisEvents(PROTOCOL_DEPLOYMENT_BLOCK, latestBlockNumber);
+        let events: ShareBasisEvent[];
+        if (
+          persisted !== null &&
+          persisted.cursor >= PROTOCOL_DEPLOYMENT_BLOCK &&
+          persisted.cursor <= latestBlockNumber
+        ) {
+          const overlapStart =
+            persisted.cursor > PROTOCOL_DEPLOYMENT_BLOCK + PERSISTED_REORG_OVERLAP_BLOCKS
+              ? persisted.cursor - PERSISTED_REORG_OVERLAP_BLOCKS
+              : PROTOCOL_DEPLOYMENT_BLOCK;
+          const priorEvents = persisted.events.filter((e) => e.blockNumber < overlapStart);
+          const freshEvents = await readWalletBasisEvents(overlapStart, latestBlockNumber);
+          events = [...priorEvents, ...freshEvents];
+        } else {
+          events = await readWalletBasisEvents(PROTOCOL_DEPLOYMENT_BLOCK, latestBlockNumber);
+        }
         if (generation !== historyGeneration.current) return;
 
         const safeCutoff =
@@ -355,13 +568,16 @@ export function YieldPositionPanel() {
           safeCutoff !== null ? events.filter((e) => e.blockNumber > safeCutoff) : events;
         const finalizedState = applyShareBasisEvents(INITIAL_SHARE_BASIS_STATE, finalizedEvents);
         const basisState = applyShareBasisEvents(finalizedState, tailEvents);
+        const retainedEvents = events.length <= MAX_PERSISTED_EVENTS ? events : null;
         const cursor: WalletHistoryCursor = {
           finalizedState,
           finalizedBlock: safeCutoff,
           basisState,
           lastScannedBlock: latestBlockNumber,
+          events: retainedEvents,
         };
         historyCursor.current = cursor;
+        savePersistedWalletHistory(historyChainId, vault, address, latestBlockNumber, retainedEvents);
         if (
           pendingHistoryBlock.current === null ||
           latestBlockNumber > pendingHistoryBlock.current
@@ -379,17 +595,27 @@ export function YieldPositionPanel() {
         }
       }
     },
-    [address, publicClient, readWalletBasisEvents, vault],
+    [
+      address,
+      balanceKnown,
+      hasPositiveBalance,
+      historyChainId,
+      manualScanRequested,
+      publicClient,
+      readWalletBasisEvents,
+      vault,
+    ],
   );
 
   // The deployment-to-tip sweep runs only for a connected wallet when the wallet/client context
-  // changes. Polling below advances this cursor over unseen blocks only (re-reading only the
-  // bounded unfinalized tail so 1-block tip reorgs cannot permanently desync lot-based basis).
+  // changes, resuming incrementally from localStorage when available and skipping zero-balance
+  // wallets with no prior cursor unless the user explicitly clicks "Load past history".
   useEffect(() => {
     const generation = ++historyGeneration.current;
     historyCursor.current = null;
     pendingHistoryBlock.current = null;
     incrementalHistoryInFlight.current = false;
+    historyScanEligible.current = false;
 
     void runInitialHistory(generation);
     return () => {
@@ -411,8 +637,10 @@ export function YieldPositionPanel() {
 
     const generation = historyGeneration.current;
     if (!historyCursor.current) {
-      // Retry initial load after a transient failure on mount.
-      void runInitialHistory(generation);
+      // Retry initial load after a transient failure on mount when scanning is eligible.
+      if (historyScanEligible.current) {
+        void runInitialHistory(generation);
+      }
       return;
     }
 
@@ -455,13 +683,23 @@ export function YieldPositionPanel() {
               : events;
           const nextFinalizedState = applyShareBasisEvents(cursor.finalizedState, newlyFinalized);
           const nextState = applyShareBasisEvents(nextFinalizedState, tailEvents);
+          let nextEvents: ShareBasisEvent[] | null = null;
+          if (cursor.events !== null) {
+            const combined = [
+              ...cursor.events.filter((e) => e.blockNumber < tailFrom),
+              ...events,
+            ];
+            nextEvents = combined.length <= MAX_PERSISTED_EVENTS ? combined : null;
+          }
           const next: WalletHistoryCursor = {
             finalizedState: nextFinalizedState,
             finalizedBlock: nextFinalizedBlock,
             basisState: nextState,
             lastScannedBlock: range.toBlock,
+            events: nextEvents,
           };
           historyCursor.current = next;
+          savePersistedWalletHistory(historyChainId, vault!, address!, range.toBlock, nextEvents);
           setWalletHistory({phase: "ready", value: nextState, lastScannedBlock: range.toBlock});
         }
       } catch {
@@ -474,7 +712,7 @@ export function YieldPositionPanel() {
     }
 
     void advanceHistory();
-  }, [address, blockNumber, publicClient, readWalletBasisEvents, runInitialHistory, vault]);
+  }, [address, blockNumber, historyChainId, publicClient, readWalletBasisEvents, runInitialHistory, vault]);
 
   const metrics = useMemo(() => {
     const basis =
@@ -694,38 +932,53 @@ export function YieldPositionPanel() {
                   value={
                     walletHistory.phase === "loading"
                       ? "Loading…"
-                      : metrics?.positionPnl !== null &&
-                          metrics?.positionPnl !== undefined
-                        ? `${metrics.positionPnl < 0n ? "−" : "+"}${fmtAmount(
-                            metrics.positionPnl < 0n
-                              ? -metrics.positionPnl
-                              : metrics.positionPnl,
-                            18,
-                            4,
-                          )} USDfr`
-                        : walletHistory.phase === "ready" &&
-                            blockNumber !== undefined &&
-                            walletHistory.lastScannedBlock < blockNumber
-                          ? "Updating…"
-                          : "Unavailable"
+                      : walletHistory.phase === "skipped_zero"
+                        ? "+0.0000 USDfr"
+                        : metrics?.positionPnl !== null &&
+                            metrics?.positionPnl !== undefined
+                          ? `${metrics.positionPnl < 0n ? "−" : "+"}${fmtAmount(
+                              metrics.positionPnl < 0n
+                                ? -metrics.positionPnl
+                                : metrics.positionPnl,
+                              18,
+                              4,
+                            )} USDfr`
+                          : walletHistory.phase === "ready" &&
+                              blockNumber !== undefined &&
+                              walletHistory.lastScannedBlock < blockNumber
+                            ? "Updating…"
+                            : "Unavailable"
                   }
                   note={
                     walletHistory.phase === "loading"
                       ? "reading direct-deposit history"
-                      : walletHistory.phase === "ready" &&
-                          metrics?.positionPnl === null &&
-                          blockNumber !== undefined &&
-                          walletHistory.lastScannedBlock < blockNumber
-                        ? "syncing latest block"
+                      : walletHistory.phase === "skipped_zero"
+                        ? "no active sUSDfr balance"
                         : walletHistory.phase === "ready" &&
-                            walletHistory.value.hasExternalShareTransfer
-                          ? "incoming shares have no on-chain cost basis"
+                            metrics?.positionPnl === null &&
+                            blockNumber !== undefined &&
+                            walletHistory.lastScannedBlock < blockNumber
+                          ? "syncing latest block"
                           : walletHistory.phase === "ready" &&
-                              walletHistory.value.hasThirdPartyDeposit
-                            ? "third-party-funded deposits (sender ≠ owner) excluded from wallet basis"
-                            : SUPPORTS_VAULT_FEE_ACCOUNTING
-                              ? "fee-net exit value vs self-funded deposit basis"
-                              : "legacy exit value vs self-funded deposit basis"
+                              walletHistory.value.hasExternalShareTransfer
+                            ? "incoming shares have no on-chain cost basis"
+                            : walletHistory.phase === "ready" &&
+                                walletHistory.value.hasThirdPartyDeposit
+                              ? "third-party-funded deposits (sender ≠ owner) excluded from wallet basis"
+                              : SUPPORTS_VAULT_FEE_ACCOUNTING
+                                ? "fee-net exit value vs self-funded deposit basis"
+                                : "legacy exit value vs self-funded deposit basis"
+                  }
+                  action={
+                    walletHistory.phase === "skipped_zero" ? (
+                      <button
+                        type="button"
+                        onClick={() => setManualZeroScanWallet(address.toLowerCase())}
+                        className="mt-1.5 inline-flex items-center rounded-pill border border-white/20 px-2.5 py-0.5 text-[11px] font-medium text-on-navy/80 transition-colors hover:border-white/50 hover:text-on-navy"
+                      >
+                        Load past history
+                      </button>
+                    ) : undefined
                   }
                 />
                 <DarkMetric
@@ -866,7 +1119,17 @@ class RemotePositionBoundary extends Component<{label: string; children: ReactNo
   }
 }
 
-function DarkMetric({label, value, note}: {label: string; value: string; note: string}) {
+function DarkMetric({
+  label,
+  value,
+  note,
+  action,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  action?: ReactNode;
+}) {
   return (
     <div className="min-w-0">
       <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-on-navy/65">
@@ -876,6 +1139,7 @@ function DarkMetric({label, value, note}: {label: string; value: string; note: s
           tabular numerals rather than mono. */}
       <p className="tnum mt-1 [overflow-wrap:anywhere] text-[15px] font-medium text-on-navy">{value}</p>
       <p className="mt-1 text-[11px] leading-snug text-on-navy/65">{note}</p>
+      {action}
     </div>
   );
 }

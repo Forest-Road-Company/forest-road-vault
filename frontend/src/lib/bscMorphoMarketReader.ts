@@ -19,9 +19,36 @@ export const ORACLE_ERROR_FOR_STATE: Record<Exclude<OracleState["status"], "live
   "guardian-frozen": "MorphoOracle_GuardianFrozen", "uninitialised": "MorphoOracle_Uninitialised", "source-frozen": "MorphoOracle_Frozen", "stale": "MorphoOracle_Stale",
 };
 
+export type BscMorphoReadOptions = {
+  /**
+   * When true (default, required for pre-signing quotes), re-verifies canonicality and head
+   * freshness before and after the forward IRM projection. Background display polls pass `false`
+   * to deduplicate 5 `eth_getBlockByNumber` calls per tick down to 1.
+   */
+  verifyClosingHead?: boolean;
+};
+
+/** Per-client cache of verified immutable contract bytecode and expected chain ID. */
+const verifiedBscClientCode = new WeakMap<PublicClient, Map<string, Hex>>();
+const verifiedBscClientChain = new WeakMap<PublicClient, number>();
+
+function bscCodeCacheFor(client: PublicClient): Map<string, Hex> {
+  let map = verifiedBscClientCode.get(client);
+  if (!map) {
+    map = new Map<string, Hex>();
+    verifiedBscClientCode.set(client, map);
+  }
+  return map;
+}
+
 export class BscMarketNotCreated extends Error {constructor() {super("The BNB Chain market has not been created on Morpho yet.");}}
 
-export async function readBscMorphoMarket(client: PublicClient, config: BscMorphoConfig, wallet?: Address) {
+export async function readBscMorphoMarket(
+  client: PublicClient,
+  config: BscMorphoConfig,
+  wallet?: Address,
+  options?: BscMorphoReadOptions,
+) {
   const startedAt = Date.now(), startedMonotonic = performance.now();
   let lastWall = startedAt, expired = false;
   const readError = () => new Error("Market read timed out or its clock changed. Refresh to request a new quote.");
@@ -36,7 +63,12 @@ export async function readBscMorphoMarket(client: PublicClient, config: BscMorph
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {expired = true; reject(readError());}, MARKET_READ_TIMEOUT_MS);
   });
-  try {return await Promise.race([readWithinWindow(client, config, wallet, checkWindow), deadline]);}
+  try {
+    return await Promise.race([
+      readWithinWindow(client, config, wallet, checkWindow, options?.verifyClosingHead ?? true),
+      deadline,
+    ]);
+  }
   finally {clearTimeout(timer);}
 }
 
@@ -48,14 +80,24 @@ function assertFreshHead(block: Head, nowMs: number) {
   }
 }
 
-async function readWithinWindow(client: PublicClient, config: BscMorphoConfig, wallet: Address | undefined, checkWindow: () => number) {
-  if (await client.getChainId() !== BSC_MORPHO.chainId) throw new Error("This market is on BNB Chain.");
+async function readWithinWindow(
+  client: PublicClient,
+  config: BscMorphoConfig,
+  wallet: Address | undefined,
+  checkWindow: () => number,
+  verifyClosingHead: boolean,
+) {
+  if (verifiedBscClientChain.get(client) !== BSC_MORPHO.chainId) {
+    if (await client.getChainId() !== BSC_MORPHO.chainId) throw new Error("This market is on BNB Chain.");
+    verifiedBscClientChain.set(client, BSC_MORPHO.chainId);
+  }
   checkWindow();
   const block = await client.getBlock({blockTag: "latest"});
   assertFreshHead(block, checkWindow());
   const blockNumber = block.number!;
   if (blockNumber < config.fromBlock) throw new Error("The BNB Chain market deployment is ahead of the network head.");
   const validateHead = async () => {
+    if (!verifyClosingHead) return;
     const [canonical, latest] = await Promise.all([client.getBlock({blockNumber}), client.getBlock({blockTag: "latest"})]);
     const now = checkWindow();
     if (canonical.hash !== block.hash || !latest.number || latest.number < blockNumber || latest.timestamp < block.timestamp
@@ -65,12 +107,17 @@ async function readWithinWindow(client: PublicClient, config: BscMorphoConfig, w
   const p = bscMarketParams(config), address = BSC_MORPHO.address, id = config.marketId;
   const read = <T>(to: Address, abi: typeof MORPHO_MARKET_ABI | typeof MARKET_TOKEN_ABI | typeof BSC_ORACLE_ABI | typeof BSC_RATE_FEED_ABI, functionName: string, args: readonly unknown[] = []) =>
     client.readContract({address: to, abi, functionName, args, blockNumber} as never) as Promise<T>;
+  const codeCache = bscCodeCacheFor(client);
+  const oracleCodeKey = `${BSC_MORPHO.chainId}:${config.oracle.toLowerCase()}`;
+  const feedCodeKey = `${BSC_MORPHO.chainId}:${config.rateFeed.toLowerCase()}`;
+  const cachedOracleCode = codeCache.get(oracleCodeKey);
+  const cachedFeedCode = codeCache.get(feedCodeKey);
   const [params, stored, oracleCode, feedCode, loanDecimals, collateralDecimals, oracleFeed, oracleCollateral, oracleLoan,
     oracleLoanDecimals, oracleScale, oracleStaleness, latestRate, guardianFrozen] = await Promise.all([
     read<{loanToken: Address; collateralToken: Address; oracle: Address; irm: Address; lltv: bigint}>(address, MORPHO_MARKET_ABI, "idToMarketParams", [id]),
     read<readonly [bigint, bigint, bigint, bigint, bigint, bigint]>(address, MORPHO_MARKET_ABI, "market", [id]),
-    client.getCode({address: config.oracle, blockNumber}),
-    client.getCode({address: config.rateFeed, blockNumber}),
+    cachedOracleCode !== undefined ? Promise.resolve(cachedOracleCode) : client.getCode({address: config.oracle, blockNumber}),
+    cachedFeedCode !== undefined ? Promise.resolve(cachedFeedCode) : client.getCode({address: config.rateFeed, blockNumber}),
     read<number>(p.loanToken, MARKET_TOKEN_ABI, "decimals"),
     read<number>(p.collateralToken, MARKET_TOKEN_ABI, "decimals"),
     read<Address>(config.oracle, BSC_ORACLE_ABI, "feed"),
@@ -90,6 +137,8 @@ async function readWithinWindow(client: PublicClient, config: BscMorphoConfig, w
     || Number(loanDecimals) !== BSC_MORPHO.loanDecimals || Number(collateralDecimals) !== BSC_MORPHO.collateralDecimals) {
     throw new Error("The BNB Chain oracle or tokens could not be verified.");
   }
+  if (cachedOracleCode === undefined && oracleCode && oracleCode !== "0x") codeCache.set(oracleCodeKey, oracleCode);
+  if (cachedFeedCode === undefined && feedCode && feedCode !== "0x") codeCache.set(feedCodeKey, feedCode);
   if (stored[4] === 0n) throw new BscMarketNotCreated();
   for (const key of ["loanToken", "collateralToken", "oracle", "irm"] as const) {
     if (params[key].toLowerCase() !== p[key].toLowerCase()) throw new Error("The live market identity differs from the reviewed market.");

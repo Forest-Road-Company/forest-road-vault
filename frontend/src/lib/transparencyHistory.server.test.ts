@@ -83,14 +83,14 @@ describe("transparencyHistory.server", () => {
     expect(readRange).toHaveBeenNthCalledWith(2, PROTOCOL_DEPLOYMENT_BLOCK + 101n, PROTOCOL_DEPLOYMENT_BLOCK + 120n);
     expect(getChainId).toHaveBeenCalledTimes(1);
 
-    // Within 60s, returns cached answer without RPC calls.
-    clock += 30_000;
+    // Within 300s, returns cached answer without RPC calls.
+    clock += 200_000;
     const cached = await loadTransparencyHistory(deps);
     expect(cached).toEqual(first);
     expect(readRange).toHaveBeenCalledTimes(2);
 
-    // After 60s, advances finalized cursor incrementally without rescanning deployment..100.
-    clock += 35_000;
+    // After 300s, advances finalized cursor incrementally without rescanning deployment..100.
+    clock += 110_000;
     finalized = PROTOCOL_DEPLOYMENT_BLOCK + 130n;
     latest = PROTOCOL_DEPLOYMENT_BLOCK + 140n;
     const refreshed = await loadTransparencyHistory(deps);
@@ -178,7 +178,7 @@ describe("transparencyHistory.server", () => {
     const fresh = await serveTransparencyHistory(deps);
     expect(fresh.stale).toBe(false);
 
-    clock += 90_000;
+    clock += 310_000;
     shouldFail = true;
     const stale = await serveTransparencyHistory(deps);
     expect(stale.stale).toBe(true);
@@ -287,5 +287,38 @@ describe("transparencyHistory.server", () => {
       unissuedInterestFees: "25128",
       cumulativeAccruedSenior: "226249",
     });
+  });
+
+  it("includes asOfTimestamp & deploymentTimestamp and caches deploymentTimestamp once across refreshes", async () => {
+    let clock = 10_000;
+    let latest = PROTOCOL_DEPLOYMENT_BLOCK + 100n;
+    let latestTimestamp = 1_795_100_000n;
+    const getDeploymentTimestamp = vi.fn(async () => 1_795_000_000n);
+
+    const deps: TransparencyHistoryDeps = {
+      now: () => clock,
+      getChainId: async () => EXPECTED_CHAIN.id,
+      getLatestAndFinalizedBlocks: async () => ({
+        latest,
+        finalized: PROTOCOL_DEPLOYMENT_BLOCK + 50n,
+        latestTimestamp,
+        finalizedTimestamp: 1_795_050_000n,
+      }),
+      getDeploymentTimestamp,
+      readRange: async () => emptyEvents(),
+    };
+
+    const first = await loadTransparencyHistory(deps);
+    expect(first.asOfTimestamp).toBe("1795100000");
+    expect(first.deploymentTimestamp).toBe("1795000000");
+    expect(getDeploymentTimestamp).toHaveBeenCalledTimes(1);
+
+    clock += 310_000;
+    latest = PROTOCOL_DEPLOYMENT_BLOCK + 150n;
+    latestTimestamp = 1_795_150_000n;
+    const second = await loadTransparencyHistory(deps);
+    expect(second.asOfTimestamp).toBe("1795150000");
+    expect(second.deploymentTimestamp).toBe("1795000000");
+    expect(getDeploymentTimestamp).toHaveBeenCalledTimes(1);
   });
 });

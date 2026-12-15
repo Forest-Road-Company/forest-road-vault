@@ -784,4 +784,75 @@ describe("review fixes", () => {
       ),
     ).rejects.toThrow(/Yield Network snapshot block does not match/);
   });
+
+  it("sets ANSWER_FRESH_MS to 300s, deduplicates PointsModule wiring by blockHash, batches totals, and reuses Morpho ownerStatus", async () => {
+    expect(ANSWER_FRESH_MS).toBe(300_000);
+    const BLOCK_HASH = `0x${"ab".repeat(32)}` as Hex;
+    const NEW_HASH = `0x${"cd".repeat(32)}` as Hex;
+    let storageCalls = 0;
+    const multicallBatches: Array<Array<{functionName: string; args?: readonly unknown[]}>> = [];
+
+    const baseClient = chain.client();
+    const trackedClient = {
+      ...baseClient,
+      getStorageAt: async (args: never) => {
+        storageCalls += 1;
+        return baseClient.getStorageAt(args);
+      },
+      multicall: async (args: {contracts: Array<{address: Address; functionName: string; args?: readonly unknown[]}>; blockNumber?: bigint}) => {
+        multicallBatches.push(args.contracts.map((c) => ({functionName: c.functionName, args: c.args})));
+        return (baseClient.multicall as (a: unknown) => Promise<unknown[]>)(args);
+      },
+    } as unknown as PublicClient;
+
+    // 1. Provide Morpho ownerStatus for ALICE at the exact same finalized block + blockHash.
+    const ownerStatus = new Map<string, {blocked: boolean; tracked: readonly [bigint, bigint]}>([
+      [ALICE.toLowerCase(), {blocked: false, tracked: [100n * E18, 0n]}],
+    ]);
+    const morphoWithStatus: MorphoLeaderboard = {
+      enabled: true,
+      asOfBlock: chain.finalized,
+      asOfTimestamp: timeOf(chain.finalized),
+      asOfBlockHash: BLOCK_HASH,
+      points: new Map([[ALICE.toLowerCase(), 50n * E18]]),
+      withheld: 0,
+      ownerStatus,
+    };
+
+    const first = enabled(
+      await loadPointsLeaderboard(deps({client: trackedClient, morpho: async () => morphoWithStatus})),
+    );
+    expect(first.ranked).toBeGreaterThan(0);
+    expect(storageCalls).toBe(1);
+    // ALICE's trackedBalances and isJurisdictionBlocked were reused from Morpho ownerStatus, never re-read!
+    const allFnCalls = multicallBatches.flat();
+    expect(
+      allFnCalls.some(
+        (c) =>
+          (c.functionName === "trackedBalances" || c.functionName === "isJurisdictionBlocked") &&
+          String(c.args?.[0] ?? "").toLowerCase() === ALICE.toLowerCase(),
+      ),
+    ).toBe(false);
+    // totals() was fetched via multicall (never unbatched readContract).
+    expect(allFnCalls.some((c) => c.functionName === "totals")).toBe(true);
+
+    // 2. Second leaderboard build at the exact same finalized blockHash skips eth_getStorageAt via wiring cache!
+    const second = enabled(
+      await loadPointsLeaderboard(deps({client: trackedClient, morpho: async () => morphoWithStatus})),
+    );
+    expect(second.asOfBlock).toBe(first.asOfBlock);
+    expect(storageCalls).toBe(1);
+
+    // 3. A new finalized blockHash MUST re-verify eth_getStorageAt fail-closed!
+    chain.implementation = "0x000000000000000000000000000000000000bad0";
+    await expect(
+      loadPointsLeaderboard(
+        deps({
+          client: trackedClient,
+          morpho: async () => ({...morphoWithStatus, asOfBlockHash: NEW_HASH}),
+        }),
+      ),
+    ).rejects.toThrow(/implementation changed/);
+    expect(storageCalls).toBe(2);
+  });
 });

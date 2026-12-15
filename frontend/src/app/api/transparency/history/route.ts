@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const BROWSER_CACHE = "public, max-age=0, must-revalidate";
-const FRESH_CDN_CACHE = "public, s-maxage=60, stale-while-revalidate=300, stale-if-error=600";
+const FRESH_CDN_CACHE = "public, s-maxage=300, stale-while-revalidate=600, stale-if-error=600";
 const STALE_CDN_CACHE = "public, s-maxage=60";
 
 export async function GET(request: Request) {

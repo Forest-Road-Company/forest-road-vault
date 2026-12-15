@@ -120,4 +120,21 @@ describe("BNB Chain market read", () => {
     await expect(readBscMorphoMarket(fakeClient({headAge: 91n}), config)).rejects.toThrow(/unavailable/);
     await expect(readBscMorphoMarket(fakeClient({reorg: true}), config)).rejects.toThrow(/reorganized/);
   });
+
+  it("deduplicates 5 getBlock calls down to 1 in poll mode and memoizes immutable oracle & feed code per client", async () => {
+    const client = fakeClient();
+    const getBlockSpy = vi.spyOn(client, "getBlock");
+    const getCodeSpy = vi.spyOn(client, "getCode");
+    const getChainIdSpy = vi.spyOn(client, "getChainId");
+
+    await readBscMorphoMarket(client, config, WALLET, {verifyClosingHead: false});
+    expect(getBlockSpy).toHaveBeenCalledTimes(1);
+    expect(getCodeSpy).toHaveBeenCalledTimes(2);
+    expect(getChainIdSpy).toHaveBeenCalledTimes(1);
+
+    await readBscMorphoMarket(client, config, WALLET, {verifyClosingHead: false});
+    expect(getBlockSpy).toHaveBeenCalledTimes(2);
+    expect(getCodeSpy).toHaveBeenCalledTimes(2);
+    expect(getChainIdSpy).toHaveBeenCalledTimes(1);
+  });
 });

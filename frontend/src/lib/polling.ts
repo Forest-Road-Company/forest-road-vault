@@ -4,7 +4,8 @@
  * - a user's own transaction refreshes every query at once (useWriteFlow invalidates them all);
  * - returning to a tab refetches anything older than READ_STALE_MS;
  * - a tab in the background does not poll (TanStack Query's refetchIntervalInBackground defaults to false).
- * The Morpho market (whose snapshot must be under 30 s old to act on) and the buy quote keep their own faster timers.
+ * The Morpho markets (30s connected / 60s idle, plus a mandatory live re-read before signing) and the buy quote
+ * keep their own timers.
  */
 
 /** Queries younger than this are served from cache on mount and on window focus. */
@@ -28,10 +29,14 @@ export const EVENT_WATCH_POLL_MS = 60_000;
 /** How often a connected wallet's RPC is re-checked against the site's. */
 export const RPC_ALIGNMENT_POLL_MS = 60_000;
 
+/** Ethereum Morpho market poll intervals (connected vs disconnected read-only display). */
+export const MARKET_POLL_CONNECTED = {refetchInterval: 30_000} as const;
+export const MARKET_POLL_IDLE = {refetchInterval: 60_000} as const;
+
 /** BNB Chain reads go through the site's own server-side read proxy and its server-only BNB Chain and Ethereum
- *  providers, not the public key above. The BNB Chain market keeps the Ethereum market's rule: its snapshot must
- *  be under 30 s old to act on. */
-export const BSC_MARKET_POLL = {refetchInterval: 15_000} as const;
+ *  providers, not the public key above. Connected tabs poll every 30s; disconnected read-only tabs poll every 60s. */
+export const BSC_MARKET_POLL = {refetchInterval: 30_000} as const;
+export const BSC_MARKET_POLL_IDLE = {refetchInterval: 60_000} as const;
 
 /** A tracked BNB Chain redemption: its lifecycle moves over minutes to days. */
 export const BSC_REDEEM_STATUS_POLL = {refetchInterval: 60_000} as const;

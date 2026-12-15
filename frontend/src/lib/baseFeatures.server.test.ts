@@ -1,10 +1,11 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {concat, getAddress, pad, toHex, zeroHash, type Address, type Hex} from "viem";
 import {
   BASE_BRIDGE,
   BaseIrisAmbiguousError,
   baseStatusClientKey,
   checkBaseRedeemStatusRateLimit,
+  createBaseBridgeReaders,
   fetchBaseIrisStatus,
   loadBaseBuyConfig,
   loadBaseMorphoConfig,
@@ -13,6 +14,7 @@ import {
   loadBaseRedeemConfig,
   loadBaseRedeemTrackingConfig,
   parseIrisApiOrigin,
+  resetBaseReaderCacheForTests,
   resetBaseRedeemStatusRateLimits,
   BridgeUnavailable,
 } from "./baseFeatures.server";
@@ -446,6 +448,47 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       expect(checkBaseRedeemStatusRateLimit("attacker", t0 + 1_000).allowed).toBe(false);
     } finally {
       resetBaseRedeemStatusRateLimits();
+    }
+  });
+
+  it("caches verified getChainId and non-empty eth_getCode across createBaseBridgeReaders requests while never caching EOA 0x", async () => {
+    resetBaseReaderCacheForTests();
+    const EOA = getAddress("0x0000000000000000000000000000000000000e0b");
+    let ethChainCalls = 0;
+    let baseCodeCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string; params: unknown[]};
+      if (body.method === "eth_chainId") {
+        if (url.includes("eth-base-cache")) ethChainCalls += 1;
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: url.includes("eth-base-cache") ? "0x1" : "0x2105"}), {status: 200});
+      }
+      if (body.method === "eth_getBlockByNumber") {
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: {number: "0x64", hash: `0x${"cd".repeat(32)}`, timestamp: "0x64"}}), {status: 200});
+      }
+      if (body.method === "eth_getCode") {
+        baseCodeCalls += 1;
+        const target = String(body.params[0]).toLowerCase();
+        return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: target === EOA.toLowerCase() ? "0x" : "0x6080"}), {status: 200});
+      }
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: "0x"}), {status: 200});
+    });
+    try {
+      const r1 = createBaseBridgeReaders("https://eth-base-cache.invalid", "https://base-cache-rpc.invalid");
+      const r2 = createBaseBridgeReaders("https://eth-base-cache.invalid", "https://base-cache-rpc.invalid");
+      await r1.ethereum.block();
+      await r2.ethereum.block();
+      expect(ethChainCalls).toBe(1);
+      expect(await r1.base.code(A2, 100n)).toBe("0x6080");
+      expect(await r2.base.code(A2, 101n)).toBe("0x6080");
+      expect(baseCodeCalls).toBe(1);
+      // EOA ("0x" normalized by viem getCode to undefined) must never be cached.
+      expect(await r1.base.code(EOA, 100n)).toBeUndefined();
+      expect(await r2.base.code(EOA, 101n)).toBeUndefined();
+      expect(baseCodeCalls).toBe(3);
+    } finally {
+      fetchSpy.mockRestore();
+      resetBaseReaderCacheForTests();
     }
   });
 });

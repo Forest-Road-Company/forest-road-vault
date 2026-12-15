@@ -9,7 +9,7 @@
 
 import {useEffect, useMemo, useState} from "react";
 import {parseAbi} from "viem";
-import {useBlockNumber, useReadContract, useReadContracts} from "wagmi";
+import {useReadContract, useReadContracts} from "wagmi";
 import {
   CONTRACTS,
   EXPLORER_BASE_URL,
@@ -108,9 +108,8 @@ export function TransparencyDashboard() {
   // JO-04: zero on the reviewed pre-freeze vault implementation, undefined while unknown.
   const unresolvedPastDueExposure = exitFreezeExposure(useVaultExitFreeze(CONTRACTS.sUSDfr!, PROTOCOL_POLL));
   // A "live" dashboard that freezes at page-load is dishonest, so it polls, every
-  // five minutes (a single multicall + one blockNumber call; lib/polling.ts).
+  // five minutes (a single multicall including MULTICALL3.getBlockNumber(); lib/polling.ts).
   const POLL = PROTOCOL_POLL;
-  const {data: blockNumber} = useBlockNumber({query: POLL});
   const [revenue, setRevenue] = useState<RevenueState>({phase: "loading"});
   const [creditPerformance, setCreditPerformance] =
     useState<CreditPerformanceState>({phase: "loading"});
@@ -224,8 +223,8 @@ export function TransparencyDashboard() {
         : undefined;
   const reserveLossExitsLocked =
     data?.[31]?.status === "success" ? (data[31].result as boolean) : undefined;
-  const multicallBlockNumber = v(32);
-  const snapshotBlock = multicallBlockNumber ?? blockNumber;
+  const blockNumber = v(32);
+  const snapshotBlock = blockNumber;
   const custodyShortfall = v(33);
   const observedIdleRaw =
     data?.[34]?.status === "success"

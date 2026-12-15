@@ -20,6 +20,11 @@ import {
   type OwnerPoints,
   type RateEpoch,
 } from "@/lib/morphoPoints";
+import {
+  getVerifiedPointsModuleWiring,
+  resetPointsWiringCache,
+  setVerifiedPointsModuleWiring,
+} from "@/lib/pointsWiringCache.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
 
 export {MorphoPointsIntegrityError};
@@ -105,7 +110,7 @@ export const LOG_RESULT_LIMIT = 1_000;
  */
 export const MAX_SPLITS_PER_RANGE = 64;
 const MAX_BLOCK_HEADER_CACHE = 5_000;
-const WALLET_CACHE_TTL_MS = 60_000;
+const WALLET_CACHE_TTL_MS = 180_000;
 const MAX_WALLET_CACHE = 500;
 
 /** Morpho Blue's collateral events and the two views the loader checks against. */
@@ -292,6 +297,7 @@ export type MorphoPointsDeps = {
 type Snapshot = {
   asOfBlock: bigint;
   asOfTimestamp: bigint;
+  asOfBlockHash?: Hex;
   owners: Map<string, OwnerPoints>;
   rateEpochs: number;
   history: History;
@@ -643,6 +649,7 @@ export function resetMorphoPointsCache(): void {
   blockHeaderCache.clear();
   walletAnswerCache.clear();
   walletAnswerInFlight.clear();
+  resetPointsWiringCache();
 }
 
 function historyCursorKey(h: History): string {
@@ -883,13 +890,33 @@ async function verifyMarket(deps: MorphoPointsDeps, block: bigint): Promise<void
   if ((await client.getChainId()) !== EXPECTED_CHAIN.id) {
     throw new MorphoPointsIntegrityError("points: the archive RPC serves another chain");
   }
-  const params = await client.readContract({
-    address: MORPHO_BLUE,
-    abi: MORPHO_COLLATERAL_ABI,
-    functionName: "idToMarketParams",
-    args: [config.marketId],
+  const verifyReads = (await client.multicall({
+    contracts: [
+      {
+        address: MORPHO_BLUE,
+        abi: MORPHO_COLLATERAL_ABI,
+        functionName: "idToMarketParams",
+        args: [config.marketId],
+      },
+      {address: config.oracle, abi: ORACLE_WIRING_ABI, functionName: "vault"},
+      {address: config.oracle, abi: ORACLE_WIRING_ABI, functionName: "controller"},
+      {address: config.oracle, abi: ORACLE_WIRING_ABI, functionName: "loanToken"},
+      {address: config.oracle, abi: ORACLE_WIRING_ABI, functionName: "ONE_SHARE"},
+    ] as never,
     blockNumber: block,
-  });
+    allowFailure: false,
+    batchSize: RECONCILE_CALLDATA_BYTES,
+  })) as unknown[];
+  if (verifyReads.length !== 5) {
+    throw new MorphoPointsIntegrityError("points: market verification returned the wrong number of answers");
+  }
+  const [params, vault, controller, oracleLoanToken, oneShare] = verifyReads as [
+    readonly [Address, Address, Address, Address, bigint],
+    Address,
+    Address,
+    Address,
+    bigint,
+  ];
   const [loanToken, collateralToken, oracle, irm, lltv] = params;
   if (
     loanToken.toLowerCase() !== contracts.usdc.toLowerCase() ||
@@ -904,12 +931,6 @@ async function verifyMarket(deps: MorphoPointsDeps, block: bigint): Promise<void
   if (oracle.toLowerCase() !== config.oracle.toLowerCase()) {
     throw new MorphoPointsIntegrityError("points: the market's oracle is not the pinned MORPHO_SUSDFR_ORACLE");
   }
-  const wiring = await Promise.all(
-    (["vault", "controller", "loanToken", "ONE_SHARE"] as const).map((functionName) =>
-      client.readContract({address: oracle, abi: ORACLE_WIRING_ABI, functionName, blockNumber: block}),
-    ),
-  );
-  const [vault, controller, oracleLoanToken, oneShare] = wiring as [Address, Address, Address, bigint];
   if (
     vault.toLowerCase() !== contracts.susdfr.toLowerCase() ||
     controller.toLowerCase() !== contracts.controller.toLowerCase() ||
@@ -934,8 +955,10 @@ async function verifyMarket(deps: MorphoPointsDeps, block: bigint): Promise<void
   }
 }
 
-async function checkLedgerWiring(deps: MorphoPointsDeps, block: bigint): Promise<void> {
+async function checkLedgerWiring(deps: MorphoPointsDeps, block: bigint, blockHash?: Hex | null): Promise<void> {
   const {client, contracts} = deps;
+  const cached = getVerifiedPointsModuleWiring(EXPECTED_CHAIN.id, blockHash, contracts.points, contracts.susdfr);
+  if (cached) return;
   const [slot, hook] = await Promise.all([
     client.getStorageAt({address: contracts.points, slot: IMPLEMENTATION_SLOT, blockNumber: block}),
     client.readContract({
@@ -952,6 +975,9 @@ async function checkLedgerWiring(deps: MorphoPointsDeps, block: bigint): Promise
   if ((hook as Address).toLowerCase() !== contracts.points.toLowerCase()) {
     throw new MorphoPointsIntegrityError("points: sUSDfr no longer reports this PointsModule");
   }
+  setVerifiedPointsModuleWiring(EXPECTED_CHAIN.id, blockHash, contracts.points, contracts.susdfr, {
+    implementation: getAddress(implementation),
+  });
 }
 
 /**
@@ -1167,7 +1193,7 @@ async function reconcileAt(
 
 async function buildSnapshot(
   deps: MorphoPointsDeps,
-  asOf: {number: bigint; timestamp: bigint},
+  asOf: {number: bigint; timestamp: bigint; hash?: Hex | null},
   deadline: number,
 ): Promise<Snapshot> {
   const h = historyFor(deps);
@@ -1252,7 +1278,7 @@ async function buildSnapshot(
       await verifyMarket(deps, asOf.number);
       h.verified = true;
     }
-    await checkLedgerWiring(deps, asOf.number);
+    await checkLedgerWiring(deps, asOf.number, asOf.hash);
     await extendEpochs(deps, h, asOf.number, deadline);
     const reconciledAt = await extendCollateral(deps, h, asOf.number, deadline);
     const owners = replayCollateralPoints(h.events, h.epochs, asOf.timestamp);
@@ -1268,6 +1294,7 @@ async function buildSnapshot(
     h.snapshot = {
       asOfBlock: asOf.number,
       asOfTimestamp: asOf.timestamp,
+      ...(asOf.hash ? {asOfBlockHash: asOf.hash} : {}),
       owners,
       rateEpochs: h.epochs.length,
       history: h,
@@ -1291,7 +1318,7 @@ async function buildSnapshot(
  */
 function snapshotAt(
   deps: MorphoPointsDeps,
-  asOf: {number: bigint; timestamp: bigint},
+  asOf: {number: bigint; timestamp: bigint; hash?: Hex | null},
   deadline: number,
 ): Promise<Snapshot> {
   const current = history?.snapshot;
@@ -1385,47 +1412,61 @@ export async function loadMorphoCollateralPoints(
     if (finalized.number < deps.config.fromBlock) {
       throw new MorphoPointsNotReadyError("points: the market's creation block is not finalized yet");
     }
-    const snapshot = await snapshotAt(deps, {number: finalized.number, timestamp: finalized.timestamp}, deadline);
+    const snapshot = await snapshotAt(
+      deps,
+      {number: finalized.number, timestamp: finalized.timestamp, hash: finalized.hash},
+      deadline,
+    );
     snapshotHistory = snapshot.history;
     const block = snapshot.asOfBlock;
     const owner = wallet.toLowerCase();
-    const [position, exempt, blocked, tracked, walletShares] = await Promise.all([
-      deps.client.readContract({
-        address: MORPHO_BLUE,
-        abi: MORPHO_COLLATERAL_ABI,
-        functionName: "position",
-        args: [deps.config.marketId, wallet],
-        blockNumber: block,
-      }),
-      deps.client.readContract({
-        address: deps.contracts.compliance,
-        abi: OWNER_STATUS_ABI,
-        functionName: "isProtocolExempt",
-        args: [wallet],
-        blockNumber: block,
-      }),
-      deps.client.readContract({
-        address: deps.contracts.compliance,
-        abi: OWNER_STATUS_ABI,
-        functionName: "isJurisdictionBlocked",
-        args: [wallet],
-        blockNumber: block,
-      }),
-      deps.client.readContract({
-        address: deps.contracts.points,
-        abi: POINTS_ABI,
-        functionName: "trackedBalances",
-        args: [wallet],
-        blockNumber: block,
-      }),
-      deps.client.readContract({
-        address: deps.contracts.susdfr,
-        abi: ERC20_ABI,
-        functionName: "balanceOf",
-        args: [wallet],
-        blockNumber: block,
-      }),
-    ]);
+    const walletReads = (await deps.client.multicall({
+      contracts: [
+        {
+          address: MORPHO_BLUE,
+          abi: MORPHO_COLLATERAL_ABI,
+          functionName: "position",
+          args: [deps.config.marketId, wallet],
+        },
+        {
+          address: deps.contracts.compliance,
+          abi: OWNER_STATUS_ABI,
+          functionName: "isProtocolExempt",
+          args: [wallet],
+        },
+        {
+          address: deps.contracts.compliance,
+          abi: OWNER_STATUS_ABI,
+          functionName: "isJurisdictionBlocked",
+          args: [wallet],
+        },
+        {
+          address: deps.contracts.points,
+          abi: POINTS_ABI,
+          functionName: "trackedBalances",
+          args: [wallet],
+        },
+        {
+          address: deps.contracts.susdfr,
+          abi: ERC20_ABI,
+          functionName: "balanceOf",
+          args: [wallet],
+        },
+      ] as never,
+      blockNumber: block,
+      allowFailure: false,
+      batchSize: RECONCILE_CALLDATA_BYTES,
+    })) as unknown[];
+    if (walletReads.length !== OWNER_READS) {
+      throw new MorphoPointsIntegrityError("points: wallet read returned the wrong number of answers");
+    }
+    const [position, exempt, blocked, tracked, walletShares] = walletReads as [
+      readonly [bigint, bigint, bigint],
+      boolean,
+      boolean,
+      readonly [bigint, bigint],
+      bigint,
+    ];
     const mine = snapshot.owners.get(owner);
     const collateral = mine?.collateral ?? 0n;
     if (position[2] !== collateral) {
@@ -1477,10 +1518,14 @@ export type MorphoLeaderboard =
       enabled: true;
       asOfBlock: bigint;
       asOfTimestamp: bigint;
+      /** Canonical finalized block hash for `asOfBlock`, when reported by the archive RPC. */
+      asOfBlockHash?: Hex;
       /** Lowercase owners credited with more than zero points, as the per-wallet answer credits them. */
       points: Map<string, bigint>;
       /** Owners whose points the per-wallet answer withholds until PointsModule.reconcile(owner). */
       withheld: number;
+      /** Per-owner compliance and tracked-balance status already read at `asOfBlock` (lowercase keys). */
+      ownerStatus?: Map<string, {blocked: boolean; tracked: readonly [bigint, bigint]}>;
     };
 
 /** Reads one leaderboard owner needs, in this order, for the checks of `loadMorphoCollateralPoints`. */
@@ -1506,12 +1551,17 @@ export async function loadMorphoCollateralLeaderboard(
   if (finalized.number < deps.config.fromBlock) {
     throw new MorphoPointsNotReadyError("points: the market's creation block is not finalized yet");
   }
-  const snapshot = await snapshotAt(deps, {number: finalized.number, timestamp: finalized.timestamp}, deadline);
+  const snapshot = await snapshotAt(
+    deps,
+    {number: finalized.number, timestamp: finalized.timestamp, hash: finalized.hash},
+    deadline,
+  );
   const block = snapshot.asOfBlock;
   // Owners held at zero are checked too: a supply the provider left out would otherwise go uncounted
   // here while the per-wallet answer, reading that owner's position, fails closed.
   const owners = [...snapshot.owners.values()];
   const points = new Map<string, bigint>();
+  const ownerStatus = new Map<string, {blocked: boolean; tracked: readonly [bigint, bigint]}>();
   let withheld = 0;
   const batches: OwnerPoints[][] = [];
   for (let i = 0; i < owners.length; i += RECONCILE_BATCH) {
@@ -1558,14 +1608,24 @@ export async function loadMorphoCollateralLeaderboard(
           await deps.snapshotStore?.clear?.().catch(() => undefined);
           throw new MorphoPointsIntegrityError("points: replayed collateral disagrees with Morpho Blue");
         }
+        const ownerLower = entry.owner.toLowerCase();
+        ownerStatus.set(ownerLower, {blocked, tracked});
         if (exempt || blocked) continue;
         if (tracked[0] > walletShares) {
           withheld += 1;
           continue;
         }
-        if (entry.points > 0n) points.set(entry.owner.toLowerCase(), entry.points);
+        if (entry.points > 0n) points.set(ownerLower, entry.points);
       }
     }
   }
-  return {enabled: true, asOfBlock: block, asOfTimestamp: snapshot.asOfTimestamp, points, withheld};
+  return {
+    enabled: true,
+    asOfBlock: block,
+    asOfTimestamp: snapshot.asOfTimestamp,
+    ...(snapshot.asOfBlockHash ? {asOfBlockHash: snapshot.asOfBlockHash} : {}),
+    points,
+    withheld,
+    ownerStatus,
+  };
 }

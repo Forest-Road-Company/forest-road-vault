@@ -14,7 +14,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import {POINTS_HISTORY_ABI} from "@/lib/abi";
+import {ERC20_ABI, ORACLE_WIRING_ABI, OWNER_STATUS_ABI, POINTS_ABI, POINTS_HISTORY_ABI} from "@/lib/abi";
 import {EXPECTED_CHAIN} from "@/lib/chain";
 import {replayCollateralPoints, type CollateralEvent, type RateEpoch} from "@/lib/morphoPoints";
 import {
@@ -263,6 +263,25 @@ class FakeChain {
         return this.read(args);
       },
       multicall: async (args: {contracts: {address: Address; functionName: string; args?: readonly unknown[]}[]; blockNumber?: bigint}) => {
+        const isVerifyMarket = args.contracts[0]?.functionName === "idToMarketParams";
+        const isSingleWalletRead =
+          args.contracts.length === 5 &&
+          args.contracts[0]?.functionName === "position" &&
+          args.contracts[1]?.functionName === "isProtocolExempt";
+        if (isSingleWalletRead) {
+          const owner = (args.contracts[0]!.args![1] as string).toLowerCase();
+          if (this.positionGate) await this.positionGate(owner);
+          return args.contracts.map((c) => {
+            if (c.functionName === "position") {
+              const forced = this.positionOverride.get(owner);
+              if (forced !== undefined) return [0n, 0n, forced];
+            }
+            return this.read({...c, blockNumber: args.blockNumber});
+          });
+        }
+        if (isVerifyMarket) {
+          return args.contracts.map((c) => this.read({...c, blockNumber: args.blockNumber}));
+        }
         this.multicalls.push({
           block: args.blockNumber ?? this.finalized,
           size: args.contracts.length,
@@ -806,9 +825,18 @@ describe("owners the replay holds at zero (MORPHO-55, M1001-m4-06 and -07)", () 
 });
 
 describe("the cost of reconciling with Morpho Blue (MORPHO-31)", () => {
+  const COMBINED_MULTICALL_ABI = [
+    ...MORPHO_COLLATERAL_ABI,
+    ...ORACLE_WIRING_ABI,
+    ...OWNER_STATUS_ABI,
+    ...POINTS_ABI,
+    ...ERC20_ABI,
+  ] as const;
+
   /** The loader's multicalls go through viem's real multicall; every eth_call it sends is counted. */
-  function countingClient(): {client: PublicClient; ethCalls: () => number} {
+  function countingClient(): {client: PublicClient; ethCalls: () => number; reconcileEthCalls: () => number} {
     let ethCalls = 0;
+    let reconcileEthCalls = 0;
     const real = createPublicClient({
       chain: {...EXPECTED_CHAIN, contracts: {multicall3: {address: "0xcA11bde05977b3631167028862bE2a173976CA11", blockCreated: 0}}},
       transport: custom({
@@ -819,17 +847,31 @@ describe("the cost of reconciling with Morpho Blue (MORPHO-31)", () => {
           const [call, tag] = params as [{data: Hex}, Hex];
           const {args} = decodeFunctionData({abi: multicall3Abi, data: call.data});
           const inner = args[0] as readonly {target: Address; callData: Hex}[];
+          let allPositions = true;
           const results = inner.map((c) => {
-            const decoded = decodeFunctionData({abi: MORPHO_COLLATERAL_ABI, data: c.callData});
+            const decoded = decodeFunctionData({abi: COMBINED_MULTICALL_ABI, data: c.callData});
+            if (decoded.functionName !== "position") allPositions = false;
             const value = chain.read({address: c.target, functionName: decoded.functionName, args: decoded.args, blockNumber: BigInt(tag)});
-            return {success: true, returnData: encodeFunctionResult({abi: MORPHO_COLLATERAL_ABI, functionName: "position", result: value as never})};
+            return {
+              success: true,
+              returnData: encodeFunctionResult({
+                abi: COMBINED_MULTICALL_ABI,
+                functionName: decoded.functionName as never,
+                result: value as never,
+              }),
+            };
           });
+          if (allPositions) reconcileEthCalls++;
           return encodeFunctionResult({abi: multicall3Abi, functionName: "aggregate3", result: results});
         },
       }),
     });
     const fake = chain.client();
-    return {client: {...fake, multicall: (args: never) => real.multicall(args)} as unknown as PublicClient, ethCalls: () => ethCalls};
+    return {
+      client: {...fake, multicall: (args: never) => real.multicall(args)} as unknown as PublicClient,
+      ethCalls: () => ethCalls,
+      reconcileEthCalls: () => reconcileEthCalls,
+    };
   }
 
   function manyOwners(count: number): Address[] {
@@ -843,9 +885,9 @@ describe("the cost of reconciling with Morpho Blue (MORPHO-31)", () => {
     const counting = countingClient();
     const served = credited(await loadMorphoCollateralPoints(owners[0], deps({client: counting.client})));
     expect(served.collateral).toBe(SHARE.toString());
-    // Four chunks x three batches, one eth_call each, and no second pass at the served block.
-    // Before the fix: 14 calls per batch (viem's 1,024-byte default) and the pass repeated: 210.
-    expect(counting.ethCalls()).toBe(12);
+    // Four chunks x three reconcile batches (12) + 1 verifyMarket batch + 1 per-wallet batch = 14 eth_calls.
+    expect(counting.reconcileEthCalls()).toBe(12);
+    expect(counting.ethCalls()).toBe(14);
   });
 
   it("checks at each boundary only the owners it could over-award, and the served block once", async () => {
