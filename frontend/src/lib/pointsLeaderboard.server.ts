@@ -21,6 +21,11 @@ import {
   type MorphoLeaderboard,
 } from "@/lib/morphoPoints.server";
 import {loadPendleLeaderboard, type PendleLeaderboardAnswer} from "@/lib/pendlePoints.server";
+import {
+  getVerifiedPointsModuleWiring,
+  resetPointsWiringCache,
+  setVerifiedPointsModuleWiring,
+} from "@/lib/pointsWiringCache.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
 import {ynVaultAddress} from "@/lib/yieldNetworkVault";
 import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
@@ -147,7 +152,7 @@ export type LeaderboardDeps = {
   protocolDeploymentBlock: bigint;
   now: () => number;
   morpho: (arrivedAt: number) => Promise<MorphoLeaderboard>;
-  yn?: (arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint}) => Promise<YnLeaderboard>;
+  yn?: (arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint; hash?: Hex | null}) => Promise<YnLeaderboard>;
   pendle: (signal?: AbortSignal) => Promise<PendleLeaderboardAnswer>;
   forestRoad: readonly Address[];
   venues: readonly LeaderboardVenue[];
@@ -204,7 +209,7 @@ let lastSavedSnapshotBlock = 0n;
 let queue: Promise<unknown> = Promise.resolve();
 
 /** How long a whole answer is reused, so query spellings Next.js strips cannot each run the loader. */
-export const ANSWER_FRESH_MS = 60_000;
+export const ANSWER_FRESH_MS = 300_000;
 /** How long the last whole answer, with its own block, may stand in while the loader fails. */
 export const ANSWER_STALE_IF_ERROR_MS = 15 * 60_000;
 
@@ -222,6 +227,7 @@ export function resetPointsLeaderboardCache(): void {
   queue = Promise.resolve();
   lastAnswer = null;
   answerInFlight = null;
+  resetPointsWiringCache();
 }
 
 function hex(n: bigint): Hex {
@@ -685,26 +691,68 @@ function discoverTo(deps: LeaderboardDeps, toBlock: bigint, deadline: number): P
 }
 
 /** The chain, the ledger's implementation and every hook that feeds it, as the discovery assumes them. */
-async function checkWiring(deps: LeaderboardDeps, block: bigint): Promise<{supportsBscCredits: boolean}> {
+async function checkWiring(
+  deps: LeaderboardDeps,
+  block: bigint,
+  blockHash?: Hex | null,
+): Promise<{supportsBscCredits: boolean}> {
   const {client, contracts} = deps;
   if ((await client.getChainId()) !== EXPECTED_CHAIN.id) {
     throw new LeaderboardIntegrityError("leaderboard: the archive RPC serves another chain");
   }
-  const [slot, sharesHook, usdfrHook, curatorModule] = await Promise.all([
-    client.getStorageAt({address: contracts.points, slot: IMPLEMENTATION_SLOT, blockNumber: block}),
-    client.readContract({address: contracts.susdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule", blockNumber: block}),
-    client.readContract({address: contracts.usdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule", blockNumber: block}),
-    client.readContract({address: contracts.points, abi: LEDGER_ABI, functionName: "curatorModule", blockNumber: block}),
-  ]);
-  const implementation = slot ? `0x${slot.slice(-40)}` : "";
-  if (!isVerifiedPointsModuleImplementation(implementation)) {
-    throw new LeaderboardIntegrityError("leaderboard: the PointsModule implementation changed; re-verify the discovery");
-  }
+  const cachedWiring = getVerifiedPointsModuleWiring(
+    EXPECTED_CHAIN.id,
+    blockHash,
+    contracts.points,
+    contracts.susdfr,
+  );
   const points = contracts.points.toLowerCase();
-  if ((sharesHook as Address).toLowerCase() !== points || (usdfrHook as Address).toLowerCase() !== points) {
+  let implementation: string;
+  let usdfrHook: Address;
+  let curatorModule: Address;
+  if (cachedWiring) {
+    const reads = await multicall(
+      deps,
+      block,
+      [
+        {address: contracts.usdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule"},
+        {address: contracts.points, abi: LEDGER_ABI, functionName: "curatorModule"},
+      ],
+      2,
+    );
+    implementation = cachedWiring.implementation;
+    [usdfrHook, curatorModule] = reads as [Address, Address];
+  } else {
+    const [slot, reads] = await Promise.all([
+      client.getStorageAt({address: contracts.points, slot: IMPLEMENTATION_SLOT, blockNumber: block}),
+      multicall(
+        deps,
+        block,
+        [
+          {address: contracts.susdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule"},
+          {address: contracts.usdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule"},
+          {address: contracts.points, abi: LEDGER_ABI, functionName: "curatorModule"},
+        ],
+        3,
+      ),
+    ]);
+    implementation = slot ? `0x${slot.slice(-40)}` : "";
+    if (!isVerifiedPointsModuleImplementation(implementation)) {
+      throw new LeaderboardIntegrityError("leaderboard: the PointsModule implementation changed; re-verify the discovery");
+    }
+    let sharesHook: Address;
+    [sharesHook, usdfrHook, curatorModule] = reads as [Address, Address, Address];
+    if (sharesHook.toLowerCase() !== points) {
+      throw new LeaderboardIntegrityError("leaderboard: a token no longer reports this PointsModule");
+    }
+    setVerifiedPointsModuleWiring(EXPECTED_CHAIN.id, blockHash, contracts.points, contracts.susdfr, {
+      implementation: getAddress(implementation),
+    });
+  }
+  if (usdfrHook.toLowerCase() !== points) {
     throw new LeaderboardIntegrityError("leaderboard: a token no longer reports this PointsModule");
   }
-  if ((curatorModule as Address).toLowerCase() !== contracts.curator.toLowerCase()) {
+  if (curatorModule.toLowerCase() !== contracts.curator.toLowerCase()) {
     throw new LeaderboardIntegrityError("leaderboard: the PointsModule reports another CuratorModule");
   }
   return {supportsBscCredits: implementation.toLowerCase() === STAGE2_POINTS_MODULE_IMPLEMENTATION.toLowerCase()};
@@ -747,28 +795,46 @@ async function readOnchain(
   wallets: readonly string[],
   curators: readonly string[],
   supportsBscCredits: boolean,
+  prefetchedOwners?: ReadonlyMap<string, {blocked: boolean; tracked: readonly [bigint, bigint]}>,
 ): Promise<Onchain> {
   const {contracts} = deps;
-  const stride = supportsBscCredits ? 4 : 3;
   const per = await inBatches(wallets, async (batch) => {
-    const calls = batch.flatMap((wallet) => {
+    const calls: unknown[] = [];
+    const layout: Array<{
+      wallet: string;
+      pointsIdx: number;
+      trackedIdx: number | null;
+      blockedIdx: number | null;
+      bscIdx: number | null;
+      prefetched?: {blocked: boolean; tracked: readonly [bigint, bigint]};
+    }> = [];
+    for (const wallet of batch) {
       const account = wallet as Address;
-      const base = [
-        {address: contracts.points, abi: POINTS_ABI, functionName: "pointsOfWallet", args: [account]},
-        {address: contracts.points, abi: POINTS_ABI, functionName: "trackedBalances", args: [account]},
-        {address: contracts.compliance, abi: OWNER_STATUS_ABI, functionName: "isJurisdictionBlocked", args: [account]},
-      ];
-      return supportsBscCredits
-        ? [...base, {address: contracts.points, abi: LEDGER_ABI, functionName: "bscPointsCredited", args: [account]}]
-        : base;
-    });
-    const reads = await multicall(deps, block, calls, batch.length * stride);
-    return batch.map((wallet, j) => ({
-      wallet,
-      points: reads[j * stride] as bigint,
-      tracked: reads[j * stride + 1] as readonly [bigint, bigint],
-      blocked: reads[j * stride + 2] as boolean,
-      bscCredited: supportsBscCredits ? (reads[j * stride + 3] as bigint) : 0n,
+      const prefetched = prefetchedOwners?.get(wallet.toLowerCase());
+      const pointsIdx = calls.length;
+      calls.push({address: contracts.points, abi: POINTS_ABI, functionName: "pointsOfWallet", args: [account]});
+      let trackedIdx: number | null = null;
+      let blockedIdx: number | null = null;
+      if (!prefetched) {
+        trackedIdx = calls.length;
+        calls.push({address: contracts.points, abi: POINTS_ABI, functionName: "trackedBalances", args: [account]});
+        blockedIdx = calls.length;
+        calls.push({address: contracts.compliance, abi: OWNER_STATUS_ABI, functionName: "isJurisdictionBlocked", args: [account]});
+      }
+      let bscIdx: number | null = null;
+      if (supportsBscCredits) {
+        bscIdx = calls.length;
+        calls.push({address: contracts.points, abi: LEDGER_ABI, functionName: "bscPointsCredited", args: [account]});
+      }
+      layout.push({wallet, pointsIdx, trackedIdx, blockedIdx, bscIdx, prefetched});
+    }
+    const reads = await multicall(deps, block, calls, calls.length);
+    return layout.map((item) => ({
+      wallet: item.wallet,
+      points: reads[item.pointsIdx] as bigint,
+      tracked: item.prefetched ? item.prefetched.tracked : (reads[item.trackedIdx!] as readonly [bigint, bigint]),
+      blocked: item.prefetched ? item.prefetched.blocked : (reads[item.blockedIdx!] as boolean),
+      bscCredited: item.bscIdx !== null ? (reads[item.bscIdx] as bigint) : 0n,
     }));
   });
   const classes = Array.from({length: CURATOR_CLASSES}, (_, i) => BigInt(i + 1));
@@ -783,22 +849,15 @@ async function readOnchain(
     );
     return (await multicall(deps, block, calls, batch.length * CURATOR_CLASSES)) as bigint[];
   });
-  const [totals, bscTotals] = await Promise.all([
-    deps.client.readContract({
-      address: contracts.points,
-      abi: LEDGER_ABI,
-      functionName: "totals",
-      blockNumber: block,
-    }) as Promise<readonly [bigint, bigint, bigint]>,
-    supportsBscCredits
-      ? (deps.client.readContract({
-          address: contracts.points,
-          abi: LEDGER_ABI,
-          functionName: "bscPointsCreditTotals",
-          blockNumber: block,
-        }) as Promise<readonly [bigint, bigint]>)
-      : Promise.resolve(null),
-  ]);
+  const totalsCalls = [
+    {address: contracts.points, abi: LEDGER_ABI, functionName: "totals"},
+    ...(supportsBscCredits
+      ? [{address: contracts.points, abi: LEDGER_ABI, functionName: "bscPointsCreditTotals"}]
+      : []),
+  ];
+  const totalsReads = await multicall(deps, block, totalsCalls, totalsCalls.length);
+  const totals = totalsReads[0] as readonly [bigint, bigint, bigint];
+  const bscTotals = supportsBscCredits ? (totalsReads[1] as readonly [bigint, bigint]) : null;
   let shares = 0n;
   let usdfr = 0n;
   let bscCredited = 0n;
@@ -1034,13 +1093,21 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
     const beforeMorpho = deps.now();
     const morpho = await deps.morpho(started);
     const morphoElapsed = Math.max(0, deps.now() - beforeMorpho);
-    let asOf: {number: bigint; timestamp: bigint};
+    let asOf: {number: bigint; timestamp: bigint; hash?: Hex | null};
     if (morpho.enabled) {
-      asOf = {number: morpho.asOfBlock, timestamp: morpho.asOfTimestamp};
+      asOf = {
+        number: morpho.asOfBlock,
+        timestamp: morpho.asOfTimestamp,
+        ...(morpho.asOfBlockHash ? {hash: morpho.asOfBlockHash} : {}),
+      };
     } else {
       const finalized = await deps.client.getBlock({blockTag: "finalized"});
       if (finalized.number === null) throw new LeaderboardNotReadyError("leaderboard: no finalized block");
-      asOf = {number: finalized.number, timestamp: finalized.timestamp};
+      asOf = {
+        number: finalized.number,
+        timestamp: finalized.timestamp,
+        ...(finalized.hash ? {hash: finalized.hash} : {}),
+      };
     }
     if (asOf.number < deps.protocolDeploymentBlock) {
       throw new LeaderboardNotReadyError("leaderboard: the protocol's deployment block is not finalized yet");
@@ -1054,7 +1121,7 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
       throw new LeaderboardIntegrityError("leaderboard: Yield Network snapshot block does not match leaderboard block");
     }
     const ynElapsed = Math.max(0, deps.now() - beforeYn);
-    const {supportsBscCredits} = await checkWiring(deps, asOf.number);
+    const {supportsBscCredits} = await checkWiring(deps, asOf.number, asOf.hash);
     // Preserve an already-expired arrival deadline for queued requests (L25), while crediting
     // cold Morpho/YN scan time spent inside this request so discovery gets its own budget (all stay
     // well inside maxDuration = 120).
@@ -1063,9 +1130,18 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
         ? deadline
         : deadline + Math.min(morphoElapsed, REQUEST_BUDGET_MS) + Math.min(ynElapsed, REQUEST_BUDGET_MS);
     const d = await discoverTo(deps, asOf.number, discoverDeadline);
+    const prefetchedOwners =
+      morpho.enabled && morpho.asOfBlock === asOf.number ? morpho.ownerStatus : undefined;
     let onchain: Onchain;
     try {
-      onchain = await readOnchain(deps, asOf.number, [...d.wallets], [...d.curators], supportsBscCredits);
+      onchain = await readOnchain(
+        deps,
+        asOf.number,
+        [...d.wallets],
+        [...d.curators],
+        supportsBscCredits,
+        prefetchedOwners,
+      );
       skipSnapshotUntilVerified = false;
       await persistDiscoverySnapshot(deps, d);
     } catch (error) {

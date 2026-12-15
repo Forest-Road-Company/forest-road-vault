@@ -207,7 +207,7 @@ describe("public borrowing and lending screen",()=>{
     await waitFor(()=>expect(h.read.mock.calls.length).toBeGreaterThan(before));await screen.findByText(/Wallet:/);
   });
   it("keeps an old snapshot from enabling a money-moving button",async()=>{
-    h.read.mockImplementation(async()=>({...snapshot(),readAt:Date.now()-31_000}));renderMarket();await amount();acknowledge();
+    h.read.mockImplementation(async()=>({...snapshot(),readAt:Date.now()-46_000}));renderMarket();await amount();acknowledge();
     await screen.findByText(/Waiting for current, verified market data/);
     expect(screen.queryByText("100,000 USDC")).not.toBeInTheDocument();expect(screen.getAllByRole("button",{name:"Lend USDC"}).at(-1)).toBeDisabled();
   });

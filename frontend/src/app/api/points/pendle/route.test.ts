@@ -49,8 +49,8 @@ describe("GET /api/points/pendle", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ok: true, enabled: false});
     expect(response.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
-    expect(response.headers.get("cdn-cache-control")).toContain("s-maxage=60");
-    expect(response.headers.get("vercel-cdn-cache-control")).toContain("s-maxage=60");
+    expect(response.headers.get("cdn-cache-control")).toContain("s-maxage=180");
+    expect(response.headers.get("vercel-cdn-cache-control")).toContain("s-maxage=180");
     expect(load).toHaveBeenCalledWith(getAddress(WALLET));
     load.mockClear();
     expect((await call(`?wallet=${MIXED}`)).status).toBe(200);

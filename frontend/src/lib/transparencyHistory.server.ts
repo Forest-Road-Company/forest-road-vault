@@ -28,7 +28,7 @@ import {
   type UnissuedAccrualSnapshot,
 } from "@/lib/transparencyHistory";
 
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 300_000;
 const STALE_IF_ERROR_MS = 600_000;
 const ARCHIVE_HISTORY_CONCURRENCY = 3;
 const MAX_SPLITS_PER_CHUNK = 64;
@@ -98,7 +98,14 @@ export interface TransparencyHistorySnapshotStore {
 export interface TransparencyHistoryDeps {
   now: () => number;
   getChainId: () => Promise<number>;
-  getLatestAndFinalizedBlocks: () => Promise<{latest: bigint; finalized: bigint}>;
+  getLatestAndFinalizedBlocks: () => Promise<{
+    latest: bigint;
+    finalized: bigint;
+    latestTimestamp?: bigint;
+    finalizedTimestamp?: bigint;
+  }>;
+  /** Optional once-cached reader for `PROTOCOL_DEPLOYMENT_BLOCK`'s timestamp. */
+  getDeploymentTimestamp?: () => Promise<bigint>;
   readRange: (fromBlock: bigint, toBlock: bigint) => Promise<TransparencyEventsBatch>;
   /** Optional pinned-block read of `ReserveManager.accrualSnapshot()` for unissued senior & fee claims. */
   readUnissuedAccrual?: (asOfBlock: bigint) => Promise<UnissuedAccrualSnapshot>;
@@ -539,16 +546,29 @@ function defaultDeps(): TransparencyHistoryDeps {
     snapshotStore: blobTransparencySnapshotStore(),
     getChainId: () => client.getChainId(),
     getLatestAndFinalizedBlocks: async () => {
-      const [latest, finalizedBlock] = await Promise.all([
-        client.getBlockNumber(),
+      const [latestBlock, finalizedBlock] = await Promise.all([
+        client.getBlock({blockTag: "latest"}),
         client.getBlock({blockTag: "finalized"}).catch(() => null),
       ]);
+      if (latestBlock.number === null) {
+        throw new Error("archive RPC returned pending block for latest");
+      }
+      const latest = latestBlock.number;
       // Fall back to a conservative 64-block finality margin if the RPC omits the finalized tag (e.g. local anvil).
       const fallbackFinalized = latest > 64n ? latest - 64n : 0n;
       const finalized = finalizedBlock?.number != null && finalizedBlock.number <= latest
         ? finalizedBlock.number
         : fallbackFinalized;
-      return {latest, finalized};
+      return {
+        latest,
+        finalized,
+        latestTimestamp: latestBlock.timestamp,
+        ...(finalizedBlock?.timestamp !== undefined ? {finalizedTimestamp: finalizedBlock.timestamp} : {}),
+      };
+    },
+    getDeploymentTimestamp: async () => {
+      const deploymentBlock = await client.getBlock({blockNumber: PROTOCOL_DEPLOYMENT_BLOCK});
+      return deploymentBlock.timestamp;
     },
     readUnissuedAccrual: async (asOfBlock) => {
       if (!CONTRACTS.ReserveManager) return {seniorUnissued: 0n, feeUnissued: 0n};
@@ -650,6 +670,7 @@ function defaultDeps(): TransparencyHistoryDeps {
 }
 
 let verifiedChain = false;
+let cachedDeploymentTimestamp: bigint | null = null;
 let finalizedCursor: FinalizedCursor | null = null;
 let hydratedFromStore = false;
 let skipSnapshotUntilVerified = false;
@@ -661,6 +682,7 @@ let answerInFlight: Promise<TransparencyHistoryWire> | null = null;
 /** Test helper: clears module-level caches between isolated test cases. */
 export function resetTransparencyHistoryCacheForTests(): void {
   verifiedChain = false;
+  cachedDeploymentTimestamp = null;
   finalizedCursor = null;
   hydratedFromStore = false;
   skipSnapshotUntilVerified = false;
@@ -693,8 +715,25 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
     verifiedChain = true;
   }
 
-  const {latest: asOfBlock, finalized} = await deps.getLatestAndFinalizedBlocks();
+  const {
+    latest: asOfBlock,
+    finalized,
+    latestTimestamp,
+    finalizedTimestamp,
+  } = await deps.getLatestAndFinalizedBlocks();
   if (asOfBlock < PROTOCOL_DEPLOYMENT_BLOCK) throw new Error("archive RPC is behind deployment");
+
+  let deploymentTimestamp = cachedDeploymentTimestamp ?? undefined;
+  if (deploymentTimestamp === undefined && deps.getDeploymentTimestamp) {
+    try {
+      const ts = await deps.getDeploymentTimestamp();
+      cachedDeploymentTimestamp = ts;
+      deploymentTimestamp = ts;
+    } catch {
+      // Optional optimization metadata: proceed cleanly without failing history reads.
+      deploymentTimestamp = undefined;
+    }
+  }
 
   let cursor = finalizedCursor;
   if (
@@ -742,11 +781,20 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
     ? await deps.readUnissuedAccrual(effectiveAsOfBlock)
     : {seniorUnissued: 0n, feeUnissued: 0n};
 
+  const effectiveAsOfTimestamp =
+    effectiveAsOfBlock === asOfBlock
+      ? latestTimestamp
+      : effectiveAsOfBlock === finalized
+        ? finalizedTimestamp
+        : undefined;
+
   let wire: TransparencyHistoryWire;
   try {
     wire = serializeTransparencyHistory(
       summarizeTransparencyHistory({
         asOfBlock: effectiveAsOfBlock,
+        ...(effectiveAsOfTimestamp !== undefined ? {asOfTimestamp: effectiveAsOfTimestamp} : {}),
+        ...(deploymentTimestamp !== undefined ? {deploymentTimestamp} : {}),
         classIds: VERTICALS.map((_, index) => index + 1),
         originated: allEvents.originated,
         funded: allEvents.funded,
@@ -783,7 +831,7 @@ export type ServedTransparencyHistory =
 
 /**
  * Route-facing loader: caches finalized logs incrementally (plus optional private Blob snapshot),
- * coalesces concurrent cold requests, reuses answers for 60s, and surfaces stale fallback errors
+ * coalesces concurrent cold requests, reuses answers for 300s, and surfaces stale fallback errors
  * explicitly so the HTTP route logs failures and shortens CDN TTL instead of re-stamping fresh TTL.
  */
 export async function serveTransparencyHistory(

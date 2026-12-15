@@ -135,7 +135,7 @@ describe("serveLiveVaultYield server caching & stale-if-error", () => {
     resetLiveYieldCacheForTests();
   });
 
-  it("caches fresh snapshots for 60s, deduplicates concurrent reads, and serves stale within 600s on error", async () => {
+  it("caches fresh snapshots for 300s, deduplicates concurrent reads, and serves stale within 600s on error", async () => {
     let nowMs = 1_795_900_000_000;
     const sample = computeLiveVaultYield({
       chainId: 1,
@@ -159,14 +159,14 @@ describe("serveLiveVaultYield server caching & stale-if-error", () => {
     expect(a.stale).toBe(false);
     expect(b.answer.netApyBps).toBe(sample.netApyBps);
 
-    // Within 60s TTL -> cached without another read
-    nowMs += 30_000;
+    // Within 300s TTL -> cached without another read
+    nowMs += 200_000;
     const cached = await serveLiveVaultYield({now: () => nowMs, readSnapshot});
     expect(readSnapshot).toHaveBeenCalledTimes(1);
     expect(cached.stale).toBe(false);
 
-    // Past 60s TTL + upstream failure -> serves stale within 600s window
-    nowMs += 40_000;
+    // Past 300s TTL + upstream failure -> serves stale within 600s window
+    nowMs += 110_000;
     const failingRead = vi.fn(async () => {
       throw new Error("rpc_down");
     });

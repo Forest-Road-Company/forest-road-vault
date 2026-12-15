@@ -604,7 +604,10 @@ for (const [name, value] of [
   ["export const POINTS_API_POLL = {refetchInterval: 300_000} as const;", "points API"],
   ["export const EVENT_WATCH_POLL_MS = 60_000;", "event watcher"],
   ["export const RPC_ALIGNMENT_POLL_MS = 60_000;", "RPC alignment"],
-  ["export const BSC_MARKET_POLL = {refetchInterval: 15_000} as const;", "BNB Chain market (server read proxy)"],
+  ["export const MARKET_POLL_CONNECTED = {refetchInterval: 30_000} as const;", "Ethereum Morpho market (connected)"],
+  ["export const MARKET_POLL_IDLE = {refetchInterval: 60_000} as const;", "Ethereum Morpho market (idle)"],
+  ["export const BSC_MARKET_POLL = {refetchInterval: 30_000} as const;", "BNB Chain market (server read proxy)"],
+  ["export const BSC_MARKET_POLL_IDLE = {refetchInterval: 60_000} as const;", "BNB Chain market (idle)"],
   ["export const BSC_REDEEM_STATUS_POLL = {refetchInterval: 60_000} as const;", "BNB Chain redemption status (server route)"],
 ] as const) {
   check(`polling policy: ${value}`, polling.includes(name));

@@ -5,6 +5,7 @@ import {formatUnits} from "viem";
 import {useAccount} from "wagmi";
 import {baseAddress, baseUint} from "@/lib/baseBridge";
 import {baseBuyBuildEnabled, baseRedeemBuildEnabled} from "@/lib/multichainFlags";
+import {ACCOUNT_POLL} from "@/lib/polling";
 
 type BasePositionState = {
   owner: string;
@@ -72,7 +73,7 @@ function BasePosition() {
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void read();
-    }, 30_000);
+    }, ACCOUNT_POLL.refetchInterval);
     return () => {
       controller.abort();
       window.clearInterval(timer);

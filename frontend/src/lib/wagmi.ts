@@ -136,6 +136,8 @@ export const wagmiConfig =
         chains: [mainnet],
         connectors: productionConnectors(),
         // Always the same-origin proxy on mainnet (contracts.ts refuses anything else).
+        // Client-level Multicall3 batching packs concurrent readContract hooks into one eth_call.
+        batch: {multicall: {wait: 16}},
         transports: {[mainnet.id]: appTransport()},
         ssr: true,
       })

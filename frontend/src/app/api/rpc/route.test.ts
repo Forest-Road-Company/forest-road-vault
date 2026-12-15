@@ -1375,8 +1375,11 @@ describe("secondary RPC failover (RPC_PROXY_FALLBACK_URL)", () => {
     expect(errorLog).toHaveBeenCalledWith("rpc.proxy upstream_failover_to_fallback");
 
     // Next request within cooldown routes directly to fallback without hitting primary again.
+    // Use a non-cached method so this verifies fallback routing rather than the eth_blockNumber micro-cache.
     hits.length = 0;
-    const second = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    const second = await read(
+      await POST(rpcRequest(call("eth_getTransactionReceipt", [`0x${"ab".repeat(32)}`]))),
+    );
     expect(second.status).toBe(200);
     expect(second.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x1234"});
     expect(hits).toEqual([FALLBACK]);
@@ -1446,5 +1449,133 @@ describe("secondary RPC failover (RPC_PROXY_FALLBACK_URL)", () => {
     expect(answer.status).toBe(502);
     expect(answer.text).not.toContain(FALLBACK_KEY);
     expect(everythingLogged()).not.toContain(FALLBACK_KEY);
+  });
+});
+
+describe("safe read micro-caching", () => {
+  it("caches verified eth_chainId (60s) and eth_blockNumber (6s), expiring cleanly on TTL and reset", async () => {
+    let nowMs = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    let blockReads = 0;
+    upstream.forward = (payload) => {
+      const req = payload as {id: number; method: string};
+      if (req.method === "eth_blockNumber") {
+        blockReads += 1;
+        return jsonResponse({jsonrpc: "2.0", id: req.id, result: `0x${(0x2000 + blockReads).toString(16)}`});
+      }
+      return jsonResponse({jsonrpc: "2.0", id: req.id, result: "0x"});
+    };
+
+    // eth_chainId: 1 startup chain check + 1 forwarded read = 2 upstream eth_chainId calls;
+    // second call serves from 60s micro-cache with zero extra upstream calls.
+    const c1 = await read(await POST(rpcRequest(call("eth_chainId"))));
+    const c2 = await read(await POST(rpcRequest(call("eth_chainId"))));
+    expect(c1.body).toEqual({jsonrpc: "2.0", id: 1, result: SEPOLIA});
+    expect(c2.body).toEqual({jsonrpc: "2.0", id: 1, result: SEPOLIA});
+    expect(chainProbes()).toBe(2);
+
+    // eth_blockNumber caches for 6s
+    const b1 = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    nowMs += 5_000;
+    const b2 = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    expect(b1.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x2001"});
+    expect(b2.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x2001"});
+    expect(blockReads).toBe(1);
+
+    // Past 6s -> eth_blockNumber refreshes, while eth_chainId stays cached (< 60s)
+    nowMs += 2_000;
+    const b3 = await read(await POST(rpcRequest(call("eth_blockNumber"))));
+    const c3 = await read(await POST(rpcRequest(call("eth_chainId"))));
+    expect(b3.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x2002"});
+    expect(c3.body).toEqual({jsonrpc: "2.0", id: 1, result: SEPOLIA});
+    expect(blockReads).toBe(2);
+    expect(chainProbes()).toBe(2);
+
+    // Past 60s -> eth_chainId refreshes (1 new forwarded read)
+    nowMs += 60_000;
+    await POST(rpcRequest(call("eth_chainId")));
+    expect(chainProbes()).toBe(3);
+
+    // Test reset clears both chain-check and read micro-caches cleanly (+1 startup probe, +1 forwarded)
+    resetRpcProxyStateForTests();
+    await POST(rpcRequest(call("eth_chainId")));
+    expect(chainProbes()).toBe(5);
+  });
+
+  it("caches immutable historical numeric blocks (>64 deep) and non-empty eth_getCode, never tags, recent blocks, or EOA 0x", async () => {
+    const HASH_OLD = `0x${"11".repeat(32)}`;
+    const HASH_RECENT = `0x${"22".repeat(32)}`;
+    const HASH_LATEST = `0x${"33".repeat(32)}`;
+    const EOA = "0x0000000000000000000000000000000000000e0a";
+    let getBlockCalls = 0;
+    let getCodeCalls = 0;
+    upstream.forward = (payload) => {
+      const handle = (req: {id: number; method: string; params?: unknown[]}) => {
+        if (req.method === "eth_blockNumber") {
+          return {jsonrpc: "2.0", id: req.id, result: "0x1000"}; // 4096
+        }
+        if (req.method === "eth_getBlockByNumber") {
+          getBlockCalls += 1;
+          const tag = req.params?.[0] as string;
+          if (tag === "latest") return {jsonrpc: "2.0", id: req.id, result: {number: "0x1000", hash: HASH_LATEST, timestamp: "0x64"}};
+          if (tag === "0xf00") return {jsonrpc: "2.0", id: req.id, result: {number: "0xf00", hash: HASH_OLD, timestamp: "0x50"}};
+          return {jsonrpc: "2.0", id: req.id, result: {number: tag, hash: HASH_RECENT, timestamp: "0x63"}};
+        }
+        if (req.method === "eth_getCode") {
+          getCodeCalls += 1;
+          const addr = String(req.params?.[0] ?? "").toLowerCase();
+          return {jsonrpc: "2.0", id: req.id, result: addr === EOA ? "0x" : "0x6080604052"};
+        }
+        return {jsonrpc: "2.0", id: req.id, result: "0x1"};
+      };
+      return jsonResponse(Array.isArray(payload) ? payload.map(handle) : handle(payload as {id: number; method: string; params?: unknown[]}));
+    };
+
+    // Establish tip = 0x1000 (4096)
+    await POST(rpcRequest(call("eth_blockNumber")));
+
+    // Historical numeric block 0xf00 (3840, 256 blocks deep) caches cleanly on second read
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["0xf00", false])));
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["0xf00", false])));
+    expect(getBlockCalls).toBe(1);
+
+    // Recent block 0xfef (4079, only 17 blocks deep) MUST NOT cache
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["0xfef", false])));
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["0xfef", false])));
+    expect(getBlockCalls).toBe(3);
+
+    // Named tag "latest" MUST NOT cache
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["latest", false])));
+    await POST(rpcRequest(call("eth_getBlockByNumber", ["latest", false])));
+    expect(getBlockCalls).toBe(5);
+
+    // Non-empty contract code at "latest" caches; EOA "0x" NEVER caches
+    await POST(rpcRequest(call("eth_getCode", [ADDRESS, "latest"])));
+    await POST(rpcRequest(call("eth_getCode", [ADDRESS, "latest"])));
+    expect(getCodeCalls).toBe(1);
+
+    await POST(rpcRequest(call("eth_getCode", [EOA, "latest"])));
+    await POST(rpcRequest(call("eth_getCode", [EOA, "latest"])));
+    expect(getCodeCalls).toBe(3);
+
+    // Partial cache hit in a batch forwards only the uncached entry while preserving client IDs & order
+    const forwardedBefore = forwardedPayloads().length;
+    const batchRes = await read(
+      await POST(
+        rpcRequest([
+          call("eth_getCode", [ADDRESS, "latest"], "cached-code"),
+          call("eth_getCode", [EOA, "latest"], "uncached-eoa"),
+          call("eth_getBlockByNumber", ["0xf00", false], "cached-block"),
+        ]),
+      ),
+    );
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body).toEqual([
+      {jsonrpc: "2.0", id: "cached-code", result: "0x6080604052"},
+      {jsonrpc: "2.0", id: "uncached-eoa", result: "0x"},
+      {jsonrpc: "2.0", id: "cached-block", result: {number: "0xf00", hash: HASH_OLD, timestamp: "0x50"}},
+    ]);
+    const latestForwarded = forwardedPayloads()[forwardedBefore] as unknown[];
+    expect(latestForwarded).toHaveLength(1);
   });
 });

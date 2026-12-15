@@ -13,7 +13,7 @@ import {EXPECTED_CHAIN} from "@/lib/chain";
 import {computeLiveVaultYield, type LiveVaultYieldWire} from "@/lib/liveYield";
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
 
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 300_000;
 const STALE_IF_ERROR_MS = 600_000;
 const MAX_SERVER_FACILITIES = 1_000;
 

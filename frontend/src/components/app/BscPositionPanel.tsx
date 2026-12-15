@@ -6,6 +6,7 @@ import {useAccount} from "wagmi";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {address,bscBridgeBuildEnabled,uint} from "@/lib/bscBridge";
 import {bridgeRequest} from "@/lib/bscBuyClient";
+import {ACCOUNT_POLL} from "@/lib/polling";
 
 export function BscPositionPanel(){return bscBridgeBuildEnabled()?<BscPosition/>:null;}
 function BscPosition(){
@@ -29,7 +30,7 @@ function BscPosition(){
     const onVisibility=()=>{if(!document.hidden)void read();};
     if(typeof document!=="undefined")document.addEventListener("visibilitychange",onVisibility);
     void read();
-    const timer=window.setInterval(()=>{if(typeof document!=="undefined"&&document.hidden)return;void read();},30_000);
+    const timer=window.setInterval(()=>{if(typeof document!=="undefined"&&document.hidden)return;void read();},ACCOUNT_POLL.refetchInterval);
     return ()=>{controller.abort();window.clearInterval(timer);if(typeof document!=="undefined")document.removeEventListener("visibilitychange",onVisibility);};
   },[owner]);
   const current=value?.owner.toLowerCase()===owner?.toLowerCase() && !error?value:null;

@@ -33,6 +33,10 @@ export interface SeniorIncomeBreakdown {
 
 export interface TransparencyHistory {
   asOfBlock: bigint;
+  /** Optional unix timestamp (seconds) of `asOfBlock`, so browsers avoid extra `eth_getBlockByNumber` calls. */
+  asOfTimestamp?: bigint;
+  /** Optional unix timestamp (seconds) of `PROTOCOL_DEPLOYMENT_BLOCK`. */
+  deploymentTimestamp?: bigint;
   revenue: {
     originationFees: bigint;
     /** Cumulative delivered interest fees (`WaterfallEngine.Distributed.fee + ReserveManager.AccrualMaterialized.fee`). */
@@ -50,6 +54,8 @@ export interface TransparencyHistory {
 export interface TransparencyHistoryWire {
   ok: true;
   asOfBlock: string;
+  asOfTimestamp?: string;
+  deploymentTimestamp?: string;
   revenue: {
     originationFees: string;
     interestFees: string;
@@ -93,6 +99,8 @@ function sumVaultFees(events: readonly VaultFeeArgs[], field: string): bigint {
 
 export function summarizeTransparencyHistory(input: {
   asOfBlock: bigint;
+  asOfTimestamp?: bigint;
+  deploymentTimestamp?: bigint;
   classIds: readonly number[];
   originated: readonly OriginatedArgs[];
   funded: readonly FundedArgs[];
@@ -142,6 +150,8 @@ export function summarizeTransparencyHistory(input: {
 
   return {
     asOfBlock: input.asOfBlock,
+    ...(input.asOfTimestamp !== undefined ? {asOfTimestamp: input.asOfTimestamp} : {}),
+    ...(input.deploymentTimestamp !== undefined ? {deploymentTimestamp: input.deploymentTimestamp} : {}),
     revenue: {
       originationFees: sumFees(input.originationFees, "OriginationFeeCharged"),
       interestFees: sumFees(input.distributions, "Distributed") + materializedFees,
@@ -165,6 +175,10 @@ export function serializeTransparencyHistory(history: TransparencyHistory): Tran
   return {
     ok: true,
     asOfBlock: history.asOfBlock.toString(),
+    ...(history.asOfTimestamp !== undefined ? {asOfTimestamp: history.asOfTimestamp.toString()} : {}),
+    ...(history.deploymentTimestamp !== undefined
+      ? {deploymentTimestamp: history.deploymentTimestamp.toString()}
+      : {}),
     revenue: {
       originationFees: history.revenue.originationFees.toString(),
       interestFees: history.revenue.interestFees.toString(),
@@ -263,8 +277,16 @@ export function parseTransparencyHistoryResponse(value: unknown): TransparencyHi
       cumulativeAccruedSenior: seniorIncome,
     };
   }
+  const asOfTimestamp =
+    root.asOfTimestamp === undefined ? undefined : decimal(root.asOfTimestamp, "asOfTimestamp");
+  const deploymentTimestamp =
+    root.deploymentTimestamp === undefined
+      ? undefined
+      : decimal(root.deploymentTimestamp, "deploymentTimestamp");
   return {
     asOfBlock: decimal(root.asOfBlock, "asOfBlock"),
+    ...(asOfTimestamp !== undefined ? {asOfTimestamp} : {}),
+    ...(deploymentTimestamp !== undefined ? {deploymentTimestamp} : {}),
     revenue: {
       originationFees: decimal(revenue.originationFees, "originationFees"),
       interestFees: decimal(revenue.interestFees, "interestFees"),

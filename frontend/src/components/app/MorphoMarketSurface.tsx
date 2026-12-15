@@ -4,10 +4,11 @@ import Link from "next/link";
 import {useEffect, useRef, useState, useSyncExternalStore} from "react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {useAccount, usePublicClient, useSwitchChain} from "wagmi";
-import {encodeFunctionData, formatUnits, type Hex} from "viem";
+import {decodeFunctionResult, encodeFunctionData, formatUnits, type Hex} from "viem";
 import {IS_MAINNET} from "@/config/contracts";
 import {decodeWriteError} from "@/lib/errors";
 import {fmtAmount, shortAddress} from "@/lib/format";
+import {MARKET_POLL_CONNECTED, MARKET_POLL_IDLE} from "@/lib/polling";
 import {assertTreasurySupplyCalls, CLOSED_MARKET_LAUNCH, MARKET_SAFE_ABI, MARKET_TOKEN_ABI, MORPHO_MARKET,
   isTreasury, marketAction, parseMarketAmount, treasurySupplyCalls, treasurySupplyDigest,
   type MarketAction, type MarketCall, type MarketLaunch} from "@/lib/morphoMarket";
@@ -103,23 +104,27 @@ export function MorphoMarketSurface({
     setPreparing(false);
   }
   const flow = useWriteFlow();
-  const launchQuery = useQuery({queryKey: ["morpho-launch"], queryFn: loadLaunch, enabled: active, staleTime: 0, retry: 1, refetchInterval: active ? 15_000 : false});
+  const marketPollMs = wallet
+    ? MARKET_POLL_CONNECTED.refetchInterval
+    : MARKET_POLL_IDLE.refetchInterval;
+  const maxSnapshotAgeMs = wallet ? 45_000 : 90_000;
+  const launchQuery = useQuery({queryKey: ["morpho-launch"], queryFn: loadLaunch, enabled: active, staleTime: 0, retry: 1, refetchInterval: active ? marketPollMs : false});
   const launch = !launchQuery.isError ? launchQuery.data ?? CLOSED_MARKET_LAUNCH : CLOSED_MARKET_LAUNCH;
   const marketQuery = useQuery({queryKey: ["morpho-market", wallet ?? null],
-    queryFn: () => readMorphoMarket(client!, wallet), enabled: active && IS_MAINNET && !!client,
-    refetchInterval: active ? 15_000 : false, staleTime: 10_000, retry: 1});
+    queryFn: () => readMorphoMarket(client!, wallet, {verifyClosingHead: false}), enabled: active && IS_MAINNET && !!client,
+    refetchInterval: active ? marketPollMs : false, staleTime: wallet ? 20_000 : 45_000, retry: 1});
   // Use the end of this display second: never extend expiry by rounding down.
   // The actual submission guard below uses the exact millisecond clock.
   const displayNow = now === null ? null : now * 1_000 + 999;
   const fresh = !!marketQuery.data && !marketQuery.isError && displayNow !== null
-    && isMarketQuoteCurrent(marketQuery.data, displayNow) && displayNow - marketQuery.data.readAt < 30_000;
+    && isMarketQuoteCurrent(marketQuery.data, displayNow) && displayNow - marketQuery.data.readAt < maxSnapshotAgeMs;
   const snapshot = fresh ? marketQuery.data : undefined;
   const account = snapshot?.account;
   const treasury = !!wallet && isTreasury(wallet);
   const treasurySeed = treasury && action === "supply";
   const proposalQuery = useQuery({queryKey: ["morpho-treasury-proposal", safe.context?.address ?? null],
     queryFn: () => treasuryProposalState(window.localStorage, safe.context!.sdk, client!),
-    enabled: active && treasury && !!safe.context && !!client, refetchInterval: active ? 15_000 : false, retry: false});
+    enabled: active && treasury && !!safe.context && !!client, refetchInterval: active ? MARKET_POLL_CONNECTED.refetchInterval : false, retry: false});
   const proposal = proposalQuery.data;
   const decimals = isCollateralAction(action) ? MORPHO_MARKET.collateralDecimals : MORPHO_MARKET.loanDecimals;
   const symbol = isCollateralAction(action) ? "sUSDfr" : "USDC";
@@ -215,7 +220,18 @@ export function MorphoMarketSurface({
         if (info.chainId !== 1 || info.safeAddress.toLowerCase() !== wallet.toLowerCase()) throw new Error("The connected Safe changed. Refresh before continuing.");
         if (treasurySeed) {
           if (info.threshold !== 2 || info.owners.length !== 4) throw new Error("The Treasury Safe governance differs from the reviewed 2-of-4 configuration.");
-          const nonce = await client.readContract({address: wallet, abi: MARKET_SAFE_ABI, functionName: "nonce"});
+          const hasMulticallBatch = Boolean((client as {batch?: {multicall?: unknown}}).batch?.multicall);
+          let nonce: bigint;
+          if (hasMulticallBatch && typeof client.call === "function") {
+            const res = await client.call({
+              to: wallet,
+              data: encodeFunctionData({abi: MARKET_SAFE_ABI, functionName: "nonce"}),
+            });
+            if (!res.data || res.data === "0x") throw new Error("The Treasury Safe nonce could not be read.");
+            nonce = decodeFunctionResult({abi: MARKET_SAFE_ABI, functionName: "nonce", data: res.data});
+          } else {
+            nonce = await client.readContract({address: wallet, abi: MARKET_SAFE_ABI, functionName: "nonce"});
+          }
           if (!isCurrentSubmit()) return;
           if (nonce !== current.account.safeNonce) throw new Error("The Treasury nonce changed. Refresh and review again.");
         }

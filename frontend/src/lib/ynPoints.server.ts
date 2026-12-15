@@ -14,6 +14,11 @@ import {OWNER_STATUS_ABI, POINTS_ABI, POINTS_HISTORY_ABI, VAULT_POINTS_ABI, YN_P
 import {createArchiveRpcTransport, isLogSizeLimitError} from "@/lib/archiveTransport.server";
 import {EXPECTED_CHAIN} from "@/lib/chain";
 import {isVerifiedPointsModuleImplementation} from "@/lib/morphoPoints.server";
+import {
+  getVerifiedPointsModuleWiring,
+  resetPointsWiringCache,
+  setVerifiedPointsModuleWiring,
+} from "@/lib/pointsWiringCache.server";
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
 import {ynVaultAddress} from "@/lib/yieldNetworkVault";
 import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
@@ -45,7 +50,7 @@ const REBUILD_BACKOFF_MS = 60_000;
 export const LOG_RESULT_LIMIT = 1_000;
 export const MAX_SPLITS_PER_RANGE = 64;
 const MAX_BLOCK_HEADER_CACHE = 5_000;
-const WALLET_CACHE_TTL_MS = 60_000;
+const WALLET_CACHE_TTL_MS = 180_000;
 const MAX_WALLET_CACHE = 500;
 const EPOCH_WAVE_CONCURRENCY = 4;
 const MAX_FINALITY_SKEW_BLOCKS = 64n;
@@ -697,6 +702,7 @@ export function resetYnPointsCache(): void {
   blockHeaderCache.clear();
   walletAnswerCache.clear();
   walletAnswerInFlight.clear();
+  resetPointsWiringCache();
 }
 
 function historyCursorKey(h: History): string {
@@ -1068,11 +1074,26 @@ async function verifyVault(deps: YnPointsDeps, h: History, block: bigint): Promi
     }
     h.vaultFromBlock = resolved;
   }
-  const [usdc, usdfr, susdfr, controller, queueAddr, compliance, reserves] = (await Promise.all(
-    (["usdc", "usdfr", "susdfr", "controller", "queue", "compliance", "reserves"] as const).map((functionName) =>
-      client.readContract({address: config.vault, abi: YN_POINTS_ABI, functionName, blockNumber: block}),
-    ),
-  )) as [Address, Address, Address, Address, Address, Address, Address];
+  const bindingReads = (await client.multicall({
+    contracts: (["usdc", "usdfr", "susdfr", "controller", "queue", "compliance", "reserves"] as const).map(
+      (functionName) => ({address: config.vault, abi: YN_POINTS_ABI, functionName}),
+    ) as never,
+    blockNumber: block,
+    allowFailure: false,
+    batchSize: RECONCILE_CALLDATA_BYTES,
+  })) as unknown[];
+  if (bindingReads.length !== 7) {
+    throw new YnPointsIntegrityError("yn points: vault binding read returned the wrong number of answers");
+  }
+  const [usdc, usdfr, susdfr, controller, queueAddr, compliance, reserves] = bindingReads as [
+    Address,
+    Address,
+    Address,
+    Address,
+    Address,
+    Address,
+    Address,
+  ];
   if (
     usdc.toLowerCase() !== contracts.usdc.toLowerCase() ||
     usdfr.toLowerCase() !== contracts.usdfr.toLowerCase() ||
@@ -1086,53 +1107,76 @@ async function verifyVault(deps: YnPointsDeps, h: History, block: bigint): Promi
   }
 }
 
-async function checkLedgerWiring(deps: YnPointsDeps, block: bigint): Promise<void> {
+async function checkLedgerWiring(deps: YnPointsDeps, block: bigint, blockHash?: Hex | null): Promise<void> {
   const {client, config, contracts} = deps;
-  const [slot, hook, vaultExempt, vaultTracked, vaultPoints] = await Promise.all([
-    client.getStorageAt({address: contracts.points, slot: IMPLEMENTATION_SLOT, blockNumber: block}),
-    client.readContract({
-      address: contracts.susdfr,
-      abi: VAULT_POINTS_ABI,
-      functionName: "pointsModule",
+  const cachedWiring = getVerifiedPointsModuleWiring(
+    EXPECTED_CHAIN.id,
+    blockHash,
+    contracts.points,
+    contracts.susdfr,
+  );
+  const vaultChecks = [
+    {address: contracts.compliance, abi: OWNER_STATUS_ABI, functionName: "isProtocolExempt", args: [config.vault]},
+    {address: contracts.points, abi: POINTS_ABI, functionName: "trackedBalances", args: [config.vault]},
+    {address: contracts.points, abi: POINTS_ABI, functionName: "pointsOfWallet", args: [config.vault]},
+  ];
+  let vaultExempt: boolean;
+  let vaultTracked: readonly [bigint, bigint];
+  let vaultPoints: bigint;
+  if (cachedWiring) {
+    const reads = (await client.multicall({
+      contracts: vaultChecks as never,
       blockNumber: block,
-    }),
-    client.readContract({
-      address: contracts.compliance,
-      abi: OWNER_STATUS_ABI,
-      functionName: "isProtocolExempt",
-      args: [config.vault],
-      blockNumber: block,
-    }),
-    client.readContract({
-      address: contracts.points,
-      abi: POINTS_ABI,
-      functionName: "trackedBalances",
-      args: [config.vault],
-      blockNumber: block,
-    }),
-    client.readContract({
-      address: contracts.points,
-      abi: POINTS_ABI,
-      functionName: "pointsOfWallet",
-      args: [config.vault],
-      blockNumber: block,
-    }),
-  ]);
-  const implementation = slot ? `0x${slot.slice(-40)}` : "";
-  if (!isVerifiedPointsModuleImplementation(implementation)) {
-    throw new YnPointsIntegrityError("yn points: the PointsModule implementation changed; re-verify the mirror");
-  }
-  if ((hook as Address).toLowerCase() !== contracts.points.toLowerCase()) {
-    throw new YnPointsIntegrityError("yn points: sUSDfr no longer reports this PointsModule");
+      allowFailure: false,
+      batchSize: RECONCILE_CALLDATA_BYTES,
+    })) as unknown[];
+    if (reads.length !== 3) {
+      throw new YnPointsIntegrityError("yn points: ledger wiring read returned the wrong number of answers");
+    }
+    [vaultExempt, vaultTracked, vaultPoints] = reads as [boolean, readonly [bigint, bigint], bigint];
+  } else {
+    const [slot, reads] = await Promise.all([
+      client.getStorageAt({address: contracts.points, slot: IMPLEMENTATION_SLOT, blockNumber: block}),
+      client.multicall({
+        contracts: [
+          {address: contracts.susdfr, abi: VAULT_POINTS_ABI, functionName: "pointsModule"},
+          ...vaultChecks,
+        ] as never,
+        blockNumber: block,
+        allowFailure: false,
+        batchSize: RECONCILE_CALLDATA_BYTES,
+      }) as Promise<unknown[]>,
+    ]);
+    if (reads.length !== 4) {
+      throw new YnPointsIntegrityError("yn points: ledger wiring read returned the wrong number of answers");
+    }
+    const [hook, exempt, tracked, points] = reads as [
+      Address,
+      boolean,
+      readonly [bigint, bigint],
+      bigint,
+    ];
+    const implementation = slot ? `0x${slot.slice(-40)}` : "";
+    if (!isVerifiedPointsModuleImplementation(implementation)) {
+      throw new YnPointsIntegrityError("yn points: the PointsModule implementation changed; re-verify the mirror");
+    }
+    if (hook.toLowerCase() !== contracts.points.toLowerCase()) {
+      throw new YnPointsIntegrityError("yn points: sUSDfr no longer reports this PointsModule");
+    }
+    setVerifiedPointsModuleWiring(EXPECTED_CHAIN.id, blockHash, contracts.points, contracts.susdfr, {
+      implementation: getAddress(implementation),
+    });
+    vaultExempt = exempt;
+    vaultTracked = tracked;
+    vaultPoints = points;
   }
   if (!vaultExempt) {
     throw new YnPointsIntegrityError("yn points: YieldNetworkVault is not protocol-exempt on ComplianceRegistry");
   }
-  const tracked = vaultTracked as readonly [bigint, bigint];
-  if (tracked[0] !== 0n || tracked[1] !== 0n) {
+  if (vaultTracked[0] !== 0n || vaultTracked[1] !== 0n) {
     throw new YnPointsIntegrityError("yn points: YieldNetworkVault has non-zero trackedBalances in PointsModule");
   }
-  if ((vaultPoints as bigint) !== 0n) {
+  if (vaultPoints !== 0n) {
     throw new YnPointsIntegrityError("yn points: YieldNetworkVault has non-zero pointsOfWallet in PointsModule");
   }
 }
@@ -1364,7 +1408,7 @@ async function extendVaultEvents(
 
 async function buildSnapshot(
   deps: YnPointsDeps,
-  asOf: {number: bigint; timestamp: bigint},
+  asOf: {number: bigint; timestamp: bigint; hash?: Hex | null},
   deadline: number,
 ): Promise<Snapshot> {
   const h = historyFor(deps);
@@ -1453,7 +1497,7 @@ async function buildSnapshot(
       const targetHeaders = await headers(deps, [maxScanned]);
       const header = targetHeaders.get(maxScanned);
       if (!header) throw new YnPointsIntegrityError("yn points: missing canonical block header");
-      target = {number: maxScanned, timestamp: header.timestamp};
+      target = {number: maxScanned, timestamp: header.timestamp, hash: header.hash};
     }
     if (h.verified && h.vaultFromBlock > 0n && target.number < h.vaultFromBlock) {
       throw new YnPointsNotReadyError("yn points: the vault's deployment block is not finalized yet");
@@ -1462,7 +1506,7 @@ async function buildSnapshot(
       await verifyVault(deps, h, target.number);
       h.verified = true;
     }
-    await checkLedgerWiring(deps, target.number);
+    await checkLedgerWiring(deps, target.number, target.hash);
     await extendEpochs(deps, h, target.number, deadline);
     const reconciledAt = await extendVaultEvents(deps, h, target.number, deadline);
     const owners = replayYnVaultPoints(h.events, h.epochs, target.timestamp);
@@ -1506,7 +1550,7 @@ async function buildSnapshot(
 
 function snapshotAt(
   deps: YnPointsDeps,
-  asOf: {number: bigint; timestamp: bigint},
+  asOf: {number: bigint; timestamp: bigint; hash?: Hex | null},
   deadline: number,
 ): Promise<Snapshot> {
   const key = historyKey(deps);
@@ -1610,7 +1654,11 @@ export async function loadYnVaultPoints(
     if (finalized.number < deps.config.fromBlock) {
       throw new YnPointsNotReadyError("yn points: the vault's deployment block is not finalized yet");
     }
-    const snapshot = await snapshotAt(deps, {number: finalized.number, timestamp: finalized.timestamp}, deadline);
+    const snapshot = await snapshotAt(
+      deps,
+      {number: finalized.number, timestamp: finalized.timestamp, hash: finalized.hash},
+      deadline,
+    );
     snapshotHistory = snapshot.history;
     const block = snapshot.asOfBlock;
     const owner = wallet.toLowerCase();
@@ -1704,18 +1752,18 @@ const OWNER_READS = 3;
 export async function loadYnVaultLeaderboard(
   injected?: YnPointsDeps,
   arrivedAt?: number,
-  targetBlock?: {number: bigint; timestamp: bigint},
+  targetBlock?: {number: bigint; timestamp: bigint; hash?: Hex | null},
 ): Promise<YnLeaderboard> {
   const deps = injected ?? defaultDeps();
   if (!deps) return {enabled: false};
   const deadline = (arrivedAt ?? deps.now()) + REQUEST_BUDGET_MS;
-  let asOf: {number: bigint; timestamp: bigint};
+  let asOf: {number: bigint; timestamp: bigint; hash?: Hex | null};
   if (targetBlock) {
     asOf = targetBlock;
   } else {
     const finalized = await deps.client.getBlock({blockTag: "finalized"});
     if (finalized.number === null) throw new YnPointsNotReadyError("yn points: no finalized block");
-    asOf = {number: finalized.number, timestamp: finalized.timestamp};
+    asOf = {number: finalized.number, timestamp: finalized.timestamp, hash: finalized.hash};
   }
   if (asOf.number < deps.config.fromBlock) {
     throw new YnPointsNotReadyError("yn points: the vault's deployment block is not finalized yet");
@@ -1735,7 +1783,7 @@ export async function loadYnVaultLeaderboard(
     const eventsUpTo = snapshot.events.filter((ev) => ev.blockNumber <= block);
     const epochsUpTo = snapshot.epochs.filter((ep) => ep.start <= timestamp);
     ownersMap = replayYnVaultPoints(eventsUpTo, epochsUpTo, timestamp);
-    await checkLedgerWiring(deps, block);
+    await checkLedgerWiring(deps, block, asOf.hash);
   }
 
   const owners = [...ownersMap.values()];

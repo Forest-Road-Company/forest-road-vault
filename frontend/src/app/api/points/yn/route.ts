@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 const BROWSER_CACHE = "public, max-age=0, must-revalidate";
-const FRESH_CDN_CACHE = "public, s-maxage=60, stale-while-revalidate=300, stale-if-error=600";
+const FRESH_CDN_CACHE = "public, s-maxage=180, stale-while-revalidate=300, stale-if-error=600";
 const REDIRECT_BROWSER_CACHE = "public, max-age=86400";
 const REDIRECT_CDN_CACHE = "public, s-maxage=86400";
 

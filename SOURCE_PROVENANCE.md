@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 15 December 2026 Frontend & Points Server RPC Optimization Sync (`49` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/` (`47` modified, `2` added: `YieldPositionPanel.rpcOpt.test.tsx`, `pointsWiringCache.server.ts`; `49` files total) | `d3eb512927319b0c76b0862e39a4068757054f34` (frontend content from `c096c132`) | Exact allowlisted sync (`--scope frontend`, `UNDECIDED: 0`, `Secret scan: clean`, `583` allowlisted blobs scanned, `0` transformations). Syncs PR #166 frontend and Points Archive RPC optimizations live on `forestroadvault.com`: `YieldPositionPanel` 50k-block chunked log scan with adaptive halving, `localStorage` cursor persistence, and 0-balance initial skip; mainnet `viem` client Multicall3 batching (preserving `/api/rpc` `TreasurySafe` allowlist); tightened `/markets` and BSC/Base position poll intervals; bounded post-allowlist `/api/rpc` micro-caching; extended `/api/yield`, `/api/transparency/history`, and `/api/points/*` TTLs; and deduplicated/batched Points Archive wiring reads. Private operational keepers, contracts, and withheld pre-launch modules remain blocked (`4,374` blocked paths, `0` leaks). |
+
 ## 14 December 2026 Live On-Chain Status Snapshot Sync (`2` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

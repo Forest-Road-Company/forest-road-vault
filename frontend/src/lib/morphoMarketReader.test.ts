@@ -238,4 +238,32 @@ describe("verified Morpho reader (real oracle bytes, no network)", () => {
   it.each(["price", "position", "balanceOf", "allowance", "borrowRateView"])("propagates failed %s reads without assumed balances", async failure => {
     await expect(readMorphoMarket(fakeClient({failure}).client, WALLET)).rejects.toThrow("Provider unavailable");
   });
+
+  it("deduplicates 5 getBlock calls down to 1 in poll mode and memoizes immutable oracle eth_getCode per client", async () => {
+    const {client, calls, methods} = fakeClient();
+    const first = await readMorphoMarket(client, WALLET, {verifyClosingHead: false});
+    expect(first.block).toBe(BLOCK);
+    expect(calls.filter((c) => c.kind === "getBlock")).toHaveLength(1);
+    expect(methods.getCode).toHaveBeenCalledTimes(1);
+    expect(methods.getChainId).toHaveBeenCalledTimes(1);
+
+    // Second tick on the same client reuses memoized oracle bytecode and verified chainId.
+    calls.length = 0;
+    const second = await readMorphoMarket(client, WALLET, {verifyClosingHead: false});
+    expect(second.block).toBe(BLOCK);
+    expect(calls.filter((c) => c.kind === "getBlock")).toHaveLength(1);
+    expect(methods.getCode).toHaveBeenCalledTimes(1);
+    expect(methods.getChainId).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads Treasury Safe nonce via direct client.call when batch.multicall is enabled so /api/rpc never sees Safe inside Multicall3", async () => {
+    const {client, methods} = fakeClient();
+    const directCall = vi.fn(async () => ({data: `0x${(42n).toString(16).padStart(64, "0")}` as Hex}));
+    const batchedClient = Object.assign(client, {batch: {multicall: {wait: 16}}, call: directCall});
+    const snap = await readMorphoMarket(batchedClient, MORPHO_MARKET.treasury, {verifyClosingHead: false});
+    expect(snap.account?.safeNonce).toBe(42n);
+    expect(directCall).toHaveBeenCalledTimes(1);
+    expect(directCall).toHaveBeenCalledWith(expect.objectContaining({to: MORPHO_MARKET.treasury, blockNumber: BLOCK}));
+    expect(methods.readContract.mock.calls.some(([a]) => a.functionName === "nonce")).toBe(false);
+  });
 });

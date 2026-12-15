@@ -99,7 +99,7 @@ describe("readBlockRangeChunked: order and the in-flight bound", () => {
     // YieldPositionPanel runs three streams; their concurrent chunks share one viem batch.
     expect(3 * BROWSER_HISTORY_CONCURRENCY).toBeLessThanOrEqual(RPC_PROXY_MAX_BATCH);
     expect(BROWSER_HISTORY_CONCURRENCY).toBe(3);
-    expect(DEFAULT_BLOCK_CHUNK).toBe(9_000n);
+    expect(DEFAULT_BLOCK_CHUNK).toBe(50_000n);
   });
 });
 
@@ -221,5 +221,56 @@ describe("readBlockRangeChunked: range edges", () => {
     await expect(readBlockRangeChunked(1n, 2n, async () => [], 10n, concurrency)).rejects.toThrow(
       "concurrency must be a positive integer",
     );
+  });
+});
+
+describe("readBlockRangeChunked: adaptive halving on RPC range/size limits", () => {
+  it("halves oversized chunks cleanly in block order on RPC range/size errors", async () => {
+    const ranges: string[] = [];
+    const results = await readBlockRangeChunked(
+      0n,
+      99n,
+      async (from, to) => {
+        ranges.push(`${from}-${to}`);
+        if (to - from + 1n > 25n) {
+          throw Object.assign(new Error("Log response size exceeded"), {
+            cause: {code: -32602, details: "Log response size exceeded"},
+          });
+        }
+        return [`${from}..${to}`];
+      },
+      100n,
+      1,
+    );
+    expect(ranges).toEqual([
+      "0-99",
+      "0-49",
+      "0-24",
+      "25-49",
+      "50-99",
+      "50-74",
+      "75-99",
+    ]);
+    expect(results).toEqual(["0..24", "25..49", "50..74", "75..99"]);
+  });
+
+  it("never halves HTTP 429 or throughput rate-limit errors", async () => {
+    let calls = 0;
+    const rateLimited = Object.assign(new Error("Too Many Requests"), {
+      cause: {status: 429, code: -32005, details: "Your app has exceeded its compute units per second capacity"},
+    });
+    await expect(
+      readBlockRangeChunked(
+        0n,
+        99n,
+        async () => {
+          calls += 1;
+          throw rateLimited;
+        },
+        100n,
+        1,
+      ),
+    ).rejects.toBe(rateLimited);
+    expect(calls).toBe(1);
   });
 });

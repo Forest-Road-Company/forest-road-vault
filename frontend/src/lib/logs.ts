@@ -1,4 +1,61 @@
-export const DEFAULT_BLOCK_CHUNK = 9_000n;
+export const DEFAULT_BLOCK_CHUNK = 50_000n;
+
+const MAX_ADAPTIVE_SPLITS_PER_CHUNK = 32;
+const LOG_RANGE_OR_SIZE_CODES = new Set([-32000, -32005, -32008, -32602]);
+const RATE_LIMIT_RE =
+  /rate\s*limit|too many requests|compute units|cu\/s|throughput|quota|capacity|throttl/i;
+const LOG_RANGE_OR_SIZE_RE =
+  /too big|too large|too many results|more than \d+|query returned more than|log response size|block range|response size|exceeds max results|max results|exceeds max block range|max block range/i;
+const VIEM_GENERIC_LIMIT_SHORT_MESSAGE = "request exceeds defined limit.";
+
+/**
+ * Returns true only when an RPC error explicitly signals an `eth_getLogs` block-range or
+ * response-size limit (safe to bisect), never for HTTP 429 / throughput rate limits or generic
+ * transport failures.
+ */
+export function isLogRangeOrSizeError(error: unknown): boolean {
+  for (
+    let e: unknown = error, depth = 0;
+    e !== null && e !== undefined && typeof e === "object" && depth < 5;
+    e = (e as {cause?: unknown}).cause, depth += 1
+  ) {
+    const node = e as {
+      status?: unknown;
+      code?: unknown;
+      shortMessage?: unknown;
+      details?: unknown;
+      message?: unknown;
+    };
+    if (node.status === 429 || node.code === 429) return false;
+    const rateText = [node.details, node.shortMessage, node.message]
+      .filter((part): part is string => typeof part === "string")
+      .join(" ");
+    if (RATE_LIMIT_RE.test(rateText)) return false;
+  }
+  for (
+    let e: unknown = error, depth = 0;
+    e !== null && e !== undefined && typeof e === "object" && depth < 5;
+    e = (e as {cause?: unknown}).cause, depth += 1
+  ) {
+    const node = e as {
+      code?: unknown;
+      shortMessage?: unknown;
+      details?: unknown;
+      message?: unknown;
+    };
+    const shortStr = typeof node.shortMessage === "string" ? node.shortMessage.trim() : "";
+    const effectiveShort =
+      shortStr.toLowerCase() === VIEM_GENERIC_LIMIT_SHORT_MESSAGE ? "" : shortStr;
+    const detailsStr = typeof node.details === "string" ? node.details : "";
+    const messageStr = typeof node.message === "string" ? node.message : "";
+    const hasRecognizedCode = typeof node.code === "number" && LOG_RANGE_OR_SIZE_CODES.has(node.code);
+    const text = hasRecognizedCode
+      ? `${effectiveShort} ${detailsStr} ${messageStr}`.trim()
+      : `${effectiveShort} ${detailsStr}`.trim() || messageStr.trim();
+    if (text && LOG_RANGE_OR_SIZE_RE.test(text)) return true;
+  }
+  return false;
+}
 
 /**
  * Chunks each browser history stream keeps in flight (YieldPositionPanel).
@@ -55,6 +112,31 @@ export async function readBlockRangeChunked<T>(
   let failed = false;
   let failure: unknown;
 
+  async function readChunkAdaptive(
+    chunkFrom: bigint,
+    chunkTo: bigint,
+    budget: {remaining: number},
+  ): Promise<readonly T[]> {
+    try {
+      return await readChunk(chunkFrom, chunkTo);
+    } catch (error) {
+      if (
+        failed ||
+        !isLogRangeOrSizeError(error) ||
+        chunkFrom >= chunkTo ||
+        budget.remaining <= 0
+      ) {
+        throw error;
+      }
+      budget.remaining -= 1;
+      const mid = chunkFrom + (chunkTo - chunkFrom) / 2n;
+      const left = await readChunkAdaptive(chunkFrom, mid, budget);
+      if (failed) return left;
+      const right = await readChunkAdaptive(mid + 1n, chunkTo, budget);
+      return [...left, ...right];
+    }
+  }
+
   async function worker(): Promise<void> {
     while (!failed && nextFrom <= toBlock) {
       const index = nextIndex++;
@@ -63,7 +145,9 @@ export async function readBlockRangeChunked<T>(
       const chunkTo = candidateEnd < toBlock ? candidateEnd : toBlock;
       nextFrom = chunkTo + 1n;
       try {
-        chunks[index] = await readChunk(chunkFrom, chunkTo);
+        chunks[index] = await readChunkAdaptive(chunkFrom, chunkTo, {
+          remaining: MAX_ADAPTIVE_SPLITS_PER_CHUNK,
+        });
       } catch (error) {
         if (!failed) {
           failed = true;
