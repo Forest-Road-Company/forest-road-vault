@@ -103,9 +103,9 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
       expect(container.querySelector(".bg-ok")).not.toBeNull();
       expect(container.querySelector(".bg-warn")).toBeNull();
 
-      // Advance past 120s poll interval so refresh runs and receives 502
+      // Advance past 180s poll interval so refresh runs and receives 502
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(121_000);
+        await vi.advanceTimersByTimeAsync(181_000);
       });
 
       await waitFor(() => {
@@ -148,11 +148,34 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
     expect(container.querySelector(".bg-warn")).not.toBeNull();
   });
 
-  it("M-02: detects CDN stale-if-error responses via HTTP Age header (Age: 240 with JSON stale: false) and clears green Current state", async () => {
+  it("keeps healthy s-maxage=300 CDN hits (Age: 240 with JSON stale: false) in green Current state", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
         status: 200,
         headers: {"content-type": "application/json", age: "240"},
+      }),
+    );
+
+    const {container} = render(
+      <>
+        <SiteNav />
+        <HeroLiveStats />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("8.49%").length).toBeGreaterThanOrEqual(4);
+    });
+    expect(screen.getByText(/Current net APY/)).toBeInTheDocument();
+    expect(container.querySelector(".bg-ok")).not.toBeNull();
+    expect(container.querySelector(".bg-warn")).toBeNull();
+  });
+
+  it("M-02: detects CDN stale-if-error responses via HTTP Age header (Age: 450 with JSON stale: false) and clears green Current state", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+        status: 200,
+        headers: {"content-type": "application/json", age: "450"},
       }),
     );
 

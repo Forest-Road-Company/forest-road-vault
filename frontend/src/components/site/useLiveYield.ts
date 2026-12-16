@@ -13,9 +13,9 @@ export type LiveYieldState =
     }
   | {readonly phase: "unavailable"; readonly data: null; readonly stale: false; readonly lastErrorAt: number | null};
 
-const FRESH_TTL_MS = 60_000;
-const REFRESH_INTERVAL_MS = 120_000;
-const STALE_CLIENT_TTL_MS = 180_000;
+const FRESH_TTL_MS = 120_000;
+const REFRESH_INTERVAL_MS = 180_000;
+const STALE_CLIENT_TTL_MS = 420_000;
 
 let sharedData: LiveVaultYieldWire | null = null;
 let sharedFetchedAtMs: number | null = null;
