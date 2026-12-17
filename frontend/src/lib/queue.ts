@@ -75,3 +75,151 @@ export function queueSettlementStatus(
   if (untilEligible > 0) return {kind: "head-cooldown", secondsRemaining: untilEligible};
   return {kind: "settlement-due"};
 }
+
+export type ScannedQueueEntry = {
+  id: bigint;
+  sharesRemaining: bigint;
+  requestedAt: bigint;
+};
+
+export type QueuePositionBlocker =
+  | "reserve-loss-locked"
+  | "past-due-frozen"
+  | "own-cooldown"
+  | "fifo-ahead"
+  | "head-cooldown"
+  | "epoch-waiting"
+  | "no-liquidity"
+  | "awaiting-keeper"
+  | "loading";
+
+export type QueuePositionDiagnosis = {
+  requestsAheadCount: number | null;
+  aheadIdsPreview: bigint[];
+  sharesAhead: bigint | null;
+  headStillInCooldown: boolean;
+  headCooldownRemainingSeconds: number | null;
+  primaryReason: QueuePositionBlocker;
+  scanTruncatedBeforeHead: boolean;
+};
+
+/**
+ * Computes live, position-specific FIFO settlement diagnostics for a queued request from
+ * already-fetched RedemptionQueue state. Fails closed (returns null counts) whenever the
+ * bounded request scan does not cover every ID between `head` and `request.id`.
+ */
+export function analyzeQueuePosition(args: {
+  request: ScannedQueueEntry;
+  head: bigint | undefined;
+  scanFrom: bigint;
+  scannedEntries: readonly ScannedQueueEntry[];
+  redeemCooldown: bigint | undefined;
+  nowSeconds: number | null;
+  epochEndsAt: bigint | undefined;
+  availableLiquidity: bigint | undefined;
+  unresolvedPastDueExposure: bigint | undefined;
+  reserveLossExitsLocked: boolean | undefined;
+}): QueuePositionDiagnosis {
+  const {
+    request,
+    head,
+    scanFrom,
+    scannedEntries,
+    redeemCooldown,
+    nowSeconds,
+    epochEndsAt,
+    availableLiquidity,
+    unresolvedPastDueExposure,
+    reserveLossExitsLocked,
+  } = args;
+
+  const ownRemaining = secondsUntilEligible(request.requestedAt, redeemCooldown, nowSeconds);
+  const byId = new Map<bigint, ScannedQueueEntry>();
+  for (const entry of scannedEntries) byId.set(entry.id, entry);
+
+  let requestsAheadCount: number | null = null;
+  const aheadIdsPreview: bigint[] = [];
+  let sharesAhead: bigint | null = null;
+  let headStillInCooldown = false;
+  let headCooldownRemainingSeconds: number | null = null;
+  let scanTruncatedBeforeHead = false;
+
+  if (head !== undefined) {
+    if (head >= request.id) {
+      requestsAheadCount = 0;
+      sharesAhead = 0n;
+    } else if (head < scanFrom) {
+      scanTruncatedBeforeHead = true;
+    } else {
+      let complete = true;
+      let count = 0;
+      let sumShares = 0n;
+      for (let id = head; id < request.id; id += 1n) {
+        const entry = byId.get(id);
+        if (!entry) {
+          complete = false;
+          break;
+        }
+        if (entry.sharesRemaining > 0n) {
+          count += 1;
+          sumShares += entry.sharesRemaining;
+          if (aheadIdsPreview.length < 5) aheadIdsPreview.push(id);
+        }
+      }
+      if (complete) {
+        requestsAheadCount = count;
+        sharesAhead = sumShares;
+      } else {
+        scanTruncatedBeforeHead = true;
+      }
+    }
+
+    const headEntry = byId.get(head);
+    if (headEntry && headEntry.sharesRemaining > 0n) {
+      const headRem = secondsUntilEligible(headEntry.requestedAt, redeemCooldown, nowSeconds);
+      if (headRem !== null && headRem > 0) {
+        headStillInCooldown = true;
+        headCooldownRemainingSeconds = headRem;
+      }
+    }
+  }
+
+  let primaryReason: QueuePositionBlocker;
+  if (reserveLossExitsLocked === true) {
+    primaryReason = "reserve-loss-locked";
+  } else if (unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n) {
+    primaryReason = "past-due-frozen";
+  } else if (ownRemaining === null) {
+    primaryReason = "loading";
+  } else if (ownRemaining > 0) {
+    primaryReason = "own-cooldown";
+  } else if ((requestsAheadCount !== null && requestsAheadCount > 0) || scanTruncatedBeforeHead) {
+    primaryReason = "fifo-ahead";
+  } else if (headStillInCooldown) {
+    primaryReason = "head-cooldown";
+  } else if (epochEndsAt !== undefined && nowSeconds !== null && Number(epochEndsAt) > nowSeconds) {
+    primaryReason = "epoch-waiting";
+  } else if (availableLiquidity !== undefined && availableLiquidity === 0n) {
+    primaryReason = "no-liquidity";
+  } else if (
+    head === undefined ||
+    epochEndsAt === undefined ||
+    nowSeconds === null ||
+    unresolvedPastDueExposure === undefined ||
+    reserveLossExitsLocked === undefined
+  ) {
+    primaryReason = "loading";
+  } else {
+    primaryReason = "awaiting-keeper";
+  }
+
+  return {
+    requestsAheadCount,
+    aheadIdsPreview,
+    sharesAhead,
+    headStillInCooldown,
+    headCooldownRemainingSeconds,
+    primaryReason,
+    scanTruncatedBeforeHead,
+  };
+}

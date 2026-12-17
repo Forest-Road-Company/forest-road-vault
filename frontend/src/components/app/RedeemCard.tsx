@@ -15,10 +15,10 @@ import dynamic from "next/dynamic";
 import {useCallback, useEffect, useId, useMemo, useRef, useState} from "react";
 import {parseUnits, zeroAddress, type Address} from "viem";
 import {useAccount, usePublicClient, useReadContract, useReadContracts} from "wagmi";
-import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
+import {CONTRACTS, EXPLORER_BASE_URL, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
 import {CONTROLLER_ABI, ERC20_ABI, IMPAIRMENT_SOURCE_ABI, QUEUE_ABI, RESERVES_ABI, SHARE_DECIMALS, VAULT_ABI} from "@/lib/abi";
 import {fmtAmount, fmtCountdown} from "@/lib/format";
-import {secondsUntilEligible} from "@/lib/queue";
+import {analyzeQueuePosition, eligibleAtSeconds, secondsUntilEligible, type ScannedQueueEntry} from "@/lib/queue";
 import {exitFreezeExposure} from "@/lib/exitFreeze";
 import {useWriteFlow} from "@/components/app/useWriteFlow";
 import {useNowSeconds} from "@/components/app/useNowSeconds";
@@ -34,6 +34,7 @@ import {
   solanaRedeemBuildEnabled,
 } from "@/lib/multichainFlags";
 import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
+import {networkLabelForSwitch, requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
 
 const {Panel: BscRedeemPanel, reset: resetBscRedeemPanel} = createRetryableDynamic(() =>
   dynamic(() => import("@/components/app/BscRedeemPanel").then((m) => m.BscRedeemPanel), {ssr: false}),
@@ -72,14 +73,28 @@ export function RedeemCard({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
+  onSwitchToEthereum?: () => void;
+  switchingToEthereum?: boolean;
+  switchToEthereumError?: string | null;
 }) {
+  const {isConnected, chainId, connector} = useAccount();
   const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const [visited, setVisited] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
+  const [tabSwitchError, setTabSwitchError] = useState<string | null>(null);
+  const [lastChainId, setLastChainId] = useState(chainId);
+  if (lastChainId !== chainId) {
+    setLastChainId(chainId);
+    if (tabSwitchError !== null) setTabSwitchError(null);
+  }
+  const switchSeqRef = useRef(0);
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -91,7 +106,21 @@ export function RedeemCard({
   const anyRemote = showBsc || showBase || showSolana;
   const selectNetwork = (n: "ethereum" | "bsc" | "base" | "solana") => {
     setNetwork(n);
+    setTabSwitchError(null);
     if (n !== "ethereum") setVisited((v) => (v[n] ? v : {...v, [n]: true}));
+    if (busy || n === "solana") return;
+    const seq = ++switchSeqRef.current;
+    void requestWalletNetworkSwitch({
+      target: n,
+      isConnected,
+      currentChainId: chainId,
+      forceSwitch: n === "ethereum" && Boolean(onSwitchToEthereum),
+      connector,
+      switchEthereumChain: n === "ethereum" ? onSwitchToEthereum : undefined,
+    }).then((result) => {
+      if (switchSeqRef.current !== seq) return;
+      if (!result.ok) setTabSwitchError(result.message);
+    });
   };
   if (!anyRemote) {
     return (
@@ -101,6 +130,9 @@ export function RedeemCard({
           chainOk={chainOk}
           chainBlockReason={chainBlockReason}
           onRecheckRpc={onRecheckRpc}
+          onSwitchToEthereum={onSwitchToEthereum}
+          switchingToEthereum={switchingToEthereum}
+          switchToEthereumError={switchToEthereumError}
           active
         />
       </div>
@@ -125,6 +157,7 @@ export function RedeemCard({
           </button>
         ))}
       </div>
+      {tabSwitchError ? <p role="status" className="mt-2 text-[12px] leading-snug text-danger">{tabSwitchError}</p> : null}
       {busy ? <p role="status" className="mt-2 text-[12px] text-ink-muted">{NETWORK_TABS_BUSY_HINT}</p> : null}
       <div hidden={network !== "ethereum"} className={network === "ethereum" ? "flex flex-1 flex-col" : undefined}>
         <EthereumRedeemCard
@@ -132,6 +165,9 @@ export function RedeemCard({
           chainOk={chainOk}
           chainBlockReason={chainBlockReason}
           onRecheckRpc={onRecheckRpc}
+          onSwitchToEthereum={onSwitchToEthereum}
+          switchingToEthereum={switchingToEthereum}
+          switchToEthereumError={switchToEthereumError}
           active={network === "ethereum"}
           hideHeading
           onBusyChange={setEthBusy}
@@ -149,6 +185,9 @@ function EthereumRedeemCard({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
   active = true,
   hideHeading = false,
   onBusyChange,
@@ -157,6 +196,9 @@ function EthereumRedeemCard({
   chainOk: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
+  onSwitchToEthereum?: () => void;
+  switchingToEthereum?: boolean;
+  switchToEthereumError?: string | null;
   active?: boolean;
   hideHeading?: boolean;
   onBusyChange?: (busy: boolean) => void;
@@ -167,6 +209,7 @@ function EthereumRedeemCard({
   const [mode, setMode] = useState<Mode>("instant");
   const [amount, setAmount] = useState("");
   const [lookupIdText, setLookupIdText] = useState("");
+  const [expandedDiagnosticIds, setExpandedDiagnosticIds] = useState<Record<string, boolean>>({});
   const [acknowledgedCooldown, setAcknowledgedCooldown] = useState<bigint | null>(null);
   const [acknowledgedSubParQuote, setAcknowledgedSubParQuote] = useState<string | null>(null);
   const [queueApprovalConfirmed, setQueueApprovalConfirmed] = useState(false);
@@ -230,7 +273,13 @@ function EthereumRedeemCard({
     address: queue,
     abi: QUEUE_ABI,
     functionName: "availableLiquidity",
-    query: {enabled: active && mode === "queue", ...QUEUE_POLL},
+    query: {enabled: active && (mode === "queue" || Boolean(address)), ...QUEUE_POLL},
+  });
+  const {data: queueHead, refetch: refetchQueueHead} = useReadContract({
+    address: queue,
+    abi: QUEUE_ABI,
+    functionName: "head",
+    query: {enabled: active && Boolean(address), ...QUEUE_POLL},
   });
   const {data: totalRequests, refetch: refetchTotalRequests} = useReadContract({
     address: queue, abi: QUEUE_ABI, functionName: "totalRequests", query: {enabled: active, ...QUEUE_POLL},
@@ -330,13 +379,16 @@ function EthereumRedeemCard({
   });
 
   // ── This wallet's queue positions (bounded trailing scan) ────────────
+  const scanFrom = useMemo(() => {
+    if (totalRequests === undefined || totalRequests === 0n) return 0n;
+    return totalRequests > REQUEST_SCAN_WINDOW ? totalRequests - REQUEST_SCAN_WINDOW : 0n;
+  }, [totalRequests]);
   const scanIds = useMemo(() => {
     if (totalRequests === undefined || totalRequests === 0n) return [] as bigint[];
-    const from = totalRequests > REQUEST_SCAN_WINDOW ? totalRequests - REQUEST_SCAN_WINDOW : 0n;
     const ids: bigint[] = [];
-    for (let i = from; i < totalRequests; i++) ids.push(i);
+    for (let i = scanFrom; i < totalRequests; i++) ids.push(i);
     return ids;
-  }, [totalRequests]);
+  }, [scanFrom, totalRequests]);
 
   const {data: scanned, refetch: refetchScanned} = useReadContracts({
     contracts: scanIds.map((id) => ({
@@ -378,6 +430,7 @@ function EthereumRedeemCard({
       void refetchIsSettling();
       void refetchSettlementBudget();
       void refetchAvailableLiquidity();
+      void refetchQueueHead();
       void refetchTotalRequests();
       void refetchRedeemCooldown();
       void refetchScanned();
@@ -389,6 +442,7 @@ function EthereumRedeemCard({
     refetchEpochEndsAt,
     refetchIsSettling,
     refetchLookedUpRequest,
+    refetchQueueHead,
     refetchRedeemCooldown,
     refetchScanned,
     refetchSettlementBudget,
@@ -397,6 +451,25 @@ function EthereumRedeemCard({
   const onQueueLogs = useCallback(() => {
     queueLogRefetchRef.current();
   }, []);
+
+  const scannedEntries = useMemo(() => {
+    const entries: ScannedQueueEntry[] = [];
+    const list = scanned ?? [];
+    for (let i = 0; i < list.length; i += 1) {
+      const id = scanIds[i];
+      const result = list[i]?.result as
+        | readonly [string, bigint, bigint, bigint, bigint]
+        | undefined;
+      if (id !== undefined && result) {
+        entries.push({
+          id,
+          sharesRemaining: result[1],
+          requestedAt: result[4],
+        });
+      }
+    }
+    return entries;
+  }, [scanned, scanIds]);
 
   const myRequests = useMemo(() => {
     if (!address) return [] as QueuePosition[];
@@ -820,17 +893,26 @@ function EthereumRedeemCard({
 
       <ActionButton
         label={
-          mode === "instant"
-            ? `Redeem to ${STABLE_SYMBOL}`
-            : needsApproval
-              ? "Approve sUSDfr"
-              : "Request redemption"
+          onSwitchToEthereum
+            ? `Switch to ${networkLabelForSwitch("ethereum")}`
+            : mode === "instant"
+              ? `Redeem to ${STABLE_SYMBOL}`
+              : needsApproval
+                ? "Approve sUSDfr"
+                : "Request redemption"
         }
-        busyLabel={preparingInstant ? "Preparing…" : busyLabelFor(flow.status)}
-        busy={writeBusy}
-        disabled={!canSubmit}
-        onClick={act}
+        busyLabel={
+          onSwitchToEthereum ? "Switching…" : preparingInstant ? "Preparing…" : busyLabelFor(flow.status)
+        }
+        busy={onSwitchToEthereum ? switchingToEthereum : writeBusy}
+        disabled={onSwitchToEthereum ? writeBusy || switchingToEthereum : !canSubmit}
+        onClick={onSwitchToEthereum ?? act}
       />
+      {onSwitchToEthereum && switchToEthereumError ? (
+        <p role="alert" className="mt-2 text-[12px] leading-snug text-danger">
+          {switchToEthereumError}
+        </p>
+      ) : null}
       <StatusLine status={flow.status} />
       {showQueueApprovalConfirmed ? (
         needsApproval ? (
@@ -905,56 +987,215 @@ function EthereumRedeemCard({
                   const untilEligible = secondsUntilEligible(r.requestedAt, redeemCooldown, now);
                   const eligibilityCountdown =
                     untilEligible !== null ? fmtCountdown(untilEligible) : null;
+                  const diagnosis =
+                    r.sharesRemaining > 0n
+                      ? analyzeQueuePosition({
+                          request: {
+                            id: r.id,
+                            sharesRemaining: r.sharesRemaining,
+                            requestedAt: r.requestedAt,
+                          },
+                          head: queueHead as bigint | undefined,
+                          scanFrom,
+                          scannedEntries,
+                          redeemCooldown,
+                          nowSeconds: now,
+                          epochEndsAt,
+                          availableLiquidity,
+                          unresolvedPastDueExposure,
+                          reserveLossExitsLocked,
+                        })
+                      : null;
+                  const eligibleAtIso =
+                    redeemCooldown !== undefined
+                      ? `${new Date(Number(eligibleAtSeconds(r.requestedAt, redeemCooldown)) * 1_000).toISOString().slice(0, 16).replace("T", " ")} UTC`
+                      : null;
+                  const epochEndsIso =
+                    epochEndsAt !== undefined
+                      ? `${new Date(Number(epochEndsAt) * 1_000).toISOString().slice(0, 16).replace("T", " ")} UTC`
+                      : null;
+                  const queueExplorerUrl = EXPLORER_BASE_URL
+                    ? `${EXPLORER_BASE_URL}/address/${queue}#readProxyContract`
+                    : null;
                   return (
                     <li
                       key={r.id.toString()}
-                      className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-3.5 py-2.5"
+                      className="rounded-card border border-line bg-surface px-3.5 py-2.5"
                     >
-                      <div className="min-w-0 font-mono text-[11px] leading-relaxed text-ink-muted">
-                        <span className="text-ink-faint">#{r.id.toString()}</span>{" "}
-                        {r.sharesRemaining > 0n ? (
-                          <>
-                            queued {fmtAmount(r.sharesRemaining, SHARE_DECIMALS, 4)} sUSDfr
-                            {" "}(epoch {r.epochRequested.toString()})
-                          </>
-                        ) : (
-                          <>filled</>
-                        )}
-                        {r.sharesRemaining > 0n ? (
-                          <span className="block text-ink-faint">
-                            {eligibilityCountdown === null
-                              ? "Loading cooldown eligibility…"
-                              : eligibilityCountdown === "now"
-                                ? unresolvedPastDueExposure === undefined || (unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined)
-                                  ? "Cooldown complete · settlement availability unavailable"
-                                  : unresolvedPastDueExposure > 0n
-                                    ? "Waiting for verified loan resolution · settlement paused"
-                                    : reserveLossExitsLocked === true
-                                      ? "Waiting for reserve-loss lock to clear · settlement paused"
-                                      : "Cooldown complete · awaiting FIFO settlement and liquidity"
-                                : `First eligible in ${eligibilityCountdown} · settlement may be later`}
-                          </span>
-                        ) : null}
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 font-mono text-[11px] leading-relaxed text-ink-muted">
+                          <span className="text-ink-faint">#{r.id.toString()}</span>{" "}
+                          {r.sharesRemaining > 0n ? (
+                            <>
+                              queued {fmtAmount(r.sharesRemaining, SHARE_DECIMALS, 4)} sUSDfr
+                              {" "}(epoch {r.epochRequested.toString()})
+                            </>
+                          ) : (
+                            <>filled</>
+                          )}
+                          {r.sharesRemaining > 0n ? (
+                            <span className="block text-ink-faint">
+                              {eligibilityCountdown === null
+                                ? "Loading cooldown eligibility…"
+                                : eligibilityCountdown === "now"
+                                  ? unresolvedPastDueExposure === undefined || (unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined)
+                                    ? "Cooldown complete · settlement availability unavailable"
+                                    : unresolvedPastDueExposure > 0n
+                                      ? "Waiting for verified loan resolution · settlement paused"
+                                      : reserveLossExitsLocked === true
+                                        ? "Waiting for reserve-loss lock to clear · settlement paused"
+                                        : "Cooldown complete · awaiting FIFO settlement and liquidity"
+                                  : `First eligible in ${eligibilityCountdown} · settlement may be later`}
+                            </span>
+                          ) : null}
+                          {r.assetsClaimable > 0n ? (
+                            <span className="ml-1 text-accent">
+                              · {fmtAmount(r.assetsClaimable, 18)} USDfr claimable
+                            </span>
+                          ) : null}
+                        </div>
                         {r.assetsClaimable > 0n ? (
-                          <span className="ml-1 text-accent">
-                            · {fmtAmount(r.assetsClaimable, 18)} USDfr claimable
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onSwitchToEthereum) {
+                                onSwitchToEthereum();
+                                return;
+                              }
+                              claimFlow.run({
+                                address: queue, abi: QUEUE_ABI, functionName: "claim", args: [r.id],
+                              });
+                            }}
+                            disabled={
+                              onSwitchToEthereum
+                                ? writeBusy || claimFlow.busy || switchingToEthereum
+                                : !chainOk || writeBusy || claimFlow.busy
+                            }
+                            className="min-h-9 shrink-0 rounded-pill bg-accent px-3.5 py-2 text-[12px] font-medium text-raised transition-transform hover:scale-[1.02] disabled:opacity-50"
+                          >
+                            {onSwitchToEthereum ? (switchingToEthereum ? "Switching…" : "Switch network") : "Claim"}
+                          </button>
                         ) : null}
                       </div>
-                      {r.assetsClaimable > 0n ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            claimFlow.run({
-                              address: queue, abi: QUEUE_ABI, functionName: "claim", args: [r.id],
-                            })
-                          }
-                          disabled={!chainOk || writeBusy || claimFlow.busy}
-                          className="min-h-9 shrink-0 rounded-pill bg-accent px-3.5 py-2 text-[12px] font-medium text-raised transition-transform hover:scale-[1.02] disabled:opacity-50"
-                        >
-                          Claim
-                        </button>
-                      ) : null}
+                      {diagnosis ? (() => {
+                        const diagKey = r.id.toString();
+                        const diagOpen = Boolean(expandedDiagnosticIds[diagKey]);
+                        return (
+                          <div className="mt-2 border-t border-line pt-2 text-[11.5px] leading-relaxed text-ink-muted">
+                            <button
+                              type="button"
+                              aria-expanded={diagOpen}
+                              onClick={() =>
+                                setExpandedDiagnosticIds((prev) => ({
+                                  ...prev,
+                                  [diagKey]: !prev[diagKey],
+                                }))
+                              }
+                              className="u-link cursor-pointer text-left font-medium text-ink hover:text-accent"
+                            >
+                              {eligibilityCountdown === "now"
+                                ? "Why hasn't this settled yet? View live queue details"
+                                : "How settlement works & your FIFO queue position"}
+                            </button>
+                            {diagOpen ? (
+                              <div className="mt-2 space-y-2">
+                                <p className="font-medium text-ink">
+                                  {diagnosis.primaryReason === "reserve-loss-locked"
+                                    ? "Settlement is currently paused by a reserve-loss lock until reconciliation completes."
+                                    : diagnosis.primaryReason === "past-due-frozen"
+                                      ? "Settlement is currently paused while unresolved past-due loan exposure is being resolved."
+                                      : diagnosis.primaryReason === "own-cooldown"
+                                        ? `Still inside the mandatory minimum hold (${eligibilityCountdown ?? "loading"} left${eligibleAtIso ? `; eligible ${eligibleAtIso}` : ""}).`
+                                        : diagnosis.primaryReason === "fifo-ahead"
+                                          ? diagnosis.requestsAheadCount !== null
+                                            ? `${diagnosis.requestsAheadCount} ${diagnosis.requestsAheadCount === 1 ? "request is" : "requests are"} ahead of you in strict FIFO order${diagnosis.aheadIdsPreview.length > 0 ? ` (${diagnosis.aheadIdsPreview.map((id) => `#${id.toString()}`).join(", ")}${diagnosis.requestsAheadCount > diagnosis.aheadIdsPreview.length ? ", …" : ""})` : ""}${diagnosis.sharesAhead !== null ? `, totaling ${fmtAmount(diagnosis.sharesAhead, SHARE_DECIMALS, 4)} sUSDfr` : ""}. Earlier requests must fill first within each epoch's liquidity budget.`
+                                            : "Earlier requests are ahead of you in strict FIFO order (queue head sits before the latest 500-request scan window)."
+                                          : diagnosis.primaryReason === "head-cooldown"
+                                            ? `The front of the queue${queueHead !== undefined ? ` (#${(queueHead as bigint).toString()})` : ""} is still in its minimum hold${diagnosis.headCooldownRemainingSeconds !== null ? ` (${fmtCountdown(diagnosis.headCooldownRemainingSeconds)} left)` : ""}.`
+                                            : diagnosis.primaryReason === "epoch-waiting"
+                                              ? `You are next in line at the front of the queue; the next settlement window opens in ${epochCountdown ?? "soon"}${epochEndsIso ? ` (${epochEndsIso})` : ""}.`
+                                              : diagnosis.primaryReason === "no-liquidity"
+                                                ? "You are eligible at the front of the queue, waiting for idle reserve liquidity to replenish for settlement."
+                                                : diagnosis.primaryReason === "awaiting-keeper"
+                                                  ? "Your request is eligible at the front of the queue and ready for the keeper's next settlement transaction."
+                                                  : "Loading live queue state from chain…"}
+                                </p>
+                                <dl className="space-y-1 font-mono text-[11px] text-ink-faint">
+                                  <div className="flex flex-wrap justify-between gap-x-2">
+                                    <dt>Your request / Queue head</dt>
+                                    <dd className="text-ink-muted">
+                                      #{r.id.toString()} / {queueHead !== undefined ? `#${(queueHead as bigint).toString()}` : "loading"}
+                                    </dd>
+                                  </div>
+                                  <div className="flex flex-wrap justify-between gap-x-2">
+                                    <dt>Requests ahead (FIFO)</dt>
+                                    <dd className="text-ink-muted">
+                                      {diagnosis.scanTruncatedBeforeHead
+                                        ? "Outside 500-request scan (check Etherscan)"
+                                        : diagnosis.requestsAheadCount === null
+                                          ? "loading"
+                                          : diagnosis.requestsAheadCount === 0
+                                            ? "0 (front of queue)"
+                                            : `${diagnosis.requestsAheadCount} (${fmtAmount(diagnosis.sharesAhead ?? 0n, SHARE_DECIMALS, 4)} sUSDfr)`}
+                                    </dd>
+                                  </div>
+                                  <div className="flex flex-wrap justify-between gap-x-2">
+                                    <dt>Next settlement window</dt>
+                                    <dd className="text-ink-muted">
+                                      {epochOpen
+                                        ? "Open now (awaiting eligible head / keeper)"
+                                        : epochCountdown
+                                          ? `In ${epochCountdown}${epochEndsIso ? ` (${epochEndsIso})` : ""}`
+                                          : "loading"}
+                                    </dd>
+                                  </div>
+                                  <div className="flex flex-wrap justify-between gap-x-2">
+                                    <dt>Current epoch budget</dt>
+                                    <dd className="text-ink-muted">
+                                      {availableLiquidity !== undefined
+                                        ? `${fmtAmount(availableLiquidity, 18, 2)} USDfr`
+                                        : "loading"}
+                                    </dd>
+                                  </div>
+                                </dl>
+                                <ul className="list-disc space-y-1 pl-4 text-[11px] text-ink-faint">
+                                  <li>
+                                    <span className="font-medium text-ink-muted">Minimum hold is a floor, not a payout timer:</span>{" "}
+                                    requests become eligible after the live hold ({cooldownDuration ?? "configured hold"}), then settle in strict FIFO order.
+                                  </li>
+                                  <li>
+                                    <span className="font-medium text-ink-muted">Epoch liquidity cap:</span>{" "}
+                                    each daily epoch settles up to the live epoch liquidity budget; a larger request ahead can span multiple epochs before reaching yours.
+                                  </li>
+                                  <li>
+                                    <span className="font-medium text-ink-muted">Precautionary freezes:</span>{" "}
+                                    settlement pauses if any facility has unresolved past-due exposure or a reserve-loss lock is active.
+                                  </li>
+                                  <li>
+                                    <span className="font-medium text-ink-muted">Where to claim &amp; custody:</span>{" "}
+                                    queued sUSDfr is held by the queue contract (non-transferable and non-cancellable). Once any portion fills, a <strong className="font-medium text-ink-muted">Claim</strong> button appears right on this row and pays USDfr to this wallet.
+                                  </li>
+                                </ul>
+                                {queueExplorerUrl ? (
+                                  <p className="text-[11px] text-ink-faint">
+                                    Verify on-chain:{" "}
+                                    <a
+                                      href={queueExplorerUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="u-link text-ink"
+                                    >
+                                      Read RedemptionQueue on Etherscan
+                                    </a>{" "}
+                                    (<span className="font-mono">head</span>, <span className="font-mono">request</span>,{" "}
+                                    <span className="font-mono">epochEndsAt</span>, <span className="font-mono">availableLiquidity</span>).
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })() : null}
                     </li>
                   );
                 })}

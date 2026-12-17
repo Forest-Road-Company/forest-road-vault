@@ -87,12 +87,16 @@ describe("public borrowing and lending screen",()=>{
     expect(await screen.findByText(/New positions are awaiting launch checks/)).toBeInTheDocument();
     expect(screen.getByRole("button",{name:"Approve USDC"})).toBeDisabled();expect(h.run).not.toHaveBeenCalled();
   });
-  it("refuses a wallet on the wrong chain",async()=>{
+  it("switches a wallet on the wrong chain instead of submitting",async()=>{
     h.chainId=8453;renderMarket();await amount();acknowledge();
     expect(screen.getByRole("button",{name:"Switch to Ethereum"})).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"Switch to Ethereum"}));
     expect(h.switchChain).toHaveBeenCalledExactlyOnceWith({chainId:1});
-    expect(screen.getByRole("button",{name:"Approve USDC"})).toBeDisabled();
+    const actionBtn=screen.getByRole("button",{name:"Switch to Ethereum mainnet"});
+    expect(actionBtn).toBeEnabled();
+    fireEvent.click(actionBtn);
+    expect(h.switchChain).toHaveBeenCalledTimes(2);
+    expect(h.run).not.toHaveBeenCalled();
   });
   it("does not submit after an entry gate closes during preparation",async()=>{
     renderMarket();await amount();acknowledge();const button=screen.getByRole("button",{name:"Approve USDC"});

@@ -56,6 +56,7 @@ import {
 import {ConnectControl} from "@/components/app/ConnectControl";
 import {NetworkBanner} from "@/components/app/NetworkBanner";
 import {useWriteFlow, type WriteStatus} from "@/components/app/useWriteFlow";
+import {requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
 
 type Tab = "deposit" | "floor" | "withdraw";
 type LocalBanner = {tone: "info" | "success" | "error"; text: string} | null;
@@ -158,11 +159,13 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
   const reservesAddr = CONTRACTS.ReserveManager;
   const complianceAddr = CONTRACTS.ComplianceRegistry;
 
-  const {address, isConnected, chainId} = useAccount();
+  const {address, isConnected, chainId, connector} = useAccount();
   const config = useConfig();
   const publicClient = usePublicClient();
   const {data: walletClient} = useWalletClient();
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
+  const [switchingNetwork, setSwitchingNetwork] = useState(false);
+  const [switchNetworkError, setSwitchNetworkError] = useState<string | null>(null);
 
   const writeFlow = useWriteFlow();
   const txBusy =
@@ -200,6 +203,8 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
     setRequestPage(0);
     setPreparing(false);
     setSandboxBanner(null);
+    setSwitchingNetwork(false);
+    setSwitchNetworkError(null);
   }
   useEffect(() => {
     prepGenRef.current += 1;
@@ -207,6 +212,22 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
   }, [walletSessionKey]);
 
   const busy = txBusy || preparing || sandboxBusy;
+  const handleSwitchToEthereum = async () => {
+    if (busy || switchingNetwork || !isConnected || rightNetwork) return;
+    const gen = prepGenRef.current;
+    setSwitchingNetwork(true);
+    setSwitchNetworkError(null);
+    const result = await requestWalletNetworkSwitch({
+      target: "ethereum",
+      isConnected,
+      currentChainId: chainId,
+      connector,
+      walletClient: walletClient ?? undefined,
+    });
+    if (prepGenRef.current !== gen) return;
+    setSwitchingNetwork(false);
+    if (!result.ok) setSwitchNetworkError(result.message);
+  };
   const addrExplorer = EXPLORER_BASE_URL ? `${EXPLORER_BASE_URL}/address/` : null;
   const txExplorer = EXPLORER_BASE_URL ? `${EXPLORER_BASE_URL}/tx/` : null;
 
@@ -2038,8 +2059,18 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
 
                 <button
                   type="button"
-                  disabled={busy || depositBlockReason !== null}
-                  onClick={() => void handleApproveOrDeposit()}
+                  disabled={
+                    isConnected && !rightNetwork
+                      ? busy || switchingNetwork
+                      : busy || depositBlockReason !== null
+                  }
+                  onClick={() => {
+                    if (isConnected && !rightNetwork) {
+                      void handleSwitchToEthereum();
+                      return;
+                    }
+                    void handleApproveOrDeposit();
+                  }}
                   className="op-action w-full px-5 py-3 text-[13.5px]"
                 >
                   {busy
@@ -2047,13 +2078,20 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
                     : !isConnected
                       ? "Connect Wallet to Deposit"
                       : !rightNetwork
-                        ? `Switch to ${NETWORK_NAME}`
+                        ? switchingNetwork
+                          ? "Switching…"
+                          : `Switch to ${NETWORK_NAME}`
                         : !depositAllowanceReady
                           ? "Loading USDC Allowance…"
                           : needsApproval
                             ? "1 / 2 · Approve Exact USDC"
                             : "Deposit USDC into YN Vault"}
                 </button>
+                {isConnected && !rightNetwork && switchNetworkError ? (
+                  <p role="alert" className="text-[12px] leading-snug text-danger">
+                    {switchNetworkError}
+                  </p>
+                ) : null}
               </div>
 
               <div className="space-y-4 lg:col-span-5">
@@ -2506,16 +2544,35 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
 
                   <button
                     type="button"
-                    disabled={busy || withdrawBlockReason !== null}
-                    onClick={() => void handleRequestWithdraw()}
+                    disabled={
+                      isConnected && !rightNetwork
+                        ? busy || switchingNetwork
+                        : busy || withdrawBlockReason !== null
+                    }
+                    onClick={() => {
+                      if (isConnected && !rightNetwork) {
+                        void handleSwitchToEthereum();
+                        return;
+                      }
+                      void handleRequestWithdraw();
+                    }}
                     className="op-action w-full px-5 py-3 text-[13.5px]"
                   >
                     {busy
                       ? "Submitting…"
-                      : effectiveMaxWithdraw
-                        ? "Queue Full Withdrawal (100%)"
-                        : "Queue Withdrawal into RedemptionQueue"}
+                      : isConnected && !rightNetwork
+                        ? switchingNetwork
+                          ? "Switching…"
+                          : `Switch to ${NETWORK_NAME}`
+                        : effectiveMaxWithdraw
+                          ? "Queue Full Withdrawal (100%)"
+                          : "Queue Withdrawal into RedemptionQueue"}
                   </button>
+                  {isConnected && !rightNetwork && switchNetworkError ? (
+                    <p role="alert" className="text-[12px] leading-snug text-danger">
+                      {switchNetworkError}
+                    </p>
+                  ) : null}
 
                   {isDustPosition ? (
                     <div className="space-y-2.5 rounded-card border border-amber-500/40 bg-amber-500/10 p-4 text-[12.5px] leading-relaxed text-amber-900">

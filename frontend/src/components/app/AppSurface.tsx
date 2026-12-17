@@ -10,7 +10,7 @@
  */
 
 import {useCallback, useEffect, useState} from "react";
-import {useAccount, usePublicClient, useReadContract, useWalletClient} from "wagmi";
+import {useAccount, usePublicClient, useReadContract, useSwitchChain, useWalletClient} from "wagmi";
 import {CONTRACTS, IS_LOCAL_FORK, IS_TESTNET, NETWORK_NAME} from "@/config/contracts";
 import {COMPLIANCE_ABI} from "@/lib/abi";
 import {EXPECTED_CHAIN} from "@/lib/wagmi";
@@ -29,6 +29,11 @@ import {
   bscRedeemBuildEnabled,
 } from "@/lib/multichainFlags";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
+import {
+  requestWalletNetworkSwitch,
+  type EvmSurfaceNetwork,
+  type WalletSwitchResult,
+} from "@/lib/walletChainSwitch";
 
 const POLL = ACCOUNT_POLL;
 /** Quick auto-retry delay when the initial wallet RPC probe hits a transient error or tip lag. */
@@ -51,15 +56,19 @@ type RpcAlignment =
   | {phase: "mismatch"; reason: RpcAlignmentFailure; message: string; walletChainId?: bigint};
 
 export function AppSurface() {
-  const {address, isConnected, chainId} = useAccount();
+  const {address, isConnected, chainId, connector} = useAccount();
   const publicClient = usePublicClient();
   const {data: walletClient} = useWalletClient();
+  const {switchChain, isPending: switchingToEthereum, error: switchToEthereumRawError} = useSwitchChain();
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
   const [rpcAlignment, setRpcAlignment] = useState<RpcAlignment>({phase: "idle"});
   // Bumped to re-run the probe now rather than at the next poll: after a switch the wallet
   // accepted, or when the person has fixed their wallet and presses "Check again".
   const [recheckRequest, setRecheckRequest] = useState(0);
   const recheckRpc = useCallback(() => setRecheckRequest((n) => n + 1), []);
+  const switchToEthereum = useCallback(() => {
+    switchChain({chainId: EXPECTED_CHAIN.id}, {onSuccess: () => recheckRpc()});
+  }, [switchChain, recheckRpc]);
 
   useEffect(() => {
     let cancelled = false;
@@ -194,6 +203,27 @@ export function AppSurface() {
             ? "Checking wallet RPC alignment…"
             : "Initializing wallet connection…"
           : null;
+
+  const wrongNetwork =
+    isConnected &&
+    (!rightNetwork || (rpcAlignment.phase === "mismatch" && rpcAlignment.reason === "wallet-chain"));
+  const onSwitchToEthereum = wrongNetwork ? switchToEthereum : undefined;
+  const switchToEthereumError =
+    wrongNetwork && !switchingToEthereum && switchToEthereumRawError
+      ? `Switch failed: ${switchToEthereumRawError.message.split("\n")[0]}. Switch to ${NETWORK_NAME} manually in your wallet.`
+      : null;
+  const switchWalletNetwork = useCallback(
+    (target: EvmSurfaceNetwork): Promise<WalletSwitchResult> =>
+      requestWalletNetworkSwitch({
+        target,
+        isConnected,
+        currentChainId: chainId,
+        forceSwitch: target === "ethereum" && Boolean(onSwitchToEthereum),
+        connector,
+        switchEthereumChain: target === "ethereum" ? onSwitchToEthereum : undefined,
+      }),
+    [isConnected, chainId, connector, onSwitchToEthereum],
+  );
 
   const canRecheckRpcInline =
     isConnected &&
@@ -361,18 +391,29 @@ export function AppSurface() {
               chainBlockReason={chainBlockReason}
               buyChainBlockReason={buyChainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+              onSwitchToEthereum={onSwitchToEthereum}
+              switchingToEthereum={switchingToEthereum}
+              switchToEthereumError={switchToEthereumError}
+              onSwitchNetwork={switchWalletNetwork}
+              walletChainId={chainId}
             />
             {/* Staking is permissionless on-chain (2026-07-14), gate on network only, not KYC. */}
             <StakeCard
               writesEnabled={chainOk}
               chainBlockReason={chainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+              onSwitchToEthereum={onSwitchToEthereum}
+              switchingToEthereum={switchingToEthereum}
+              switchToEthereumError={switchToEthereumError}
             />
             <RedeemCard
               writesEnabled={writesEnabled}
               chainOk={chainOk}
               chainBlockReason={chainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
+              onSwitchToEthereum={onSwitchToEthereum}
+              switchingToEthereum={switchingToEthereum}
+              switchToEthereumError={switchToEthereumError}
             />
           </div>
         </section>

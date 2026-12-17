@@ -59,7 +59,7 @@ export function MorphoMarketSurface({
 } = {}) {
   const {address: browserAddress, chainId} = useAccount();
   const client = usePublicClient();
-  const {switchChain, error: switchChainError} = useSwitchChain();
+  const {switchChain, isPending: switchingChain, error: switchChainError} = useSwitchChain();
   const safe = useMorphoSafe();
   const isSafeContext = Boolean(safe.context);
   const onSafeContextRef = useRef(onSafeContextChange);
@@ -226,6 +226,7 @@ export function MorphoMarketSurface({
             const res = await client.call({
               to: wallet,
               data: encodeFunctionData({abi: MARKET_SAFE_ABI, functionName: "nonce"}),
+              batch: false,
             });
             if (!res.data || res.data === "0x") throw new Error("The Treasury Safe nonce could not be read.");
             nonce = decodeFunctionResult({abi: MARKET_SAFE_ABI, functionName: "nonce", data: res.data});
@@ -364,9 +365,38 @@ export function MorphoMarketSurface({
             then click <span className="font-medium text-ink">{titles[action]}</span> to complete.
           </p>
         ) : null}
-        <ActionButton label={treasurySeed ? "Review 50,000-USDC supply in Safe" : safe.context ? `Review ${titles[action].toLowerCase()} in Safe` : needsApproval ? `Approve ${symbol}` : titles[action]}
-          busyLabel={safeProposed ? "Awaiting Safe execution…" : safeStatus.phase === "review" ? "Review in Safe…" : safeStatus.phase === "simulating" ? "Simulating Safe batch…" : busyLabelFor(flow.status)}
-          busy={busy || safeProposed} disabled={!!disabledReason} onClick={() => void submit()} />
+        {(() => {
+          const canSwitchInline = Boolean(IS_MAINNET && wallet && !correctNetwork && !safe.context);
+          return (
+            <ActionButton
+              label={
+                canSwitchInline
+                  ? "Switch to Ethereum mainnet"
+                  : treasurySeed
+                    ? "Review 50,000-USDC supply in Safe"
+                    : safe.context
+                      ? `Review ${titles[action].toLowerCase()} in Safe`
+                      : needsApproval
+                        ? `Approve ${symbol}`
+                        : titles[action]
+              }
+              busyLabel={
+                canSwitchInline
+                  ? "Switching…"
+                  : safeProposed
+                    ? "Awaiting Safe execution…"
+                    : safeStatus.phase === "review"
+                      ? "Review in Safe…"
+                      : safeStatus.phase === "simulating"
+                        ? "Simulating Safe batch…"
+                        : busyLabelFor(flow.status)
+              }
+              busy={canSwitchInline ? Boolean(switchingChain) : busy || safeProposed}
+              disabled={canSwitchInline ? busy || Boolean(switchingChain) : !!disabledReason}
+              onClick={canSwitchInline ? () => switchChain({chainId: 1}) : () => void submit()}
+            />
+          );
+        })()}
         {disabledReason ? <p id="morpho-disabled-reason" role="status" className="mt-3 text-[13px] leading-relaxed text-ink-muted">{disabledReason}</p> : null}
         <StatusLine status={flow.status} canUnlockStopped />
         {!safe.context && !treasurySeed && safeStatus.phase === "idle" && approvalConfirmed && flow.status.phase === "success" && (repayAll || (parsed !== null && parsed > 0n)) && !disabledReason ? (

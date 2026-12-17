@@ -1,7 +1,7 @@
 "use client";
 
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
-import {formatUnits, type Address, type Hash} from "viem";
+import {decodeFunctionResult, encodeFunctionData, formatUnits, type Address, type Hash} from "viem";
 import {mainnet} from "viem/chains";
 import {useAccount, usePublicClient, useWalletClient} from "wagmi";
 import {
@@ -410,12 +410,32 @@ export function SusdfrV2LiquidityOperation() {
           args: [USDC, SUSDFR],
           blockNumber,
         }),
-        publicClient.readContract({
-          address: V2_ROUTER,
-          abi: V2_ROUTER_ABI,
-          functionName: "factory",
-          blockNumber,
-        }),
+        // `/api/rpc` allows V2_ROUTER_MAINNET only at depth === 0 (never inside Multicall3.aggregate3).
+        Boolean((publicClient as {batch?: {multicall?: unknown}}).batch?.multicall) &&
+        typeof publicClient.call === "function"
+          ? publicClient
+              .call({
+                to: V2_ROUTER,
+                data: encodeFunctionData({abi: V2_ROUTER_ABI, functionName: "factory"}),
+                blockNumber,
+                batch: false,
+              })
+              .then((res) => {
+                if (!res.data || res.data === "0x") {
+                  throw new Error("The Uniswap v2 router factory address could not be read.");
+                }
+                return decodeFunctionResult({
+                  abi: V2_ROUTER_ABI,
+                  functionName: "factory",
+                  data: res.data,
+                });
+              })
+          : publicClient.readContract({
+              address: V2_ROUTER,
+              abi: V2_ROUTER_ABI,
+              functionName: "factory",
+              blockNumber,
+            }),
         publicClient.readContract({
           address: USDC,
           abi: V2_ERC20_ABI,

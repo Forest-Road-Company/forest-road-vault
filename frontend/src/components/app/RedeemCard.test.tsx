@@ -422,4 +422,30 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
     expect(screen.getByText(/Current epoch liquidity cap/i)).toBeInTheDocument();
     expect(screen.getByText(/120,000 USDfr/)).toBeInTheDocument();
   });
+
+  it("shows an expandable live FIFO breakdown for queued positions past their minimum hold", async () => {
+    const OTHER = "0x2222222222222222222222222222222222222222";
+    const ME = "0x1111111111111111111111111111111111111111";
+    const S = 10n ** 24n;
+    reads = baseReads({
+      head: 0n,
+      totalRequests: 3n,
+      availableLiquidity: 2_562n * 10n ** 18n,
+      __positions: [
+        {result: [OTHER, 4_703n * S, 0n, 14n, BigInt(NOW - 23 * DAY)]},
+        {result: [OTHER, 1n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]},
+        {result: [ME, 51n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]},
+      ],
+    });
+    const user = userEvent.setup();
+    render(<RedeemCard writesEnabled chainOk />);
+
+    const summary = screen.getByText(/Why hasn't this settled yet\? View live queue details/i);
+    await user.click(summary);
+    expect(
+      screen.getByText(/2 requests are ahead of you in strict FIFO order \(#0, #1\), totaling 4,704 sUSDfr/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/2,562 USDfr/)).toBeInTheDocument();
+    expect(screen.getByText(/Read RedemptionQueue on Etherscan/i)).toBeInTheDocument();
+  });
 });

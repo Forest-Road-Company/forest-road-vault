@@ -59,6 +59,7 @@ const harness = vi.hoisted(() => ({
   unlockStopped: vi.fn(),
   sign: vi.fn(),
   calls: [] as Hex[],
+  callBatches: [] as Array<boolean | undefined>,
 }));
 
 vi.mock("@/config/contracts", async () => {
@@ -81,8 +82,9 @@ vi.mock("@/config/contracts", async () => {
 });
 
 const publicClient = {
-  async call({data}: {to: string; data: Hex}) {
+  async call({data, batch}: {to: string; data: Hex; batch?: boolean}) {
     harness.calls.push(data);
+    harness.callBatches.push(batch);
     if (harness.quoteError) throw harness.quoteError;
     const {args} = decodeFunctionData({abi: V4_QUOTER_ABI, data});
     const amountOut = (args[0].exactAmount * harness.rateMilli * 10n ** 12n) / 1_000n;
@@ -130,11 +132,25 @@ vi.mock("@/components/app/useWriteFlow", () => ({
   }),
 }));
 
-function renderCard(props: {writesEnabled?: boolean; chainOk?: boolean} = {}) {
+function renderCard(
+  props: {
+    writesEnabled?: boolean;
+    chainOk?: boolean;
+    onSwitchToEthereum?: () => void;
+    switchingToEthereum?: boolean;
+    switchToEthereumError?: string | null;
+  } = {},
+) {
   const queryClient = new QueryClient();
   const rendered = render(
     <QueryClientProvider client={queryClient}>
-      <GetUsdfrCard writesEnabled={props.writesEnabled ?? false} chainOk={props.chainOk ?? true} />
+      <GetUsdfrCard
+        writesEnabled={props.writesEnabled ?? false}
+        chainOk={props.chainOk ?? true}
+        onSwitchToEthereum={props.onSwitchToEthereum}
+        switchingToEthereum={props.switchingToEthereum}
+        switchToEthereumError={props.switchToEthereumError}
+      />
     </QueryClientProvider>,
   );
   return {...rendered, queryClient};
@@ -166,6 +182,7 @@ beforeEach(() => {
   harness.stopWaiting.mockReset();
   harness.sign.mockReset();
   harness.calls = [];
+  harness.callBatches = [];
 });
 
 afterEach(cleanup);
@@ -737,12 +754,25 @@ describe("Buy tab", () => {
     expect(within(buyPanel()).getByRole("textbox", {name: "Amount in USDC"})).toHaveValue("");
   });
 
-  it("offers nothing to submit without a connected wallet, yet still quotes", async () => {
+  it("offers nothing to submit without a connected wallet, yet still quotes with batch: false", async () => {
     harness.address = undefined;
     renderCard({chainOk: false});
     expect(within(buyPanel()).getByText("wallet not connected")).toBeInTheDocument();
     await typeAmount("10");
     expect(await within(buyPanel()).findByText("9.99 USDfr")).toBeInTheDocument();
+    expect(harness.callBatches.length).toBeGreaterThan(0);
+    expect(harness.callBatches.every((b) => b === false)).toBe(true);
     expect(within(buyPanel()).getByRole("button", {name: "Buy USDfr"})).toBeDisabled();
+  });
+
+  it("turns the Buy button into an enabled Switch to Ethereum mainnet action when on the wrong network", async () => {
+    const onSwitchToEthereum = vi.fn();
+    renderCard({chainOk: false, onSwitchToEthereum});
+    const user = userEvent.setup();
+    const switchBtn = within(buyPanel()).getByRole("button", {name: "Switch to Ethereum mainnet"});
+    expect(switchBtn).toBeEnabled();
+    await user.click(switchBtn);
+    expect(onSwitchToEthereum).toHaveBeenCalledTimes(1);
+    expect(harness.run).not.toHaveBeenCalled();
   });
 });
