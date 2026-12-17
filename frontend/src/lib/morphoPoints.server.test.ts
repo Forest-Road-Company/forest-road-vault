@@ -20,6 +20,7 @@ import {replayCollateralPoints, type CollateralEvent, type RateEpoch} from "@/li
 import {
   ADAPTIVE_CURVE_IRM,
   BLOCK_CHUNK,
+  decodeCollateralLog,
   LOG_RESULT_LIMIT,
   loadMorphoCollateralLeaderboard,
   loadMorphoCollateralPoints,
@@ -1222,6 +1223,124 @@ describe("loadMorphoCollateralLeaderboard against the per-wallet answer, owner b
     await expect(loadMorphoCollateralPoints(UNSEEN, deps({snapshotStore: store}))).rejects.toBeInstanceOf(
       MorphoPointsIntegrityError,
     );
+    expect(clearCalls).toBe(2);
+    expect(savedSnapshot).toBeNull();
+  });
+
+  it("wraps malformed collateral log payloads and rejects mismatched eth_getLogs topics as MorphoPointsIntegrityError", async () => {
+    expect(() =>
+      decodeCollateralLog(
+        {
+          topics: [`0x${"ff".repeat(32)}` as Hex],
+          data: "0x",
+          blockNumber: 150n,
+          logIndex: 0,
+        },
+        MARKET,
+        1_000n,
+      ),
+    ).toThrow(MorphoPointsIntegrityError);
+
+    const baseClient = chain.client();
+    const forgedClient = {
+      ...baseClient,
+      request: async (args: {method: string; params?: unknown[]}) => {
+        if (args.method === "eth_getLogs") {
+          const filter = (args.params?.[0] ?? {}) as {address?: Address; fromBlock?: Hex};
+          if (filter.address?.toLowerCase() === MORPHO_BLUE.toLowerCase()) {
+            return [
+              {
+                address: MORPHO_BLUE,
+                topics: [`0x${"de".repeat(32)}` as Hex, MARKET],
+                data: "0x" as Hex,
+                blockNumber: filter.fromBlock ?? toHex(FROM),
+                blockHash: `0x${"11".repeat(32)}` as Hex,
+                logIndex: "0x0" as Hex,
+                transactionHash: `0x${"22".repeat(32)}` as Hex,
+                removed: false,
+              },
+            ];
+          }
+        }
+        return (baseClient.request as (a: unknown) => Promise<unknown>)(args);
+      },
+    } as unknown as PublicClient;
+
+    await expect(loadMorphoCollateralPoints(ALICE, deps({client: forgedClient}))).rejects.toBeInstanceOf(
+      MorphoPointsIntegrityError,
+    );
+
+    // M-4: null / non-object log entry or non-string address/topic must also throw MorphoPointsIntegrityError (never raw TypeError).
+    resetMorphoPointsCache();
+    const nullLogClient = {
+      ...baseClient,
+      request: async (args: {method: string; params?: unknown[]}) => {
+        if (args.method === "eth_getLogs") return [null];
+        return (baseClient.request as (a: unknown) => Promise<unknown>)(args);
+      },
+    } as unknown as PublicClient;
+    await expect(loadMorphoCollateralPoints(ALICE, deps({client: nullLogClient}))).rejects.toBeInstanceOf(
+      MorphoPointsIntegrityError,
+    );
+  });
+
+  it("R2-M1: refuses to persist or serve a snapshot whose history was dropped concurrently mid-build", async () => {
+    let savedSnapshot: Parameters<NonNullable<MorphoPointsDeps["snapshotStore"]>["save"]>[1] | null = null;
+    let saveCalls = 0;
+    let clearCalls = 0;
+    let releaseSave!: () => void;
+    let saveStarted!: () => void;
+    const saveStartedPromise = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    let pauseNextSave = false;
+
+    const store: NonNullable<MorphoPointsDeps["snapshotStore"]> = {
+      load: async () => savedSnapshot,
+      save: async (_key, snapshot) => {
+        saveCalls += 1;
+        if (pauseNextSave) {
+          pauseNextSave = false;
+          saveStarted();
+          await new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          });
+        }
+        savedSnapshot = snapshot;
+        return true;
+      },
+      clear: async () => {
+        clearCalls += 1;
+        savedSnapshot = null;
+      },
+    };
+
+    // Prime H1 at finalized block 200 (persisted to Blob).
+    await loadMorphoCollateralPoints(ALICE, deps({snapshotStore: store}));
+    expect(saveCalls).toBe(1);
+    expect(savedSnapshot).not.toBeNull();
+
+    // Advance finalized to 205 and start Request 2 (for BOB) while Request 1 (for UNSEEN) drops H1
+    // during Request 2's in-flight save(): zombie Blob must be cleared and Request 2 must reject NotReady.
+    const UNSEEN: Address = "0x0000000000000000000000000000000000008888";
+    chain.changes.push({block: 199n, logIndex: 9, kind: "supply", owner: UNSEEN, assets: 3n * SHARE});
+    chain.hiddenLogs.add("199:9");
+    chain.finalized = 205n;
+    pauseNextSave = true;
+
+    const req2 = loadMorphoCollateralPoints(BOB, deps({snapshotStore: store}), undefined, {useWalletCache: false});
+    await saveStartedPromise;
+
+    // Reset finalized back to 200 for Request 1 so it reuses H1.snapshot immediately and triggers dropHistory(H1).
+    chain.finalized = 200n;
+    await expect(
+      loadMorphoCollateralPoints(UNSEEN, deps({snapshotStore: store}), undefined, {useWalletCache: false}),
+    ).rejects.toBeInstanceOf(MorphoPointsIntegrityError);
+    expect(clearCalls).toBe(1);
+
+    releaseSave();
+    await expect(req2).rejects.toBeInstanceOf(MorphoPointsNotReadyError);
+    // Zombie cleanup cleared the Blob written during the race.
     expect(clearCalls).toBe(2);
     expect(savedSnapshot).toBeNull();
   });

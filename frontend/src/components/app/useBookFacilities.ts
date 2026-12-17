@@ -168,23 +168,23 @@ export function buildBookFacilityContracts(facilityCount: bigint) {
  * including `Multicall3.getCurrentBlockTimestamp()` (eliminating block-vs-multicall timestamp skew)
  * and `ReserveManager.accruedDebt(tokenId)` (failing closed on mainnet if principal cannot be read).
  */
-export function useBookFacilities(knownFacilityCount?: bigint) {
+export function useBookFacilities(knownFacilityCount?: bigint, enabled = true) {
   const {data: fetchedFacilityCount} = useReadContract({
     address: CONTRACTS.ClaimBridge!,
     abi: BRIDGE_ABI,
     functionName: "totalOriginated",
     query: {
       ...POLL,
-      enabled: knownFacilityCount === undefined,
+      enabled: enabled && knownFacilityCount === undefined,
     },
   });
-  const facilityCount = knownFacilityCount ?? fetchedFacilityCount;
+  const facilityCount = enabled ? (knownFacilityCount ?? fetchedFacilityCount) : undefined;
   const capped = facilityCount !== undefined && facilityCount > MAX_CLIENT_FACILITIES;
 
   const contracts = useMemo(() => {
-    if (facilityCount === undefined || facilityCount > MAX_CLIENT_FACILITIES) return [];
+    if (!enabled || facilityCount === undefined || facilityCount > MAX_CLIENT_FACILITIES) return [];
     return buildBookFacilityContracts(facilityCount);
-  }, [facilityCount]);
+  }, [enabled, facilityCount]);
 
   const {data} = useReadContracts({
     contracts,
@@ -192,12 +192,12 @@ export function useBookFacilities(knownFacilityCount?: bigint) {
     batchSize: BOOK_FACILITIES_MULTICALL_BATCH_SIZE,
     query: {
       ...POLL,
-      enabled: facilityCount !== undefined && facilityCount <= MAX_CLIENT_FACILITIES,
+      enabled: enabled && facilityCount !== undefined && facilityCount <= MAX_CLIENT_FACILITIES,
     },
   });
 
   return useMemo(
-    () => decodeBookFacilities(facilityCount, capped, data),
-    [capped, data, facilityCount],
+    () => decodeBookFacilities(facilityCount, capped, enabled ? data : undefined),
+    [capped, data, enabled, facilityCount],
   );
 }

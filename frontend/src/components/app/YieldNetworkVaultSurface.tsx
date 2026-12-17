@@ -2176,7 +2176,7 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
                         <>
                           active sUSDfr shares accrue Forest Road participation points off-chain via vault events (shown
                           on the{" "}
-                          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                          <Link href="/points" prefetch={false} className="underline underline-offset-2 hover:text-ink">
                             Points page
                           </Link>
                           ) rather than directly on the on-chain PointsModule
@@ -2184,7 +2184,7 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
                       ) : (
                         <>
                           off-chain per-depositor participation points attribution on the{" "}
-                          <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+                          <Link href="/points" prefetch={false} className="underline underline-offset-2 hover:text-ink">
                             Points page
                           </Link>{" "}
                           activates retroactively from deposit once protocol-exemption governance completes (pooled
@@ -2897,7 +2897,7 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
               Active sUSDfr shares held in the Yield Network vault accrue Forest Road participation points under the
               same 1×→2× 365-day schedule as direct sUSDfr, attributed off-chain to each depositor from vault events on
               the{" "}
-              <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+              <Link href="/points" prefetch={false} className="underline underline-offset-2 hover:text-ink">
                 Points page
               </Link>
             </>
@@ -2905,7 +2905,7 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
             <>
               Off-chain per-depositor participation points attribution under the same 1×→2× 365-day schedule activates
               retroactively from deposit on the{" "}
-              <Link href="/points" className="underline underline-offset-2 hover:text-ink">
+              <Link href="/points" prefetch={false} className="underline underline-offset-2 hover:text-ink">
                 Points page
               </Link>{" "}
               once protocol-exemption governance completes (pooled vault custody is excluded from individual rankings

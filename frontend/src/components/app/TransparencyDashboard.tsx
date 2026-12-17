@@ -424,10 +424,46 @@ export function TransparencyDashboard() {
       : null;
 
   useEffect(() => {
-    if (blockNumber === undefined) return;
-    const controller = new AbortController();
+    const HISTORY_FETCH_TIMEOUT_MS = 30_000;
+    const HISTORY_RETRY_DELAY_MS = 30_000;
+    let disposed = false;
+    let inFlight = false;
+    let pendingRefresh = false;
+    let lastFailed = false;
+    let lastAttemptAt = 0;
+    let activeController: AbortController | null = null;
+    let nextTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearNextTimer = () => {
+      if (nextTimer !== null) {
+        clearTimeout(nextTimer);
+        nextTimer = null;
+      }
+    };
+
+    const scheduleAfter = (delayMs: number) => {
+      clearNextTimer();
+      if (disposed) return;
+      nextTimer = setTimeout(() => {
+        nextTimer = null;
+        if (disposed) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        void loadHistory();
+      }, delayMs);
+    };
 
     async function loadHistory() {
+      if (disposed || inFlight) return;
+      clearNextTimer();
+      inFlight = true;
+      lastAttemptAt = Date.now();
+      const controller = new AbortController();
+      activeController = controller;
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, HISTORY_FETCH_TIMEOUT_MS);
       try {
         const response = await fetch("/api/transparency/history", {
           headers: {accept: "application/json"},
@@ -435,7 +471,8 @@ export function TransparencyDashboard() {
         });
         if (!response.ok) throw new Error(`history endpoint returned ${response.status}`);
         const history = parseTransparencyHistoryResponse(await response.json());
-        if (controller.signal.aborted) return;
+        if (disposed) return;
+        lastFailed = false;
         setHistoryBlock(history.asOfBlock);
         setRevenue({
           phase: "ready",
@@ -444,18 +481,53 @@ export function TransparencyDashboard() {
         });
         setCreditPerformance({phase: "ready", metrics: history.credit});
       } catch {
-        if (controller.signal.aborted) return;
+        if (disposed || (!timedOut && controller.signal.aborted)) return;
+        lastFailed = true;
         // Preserve previously loaded figures across transient refresh failures instead of wiping the panel.
         setRevenue((prev) => (prev.phase === "ready" ? prev : {phase: "error"}));
         setCreditPerformance((prev) => (prev.phase === "ready" ? prev : {phase: "error"}));
+      } finally {
+        clearTimeout(timeoutId);
+        inFlight = false;
+        if (activeController === controller) activeController = null;
+        if (!disposed) {
+          if (pendingRefresh) {
+            pendingRefresh = false;
+            void loadHistory();
+          } else {
+            scheduleAfter(lastFailed ? HISTORY_RETRY_DELAY_MS : PROTOCOL_POLL.refetchInterval);
+          }
+        }
       }
     }
 
     void loadHistory();
-    return () => {
-      controller.abort();
+    const onVisibilityChange = () => {
+      if (disposed || typeof document === "undefined" || document.visibilityState !== "visible") return;
+      const interval = lastFailed ? HISTORY_RETRY_DELAY_MS : PROTOCOL_POLL.refetchInterval;
+      const elapsed = Date.now() - lastAttemptAt;
+      if (elapsed < 0 || elapsed >= interval) {
+        if (inFlight) {
+          pendingRefresh = true;
+        } else {
+          void loadHistory();
+        }
+      } else if (!inFlight && nextTimer === null) {
+        scheduleAfter(interval - elapsed);
+      }
     };
-  }, [blockNumber]);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      disposed = true;
+      clearNextTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      activeController?.abort();
+    };
+  }, []);
 
   const totalRevenue =
     revenue.phase === "ready"

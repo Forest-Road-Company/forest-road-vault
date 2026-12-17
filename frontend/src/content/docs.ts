@@ -55,7 +55,7 @@ export const DOCS: DocEntry[] = [
     title: "Default recovery & exit pricing",
     eyebrow: "Valuation",
     summary:
-      "How professional recovery assessments affect the queue, how junior protection is applied, and why any later redeemer top-up is discretionary and separately funded.",
+      "How queued exits are priced at DefaultManager's zero-recovery mark post-Stage 2, how junior protection is applied, how professional recovery assessments apply strictly to performance-fee accounting, and why any later redeemer top-up is discretionary and separately funded.",
   },
   {
     slug: "security",

@@ -6,17 +6,28 @@ import {TransactionReceiptNotFoundError,type Hex} from "viem";
 import {beforeEach,describe,expect,it,vi} from "vitest";
 import {BRIDGE,BSC_ASSETS,recipientWord} from "./bscBridge";
 import {statusReader} from "./bscBuyStatus.server";
+import {resetBscReaderCacheForTests} from "./bscBuy.server";
 import {ALICE,NOW,fixtureBindings} from "@/test/fixtures/bscBridge";
 const h=vi.hoisted(()=>({clients:null as unknown}));
-vi.mock("./bscBuy.server",()=>({bridgeClients:()=>h.clients}));
+vi.mock("./bscBuy.server",async(importOriginal)=>{
+  const actual=await importOriginal<typeof import("./bscBuy.server")>();
+  return {...actual,bridgeClients:()=>h.clients};
+});
 const H=(byte:string)=>`0x${byte.repeat(32)}` as Hex;const BLOCK=H("ab"),TX=H("cd"),GUID=H("ef");
 type ReceiptLog={address:string;data:Hex;topics:Hex[];transactionHash:Hex;blockHash:Hex;blockNumber:bigint;removed:boolean};
-function client(chainId:number){
-  return {getChainId:vi.fn().mockResolvedValue(chainId),getBlock:vi.fn(async({blockNumber}:{blockNumber?:bigint})=>({number:blockNumber??1000n,hash:BLOCK,timestamp:BigInt(NOW/1000)})),getTransactionReceipt:vi.fn().mockResolvedValue({transactionHash:TX,blockNumber:100n,blockHash:BLOCK,status:"success",logs:[] as ReceiptLog[]}),getTransaction:vi.fn().mockResolvedValue({from:ALICE,to:BSC_ASSETS.USDC.pool,input:"0x1234",value:1n,blockHash:BLOCK}),request:vi.fn().mockResolvedValue([])};
+function client(chainId:number,url?:string){
+  return {
+    ...(url?{transport:{url}}:{}),
+    getChainId:vi.fn().mockResolvedValue(chainId),
+    getBlock:vi.fn(async({blockNumber}:{blockNumber?:bigint})=>({number:blockNumber??1000n,hash:BLOCK,timestamp:BigInt(NOW/1000)})),
+    getTransactionReceipt:vi.fn().mockResolvedValue({transactionHash:TX,blockNumber:100n,blockHash:BLOCK,status:"success",logs:[] as ReceiptLog[]}),
+    getTransaction:vi.fn().mockResolvedValue({from:ALICE,to:BSC_ASSETS.USDC.pool,input:"0x1234",value:1n,blockHash:BLOCK}),
+    request:vi.fn().mockResolvedValue([]),
+  };
 }
 const config=()=>({bindings:fixtureBindings(),ethereumRpc:"https://ethereum.invalid",bscRpc:"https://bsc.invalid"});
 const input=()=>({binding:GUID,account:ALICE,asset:"USDC" as const,sourceHash:TX,calldataHash:GUID,ethereumCursor:1n,bscCursor:1n});
-beforeEach(()=>{vi.spyOn(Date,"now").mockReturnValue(NOW);});
+beforeEach(()=>{resetBscReaderCacheForTests();vi.spyOn(Date,"now").mockReturnValue(NOW);});
 describe("BSC status read adapter verifies network, canonicality and raw log bounds",()=>{
   it("filters primary executor alerts and refuses unrelated compose targets",async()=>{
     vi.stubEnv("NEXT_PUBLIC_BSC_BRIDGE_PROFILE","sepolia-bsc-testnet");const ethereum=client(11155111),bsc=client(97);h.clients={ethereum,bsc};const b=testnetBindings(),r=statusReader({...config(),bindings:b},{...input(),asset:"USDT"});
@@ -78,6 +89,15 @@ describe("BSC status read adapter verifies network, canonicality and raw log bou
   it("normalizes a bounded raw log without converting amounts to floats",async()=>{
     const ethereum=client(1),bsc=client(56);h.clients={ethereum,bsc};const c=config(),r=statusReader(c,input());bsc.request.mockResolvedValue([{address:c.bindings.oft,data:"0x",topics:[GUID],transactionHash:TX,blockHash:BLOCK,blockNumber:"0x64",removed:false}]);
     expect(await r.logs(56,c.bindings.oft,100n,200n,GUID)).toEqual([{address:c.bindings.oft,data:"0x",topics:[GUID],transactionHash:TX,blockHash:BLOCK,blockNumber:100n,removed:false}]);
+  });
+  it("caches verified eth_chainId once per (chainId, rpcUrl) across repeated status polls",async()=>{
+    const ethereum=client(1,"https://eth.cached.invalid"),bsc=client(56,"https://bsc.cached.invalid");
+    h.clients={ethereum,bsc};
+    const r=statusReader(config(),input());
+    await r.head(1);await r.logs(1,config().bindings.buyComposer,100n,200n,GUID);
+    await r.head(56);await r.receipt(56,TX);await r.logs(56,config().bindings.oft,100n,200n,GUID);
+    expect(ethereum.getChainId).toHaveBeenCalledTimes(1);
+    expect(bsc.getChainId).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -138,6 +138,20 @@ export async function ensureBscRpcChainId(config:ReturnType<typeof loadBscBridge
   });
 }
 
+/** Verifies and caches upstream `eth_chainId` once per `(chainId, rpcUrl)` so mispointed providers fail closed. */
+export async function ensureBridgeClientChainId(
+  client:{getChainId:()=>Promise<number>;transport?:{url?:unknown}},
+  expectedChainId:number,
+  mismatchMessage:string,
+):Promise<void>{
+  const rpcUrl=bridgeClientUrl(client);
+  const cacheKey=rpcUrl?`${expectedChainId}:${rpcUrl}`:null;
+  if(cacheKey&&verifiedBridgeChainByUrl.has(cacheKey))return;
+  const actual=await client.getChainId();
+  if(actual!==expectedChainId)throw new Error(mismatchMessage);
+  if(cacheKey)verifiedBridgeChainByUrl.add(cacheKey);
+}
+
 export function bridgeReader(client:ReturnType<typeof bridgeClients>["ethereum"]|ReturnType<typeof bridgeClients>["bsc"]):BridgeReader {
   const rpcUrl=bridgeClientUrl(client as {transport?:{url?:unknown}});
   const chainCacheKey=rpcUrl?`${client.chain.id}:${rpcUrl}`:null;

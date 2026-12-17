@@ -19,17 +19,20 @@ const POLL = PROTOCOL_POLL;
  * `useCollateralValue` so `/transparency` performs one deduplicated multicall and uses principal-only
  * `accruedDebt.principal` (fallback `deployedTo`) everywhere.
  */
-export function useBookEconomics(knownFacilityCount?: bigint) {
-  const {facilityCount, facilities, capped} = useBookFacilities(knownFacilityCount);
+export function useBookEconomics(knownFacilityCount?: bigint, enabled = true) {
+  const {facilityCount, facilities, capped} = useBookFacilities(knownFacilityCount, enabled);
   const {data: protocolFeeBps} = useReadContract({
     address: CONTRACTS.WaterfallEngine!,
     abi: WATERFALL_ABI,
     functionName: "protocolFeeBps",
-    query: POLL,
+    query: {
+      ...POLL,
+      enabled,
+    },
   });
 
   const loans = useMemo(() => {
-    if (!facilities) return null;
+    if (!enabled || !facilities) return null;
     return facilities.map(
       (facility): OutstandingLoan => ({
         outstandingPrincipal: facility.outstandingPrincipal,
@@ -37,14 +40,14 @@ export function useBookEconomics(knownFacilityCount?: bigint) {
         state: facility.state,
       }),
     );
-  }, [facilities]);
+  }, [enabled, facilities]);
 
   const metrics = useMemo(
     () => (loans === null ? null : calculateBookYield(loans)),
     [loans],
   );
   const projectedSeniorIncome =
-    loans !== null && protocolFeeBps !== undefined
+    enabled && loans !== null && protocolFeeBps !== undefined
       ? calculateProjectedSeniorIncome(loans, BigInt(protocolFeeBps))
       : null;
 
@@ -52,7 +55,7 @@ export function useBookEconomics(knownFacilityCount?: bigint) {
     facilityCount,
     metrics,
     protocolFeeBps:
-      protocolFeeBps === undefined ? undefined : BigInt(protocolFeeBps),
+      !enabled || protocolFeeBps === undefined ? undefined : BigInt(protocolFeeBps),
     projectedSeniorIncome,
     capped,
   };

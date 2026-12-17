@@ -1,7 +1,7 @@
 import {decodeFunctionData,encodeFunctionData,encodeFunctionResult,toHex,type Hex} from "viem";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 import {BRIDGE_VIEW_ABI,BSC_ASSETS,STARGATE_ABI,plainSend,sendCalldata} from "./bscBridge";
-import {bridgeRequest,bscNonceReader,bscReadClient,readBscTokenBalance,bscWalletPort,switchToBsc,verifyApprovalHash,verifySourceHash} from "./bscBuyClient";
+import {bridgeRequest,bscNonceReader,bscReadClient,readBscTokenBalance,resetBscBuyClientCacheForTests,bscWalletPort,switchToBsc,verifyApprovalHash,verifySourceHash} from "./bscBuyClient";
 import {ALICE,NOW} from "@/test/fixtures/bscBridge";
 
 const TX=`0x${"ab".repeat(32)}` as const,BLOCK=`0x${"cd".repeat(32)}` as const;
@@ -10,6 +10,7 @@ let badApprove=false,badSendReceipt=false,smartWallet=false,malformedCode=false,
 let readChainId="0x38",receiptOverrides:Record<string,unknown>={},blockOverrides:Record<string,unknown>={},readHead="0x80",nonceAnswers:Record<string,unknown>={};
 const block=(number="0x80")=>({number,hash:BLOCK,parentHash:BLOCK,nonce:"0x0000000000000000",sha3Uncles:BLOCK,logsBloom:`0x${"00".repeat(256)}`,transactionsRoot:BLOCK,stateRoot:BLOCK,receiptsRoot:BLOCK,miner:ALICE,difficulty:"0x0",totalDifficulty:"0x0",gasLimit:"0x1c9c380",gasUsed:"0x0",size:"0x1",timestamp:toHex(NOW/1000),uncles:[],transactions:[],baseFeePerGas:"0x1",mixHash:BLOCK});
 beforeEach(()=>{
+  resetBscBuyClientCacheForTests();
   readChainId="0x38";receiptOverrides={};blockOverrides={};readHead="0x80";nonceAnswers={latest:"0x7",pending:"0x7"};
   badApprove=false;badSendReceipt=false;smartWallet=false;malformedCode=false;receiptStatus="0x1";rawTx={hash:TX,from:ALICE,to:BSC_ASSETS.USDC.token,input:approval,value:"0x0",nonce:"0x1",gas:"0x5208",gasPrice:"0x1",blockHash:BLOCK,blockNumber:"0x64",transactionIndex:"0x0",type:"0x0",v:"0x1",r:"0x1",s:"0x1",chainId:"0x38"};
   vi.spyOn(Date,"now").mockReturnValue(NOW);
@@ -67,17 +68,21 @@ describe("BSC browser reads and actual wallet boundary",()=>{
   it("uses only the same-origin restricted read route",async()=>{
     expect(await bscReadClient().getChainId()).toBe(56);expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/bsc/buy/read");
   });
-  it("reads a source-token balance through the restricted transport on the expected chain",async()=>{
+  it("reads a source-token balance through the restricted transport on the expected chain and caches eth_chainId across polls",async()=>{
+    expect(await readBscTokenBalance(ALICE,"USDC")).toBe(100n);
     expect(await readBscTokenBalance(ALICE,"USDC")).toBe(100n);
     const calls=vi.mocked(fetch).mock.calls.map(([url,init])=>({url,...JSON.parse(init?.body as string)}));
     expect(calls.every(c=>c.url==="/api/bsc/buy/read")).toBe(true);
-    expect(calls.map(c=>c.method)).toEqual(["eth_chainId","eth_call"]);
+    expect(calls.map(c=>c.method)).toEqual(["eth_chainId","eth_call","eth_call"]);
     expect(calls[1].params[0].to.toLowerCase()).toBe(BSC_ASSETS.USDC.token.toLowerCase());
     expect(calls[1].params[0].data.toLowerCase()).toBe(encodeFunctionData({abi:BRIDGE_VIEW_ABI,functionName:"balanceOf",args:[ALICE]}).toLowerCase());
   });
-  it("refuses a source-token balance from a different read network",async()=>{
+  it("refuses a source-token balance from a different read network and re-verifies on backward clock jump",async()=>{
     readChainId="0x1";await expect(readBscTokenBalance(ALICE,"USDC")).rejects.toThrow(/wrong network/);
     expect(vi.mocked(fetch).mock.calls).toHaveLength(1);
+    readChainId="0x38";expect(await readBscTokenBalance(ALICE,"USDC")).toBe(100n);
+    vi.spyOn(Date,"now").mockReturnValue(NOW-10_000);
+    readChainId="0x1";await expect(readBscTokenBalance(ALICE,"USDC")).rejects.toThrow(/wrong network/);
   });
   it("checks wallet chain/account and independent RPC alignment",async()=>{
     const p=provider(),port=bscWalletPort(p,ALICE,"USDC");await port.assertAccountAndChain();await port.assertAligned();

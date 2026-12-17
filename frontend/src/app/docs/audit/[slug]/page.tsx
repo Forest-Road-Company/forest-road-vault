@@ -99,12 +99,13 @@ export default async function AuditReportPage({
           )}{" "}
           It reviews the source at the baseline below, which is not necessarily identical to
           the code deployed on any network. Forest Road Vault V2 (including LMV Stage 2, executed
-          6 December 2026) is live on Ethereum mainnet; BNB Smart Chain Buy, Curve, 1:1 Primary
-          Mint, 1:1 Redeem, and Morpho Lending opened live on forestroadvault.com on 11 December
-          2026 (BNB Chain Morpho Borrowing remains off pending liquidity); Base and Solana
-          LayerZero V2 bridges, rate feeds, and keepers are live on-chain while their website
-          switches remain off pending final web sign-off; and the separate Solana curator vault
-          remains on devnet. See{" "}
+          6 December 2026, and the 13 December 2026 US 30/360 accrual and Step 0 sUSDfr upgrades)
+          is live on Ethereum mainnet alongside Yield Network Vault v5.0 (deployed live 13 December
+          2026 in Option A Phase 1); BNB Smart Chain Buy, Curve, 1:1 Primary Mint, 1:1 Redeem, and
+          Morpho Lending opened live on forestroadvault.com on 11 December 2026 (BNB Chain Morpho
+          Borrowing remains off pending liquidity); Base and Solana LayerZero V2 bridges, rate
+          feeds, and keepers are live on-chain while their website switches remain off pending final
+          web sign-off; and the separate Solana curator vault remains on devnet. See{" "}
           <Link href="/docs/status" className="u-link text-accent">
             Live deployment status
           </Link>{" "}

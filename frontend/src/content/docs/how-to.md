@@ -67,21 +67,32 @@ eligibility restrictions and agreements presented during onboarding.
 
 ## 3. Get USDfr
 
-The **Get USDfr** card opens with two tabs: **Buy** (default, open to any eligible address) and
-**Mint 1:1** (KYC-verified addresses).
+The **Get USDfr** card has two top-level tabs: **Buy** (default, open to any eligible address) and
+**Mint 1:1** (KYC-verified addresses). Each tab includes an **Ethereum / BNB Chain** network
+selector; choosing **BNB Chain** switches the card heading to **Get sUSDfr** (live since 11 December
+2026).
 
-**Buy through Uniswap (any non-blocked address, subject to token pause).** On Ethereum mainnet, the
-**Buy** tab quotes and routes USDC → USDfr directly through the USDfr/USDC Uniswap v4 pool
+**Buy through Uniswap (Ethereum, any non-blocked address, subject to token pause).** On Ethereum
+mainnet, **Buy → Ethereum** quotes and routes USDC → USDfr directly through the USDfr/USDC Uniswap
+v4 pool
 ([view pool on Uniswap](https://app.uniswap.org/explore/pools/ethereum/0x72ef9130b1c7bd2daa49405e618b7ad27eb90e03c893629ba1d28a4562fc7b55)).
 Uniswap is independent of Forest Road; USDfr transfer screening (sanctions/jurisdiction blocklist)
 and any emergency token pause still apply. The pool's price is set by the market and can differ from
 1:1, so check the quote, price warning and slippage setting before signing. The pool ID and router
 addresses are on the [deployed-addresses page](/docs/addresses).
 
-**Mint 1:1 with USDC (KYC-verified addresses).** Switch to **Mint 1:1** inside **Get USDfr**, enter
-a USDC amount, approve USDC if your existing allowance is below that amount, then press
-**Mint USDfr**. You receive USDfr 1:1. Every mint is checked on-chain so that USDfr supply can
-never exceed its backing.
+**Mint 1:1 with USDC (Ethereum, KYC-verified addresses).** Switch to **Mint 1:1 → Ethereum** inside
+**Get USDfr**, enter a USDC amount, approve USDC if your existing allowance is below that amount,
+then press **Mint USDfr**. You receive USDfr 1:1. Every mint is checked on-chain so that USDfr
+supply can never exceed its backing.
+
+**Get sUSDfr on BNB Smart Chain (live since 11 December 2026).** Select **BNB Chain** inside either
+tab to switch your wallet to BNB Smart Chain:
+- **Buy → BNB Chain (no KYC; USDC or USDT):** quotes and routes either instant native swaps through
+  the seeded BSC Curve `sUSDfr/USDT` pool (`0x0926...27ec`) or Stargate / LayerZero V2 cross-chain
+  market buys.
+- **Mint 1:1 → BNB Chain (KYC-verified wallets on Ethereum; USDC or USDT):** routes cross-chain 1:1
+  Primary Mint via Stargate / LayerZero V2 into Ethereum and back as native BSC sUSDfr.
 
 ## 4. Stake USDfr for yield
 
@@ -171,17 +182,29 @@ the idle USDC held in reserve. The app quotes the live redemption output on chai
 **Any non-blocked address (subject to token pause)** can instead sell USDfr on the USDfr/USDC
 Uniswap pool, at the market price.
 
+### Redeem or sell sUSDfr on BNB Smart Chain
+
+In **Redeem → BNB Chain**, holders of BSC sUSDfr can either sell immediately into USDT on the
+native BSC Curve `sUSDfr/USDT` pool (market price, instant, no KYC) or submit a cross-chain 1:1
+redemption through LayerZero V2 and `BscRedeemComposer` into Ethereum's canonical FIFO redemption
+queue (KYC-verified wallets on Ethereum, because `BscRedeemComposer` redeems settled USDfr for USDC
+through `MintRedeemController`, with an on-chain minimum USDT floor and tracked status steps).
+
 ## 6. Track your position
 
 - The app's position panel shows your position, current expected yield, projected income,
-  historical gain and the fees that apply.
-- The [borrow & lend page](/markets) connects directly to the live Ethereum Morpho Blue
+  historical gain and the fees that apply (plus BNB Chain sUSDfr balances when active).
+- The [borrow & lend page](/markets) connects directly to both the live Ethereum Morpho Blue
   USDC/sUSDfr market (supply USDC or post sUSDfr collateral and borrow USDC; supports Safe multisig
-  atomic batches).
+  batches) and the live BNB Smart Chain Morpho Blue USDT/sUSDfr lending surface (USDT lending live;
+  BSC borrowing remains held off pending liquidity).
+- Eligible allowlisted depositors can access **Yield Network Vault v5.0** on [/yn](/yn) (one-way
+  90-day floor with 100% upside pass-through, deployed live 13 December 2026 in Option A Phase 1).
 - The [curators page](/curators) describes first-loss curator participation and hosts the
   Ethereum and Solana curator surfaces for approved wallets.
 - The [points page](/points) shows the participation points your wallet has accrued across
-  on-chain balances, Morpho collateral and Pendle positions.
+  on-chain balances, Morpho collateral and Pendle positions (with Yield Network Vault v5.0
+  retroactive Day-0 depositor points activating after protocol-exemption governance completes).
 - The [transparency dashboard](/transparency) reconciles supply, backing, the loan book, the
   loss layers and the queue to on-chain state.
 - To see the tokens in your wallet, add them by address from the
