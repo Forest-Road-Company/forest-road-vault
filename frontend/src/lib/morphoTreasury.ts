@@ -1,4 +1,4 @@
-import {parseAbiItem, type Hex, type PublicClient} from "viem";
+import {decodeFunctionResult, encodeFunctionData, parseAbiItem, type Hex, type PublicClient} from "viem";
 import type SafeAppsSDK from "@safe-global/safe-apps-sdk";
 import {MARKET_SAFE_ABI, MORPHO_MARKET, treasurySupplyDigest} from "./morphoMarket";
 
@@ -96,6 +96,22 @@ export function saveTreasuryProposal(storage: ProposalStorage, intent: TreasuryP
   return saved;
 }
 
+async function readTreasuryNonceDirect(client: PublicClient): Promise<bigint> {
+  // `/api/rpc` forbids TREASURY_SAFE_MAINNET inside Multicall3.aggregate3 (depth > 0), so bypass
+  // viem's client-level multicall batching explicitly via `batch: false`.
+  const hasMulticallBatch = Boolean((client as {batch?: {multicall?: unknown}}).batch?.multicall);
+  if (hasMulticallBatch && typeof client.call === "function") {
+    const res = await client.call({
+      to: MORPHO_MARKET.treasury,
+      data: encodeFunctionData({abi: MARKET_SAFE_ABI, functionName: "nonce"}),
+      batch: false,
+    });
+    if (!res.data || res.data === "0x") throw new Error("The Treasury Safe nonce could not be read.");
+    return decodeFunctionResult({abi: MARKET_SAFE_ABI, functionName: "nonce", data: res.data});
+  }
+  return client.readContract({address: MORPHO_MARKET.treasury, abi: MARKET_SAFE_ABI, functionName: "nonce"});
+}
+
 /** Storage is only a same-browser aid. The signers must reconcile the complete Safe queue. */
 export async function treasuryProposalState(storage: ProposalStorage, sdk: SafeAppsSDK, client: PublicClient) {
   const record = readTreasuryProposal(storage);
@@ -109,7 +125,7 @@ export async function treasuryProposalState(storage: ProposalStorage, sdk: SafeA
       || !Number.isSafeInteger(execution.nonce) || execution.nonce < 0) throw new Error("Unverified Safe proposal");
     // A cancelled/failed transaction is only safely obsolete once its nonce was consumed.
     const terminal = details.txStatus === "CANCELLED" || details.txStatus === "FAILED";
-    const nonce = terminal ? await proposalRead(client.readContract({address: MORPHO_MARKET.treasury, abi: MARKET_SAFE_ABI, functionName: "nonce"})) : null;
+    const nonce = terminal ? await proposalRead(readTreasuryNonceDirect(client)) : null;
     return {record, status: details.txStatus, canClear: terminal && nonce !== null && nonce > BigInt(execution.nonce)};
   } catch {
     return {record, status: "status unavailable — check the Safe queue", canClear: false};

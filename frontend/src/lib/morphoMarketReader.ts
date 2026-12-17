@@ -28,13 +28,14 @@ function codeCacheFor(client: PublicClient): Map<string, Hex> {
 
 async function readSafeNonceDirect(client: PublicClient, wallet: Address, blockNumber: bigint): Promise<bigint> {
   // `/api/rpc` forbids TREASURY_SAFE_MAINNET inside Multicall3.aggregate3 (depth > 0), so bypass
-  // viem's client-level multicall batching via `client.call` when multicall batching is enabled.
+  // viem's client-level multicall batching explicitly via `batch: false` when multicall batching is enabled.
   const hasMulticallBatch = Boolean((client as {batch?: {multicall?: unknown}}).batch?.multicall);
   if (hasMulticallBatch && typeof client.call === "function") {
     const res = await client.call({
       to: wallet,
       data: encodeFunctionData({abi: MARKET_SAFE_ABI, functionName: "nonce"}),
       blockNumber,
+      batch: false,
     });
     if (!res.data || res.data === "0x") throw new Error("The Treasury Safe nonce could not be read.");
     return decodeFunctionResult({abi: MARKET_SAFE_ABI, functionName: "nonce", data: res.data});

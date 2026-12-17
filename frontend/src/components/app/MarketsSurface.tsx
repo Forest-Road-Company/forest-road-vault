@@ -1,12 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import {useState} from "react";
+import {useRef, useState} from "react";
+import {useAccount} from "wagmi";
 import {
   baseMorphoBuildEnabled,
   bscMorphoBuildEnabled,
   solanaMarketsBuildEnabled,
 } from "@/lib/multichainFlags";
+import {requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
 import {ConnectControl} from "./ConnectControl";
 import {MorphoMarketSurface} from "./MorphoMarketSurface";
 import {RemotePanelBoundary, createRetryableDynamic} from "./RemotePanelBoundary";
@@ -27,8 +29,16 @@ const {Panel: SolanaMarketsSurface, reset: resetSolanaMarketsSurface} = createRe
  * Tabs are disabled while any surface is busy so an in-flight write cannot be orphaned by switching away (BP-W3-02).
  */
 export function MarketsSurface() {
+  const {isConnected, chainId, connector} = useAccount();
   const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const [visited, setVisited] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
+  const [tabSwitchError, setTabSwitchError] = useState<string | null>(null);
+  const [lastChainId, setLastChainId] = useState(chainId);
+  if (lastChainId !== chainId) {
+    setLastChainId(chainId);
+    if (tabSwitchError !== null) setTabSwitchError(null);
+  }
+  const switchSeqRef = useRef(0);
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -44,6 +54,21 @@ export function MarketsSurface() {
   if (!showBsc && !showBase && !showSolana) return <MorphoMarketSurface />;
   const networks = (["ethereum", ...(showBsc ? ["bsc"] : []), ...(showBase ? ["base"] : []), ...(showSolana ? ["solana"] : [])]) as readonly ("ethereum" | "bsc" | "base" | "solana")[];
   const showToolbarConnect = network !== "solana" && !(network === "ethereum" && ethSafeContext);
+  const selectNetwork = (next: "ethereum" | "bsc" | "base" | "solana") => {
+    setNetwork(next);
+    setTabSwitchError(null);
+    if (busy || ethSafeContext || next === "solana") return;
+    const seq = ++switchSeqRef.current;
+    void requestWalletNetworkSwitch({
+      target: next,
+      isConnected,
+      currentChainId: chainId,
+      connector,
+    }).then((result) => {
+      if (switchSeqRef.current !== seq) return;
+      if (!result.ok) setTabSwitchError(result.message);
+    });
+  };
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -52,7 +77,7 @@ export function MarketsSurface() {
             <button
               key={n}
               type="button"
-              aria-pressed={network === n} disabled={busy} onClick={() => setNetwork(n)}
+              aria-pressed={network === n} disabled={busy} onClick={() => selectNetwork(n)}
               className={`rounded-pill border px-4 py-2 text-[12.5px] disabled:cursor-not-allowed disabled:opacity-50 ${
                 network === n ? "border-accent bg-accent-faint text-accent" : "border-line text-ink-faint"
               }`}
@@ -63,6 +88,7 @@ export function MarketsSurface() {
         </div>
         {showToolbarConnect ? <ConnectControl /> : null}
       </div>
+      {tabSwitchError ? <p role="status" className="text-[12px] leading-snug text-danger">{tabSwitchError}</p> : null}
       {busy ? <p role="status" className="text-[12px] text-ink-muted">{NETWORK_TABS_BUSY_HINT}</p> : null}
       <div hidden={network !== "ethereum"}>
         <MorphoMarketSurface

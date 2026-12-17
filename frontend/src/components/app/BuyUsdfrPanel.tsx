@@ -25,6 +25,7 @@ import {parseUnits} from "viem";
 import {useAccount, usePublicClient, useReadContract, useSignTypedData} from "wagmi";
 import {useQuery} from "@tanstack/react-query";
 import {CONTRACTS} from "@/config/contracts";
+import {networkLabelForSwitch} from "@/lib/walletChainSwitch";
 import {USDFR_USDC_POOL} from "@/config/markets";
 import {COMPLIANCE_ABI, ERC20_ABI} from "@/lib/abi";
 import {fmtAmount} from "@/lib/format";
@@ -115,6 +116,9 @@ export function BuyUsdfrPanel({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
   active,
   onShowMint,
   onBusyChange,
@@ -126,6 +130,12 @@ export function BuyUsdfrPanel({
   chainBlockReason?: string | null;
   /** Inline RPC recheck handler for non-chain RPC mismatches. */
   onRecheckRpc?: () => void;
+  /** Provided when the wallet is connected on a different chain, turning the action button into a network switch. */
+  onSwitchToEthereum?: () => void;
+  /** True while a wallet network switch request is in flight. */
+  switchingToEthereum?: boolean;
+  /** Error text if a wallet network switch request failed. */
+  switchToEthereumError?: string | null;
   /** Whether the Buy tab is showing; a hidden tab stops refreshing its quote. */
   active: boolean;
   /** Selects the Mint 1:1 tab. */
@@ -224,7 +234,13 @@ export function BuyUsdfrPanel({
     retry: 1,
     queryFn: async () => {
       const amountIn = quotedAmount!;
-      const result = await publicClient!.call({to: V4_QUOTER, data: encodeQuoteCall(amountIn)});
+      // `/api/rpc` enforces depth === 0 on V4Quoter.quoteExactInputSingle (CRV-FC5-04), so bypass
+      // viem's client-level Multicall3 batching explicitly with `batch: false`.
+      const result = await publicClient!.call({
+        to: V4_QUOTER,
+        data: encodeQuoteCall(amountIn),
+        batch: false,
+      });
       return decodeQuoteResult(amountIn, result.data);
     },
   });
@@ -594,18 +610,33 @@ export function BuyUsdfrPanel({
       ) : null}
 
       <ActionButton
-        label={needsApproval ? APPROVE_LABEL : prep.phase === "reviewReuse" ? "Continue with existing allowance" : "Buy USDfr"}
-        busyLabel={
-          prep.phase === "preparing"
-            ? "Preparing…"
-            : prep.phase === "permit"
-              ? "Sign in wallet…"
-              : busyLabelFor(flow.status, "Buy")
+        label={
+          onSwitchToEthereum
+            ? `Switch to ${networkLabelForSwitch("ethereum")}`
+            : needsApproval
+              ? APPROVE_LABEL
+              : prep.phase === "reviewReuse"
+                ? "Continue with existing allowance"
+                : "Buy USDfr"
         }
-        busy={busy}
-        disabled={!canSubmit}
-        onClick={act}
+        busyLabel={
+          onSwitchToEthereum
+            ? "Switching…"
+            : prep.phase === "preparing"
+              ? "Preparing…"
+              : prep.phase === "permit"
+                ? "Sign in wallet…"
+                : busyLabelFor(flow.status, "Buy")
+        }
+        busy={onSwitchToEthereum ? switchingToEthereum : busy}
+        disabled={onSwitchToEthereum ? busy || tabBusy || switchingToEthereum : !canSubmit}
+        onClick={onSwitchToEthereum ?? act}
       />
+      {onSwitchToEthereum && switchToEthereumError ? (
+        <p role="alert" className="mt-2 text-[12px] leading-snug text-danger">
+          {switchToEthereumError}
+        </p>
+      ) : null}
       {!chainOk && chainBlockReason ? (
         <p role={onRecheckRpc ? "status" : undefined} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-snug text-ink-muted">
           <span>{chainBlockReason}</span>

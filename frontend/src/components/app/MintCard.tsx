@@ -12,6 +12,7 @@ import {useId, useState} from "react";
 import {parseUnits} from "viem";
 import {useAccount, useReadContract} from "wagmi";
 import {CONTRACTS, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
+import {networkLabelForSwitch} from "@/lib/walletChainSwitch";
 import {CONTROLLER_ABI, ERC20_ABI, TEST_STABLE_ABI} from "@/lib/abi";
 import {fmtAmount} from "@/lib/format";
 import {useWriteFlow} from "@/components/app/useWriteFlow";
@@ -28,11 +29,17 @@ export function MintCard({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
+  onSwitchToEthereum?: () => void;
+  switchingToEthereum?: boolean;
+  switchToEthereumError?: string | null;
 }) {
   return (
     <div className="panel flex h-full flex-col p-6">
@@ -47,6 +54,9 @@ export function MintCard({
         chainOk={chainOk}
         chainBlockReason={chainBlockReason}
         onRecheckRpc={onRecheckRpc}
+        onSwitchToEthereum={onSwitchToEthereum}
+        switchingToEthereum={switchingToEthereum}
+        switchToEthereumError={switchToEthereumError}
       />
     </div>
   );
@@ -57,6 +67,9 @@ export function MintForm({
   chainOk,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
   onShowBuy,
   onBusyChange,
   active = true,
@@ -66,6 +79,9 @@ export function MintForm({
   chainOk: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
+  onSwitchToEthereum?: () => void;
+  switchingToEthereum?: boolean;
+  switchToEthereumError?: string | null;
   /** Selects the Buy tab, the route for addresses the mint gate turns away. */
   onShowBuy?: () => void;
   /** Reports an in-flight write so tabs lock until it resolves. */
@@ -219,12 +235,23 @@ export function MintForm({
       ) : null}
 
       <ActionButton
-        label={needsApproval ? `Approve ${STABLE_SYMBOL}` : "Mint USDfr"}
-        busyLabel={busyLabelFor(flow.status)}
-        busy={flow.busy}
-        disabled={!canSubmit}
-        onClick={act}
+        label={
+          onSwitchToEthereum
+            ? `Switch to ${networkLabelForSwitch("ethereum")}`
+            : needsApproval
+              ? `Approve ${STABLE_SYMBOL}`
+              : "Mint USDfr"
+        }
+        busyLabel={onSwitchToEthereum ? "Switching…" : busyLabelFor(flow.status)}
+        busy={onSwitchToEthereum ? switchingToEthereum : flow.busy}
+        disabled={onSwitchToEthereum ? flow.busy || faucet.busy || tabBusy || switchingToEthereum : !canSubmit}
+        onClick={onSwitchToEthereum ?? act}
       />
+      {onSwitchToEthereum && switchToEthereumError ? (
+        <p role="alert" className="mt-2 text-[12px] leading-snug text-danger">
+          {switchToEthereumError}
+        </p>
+      ) : null}
       <StatusLine status={flow.status} />
       {showApprovalConfirmed ? (
         needsApproval ? (

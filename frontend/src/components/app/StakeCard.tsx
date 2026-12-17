@@ -14,6 +14,7 @@ import {
   IS_TESTNET,
   SUPPORTS_VAULT_FEE_ACCOUNTING,
 } from "@/config/contracts";
+import {networkLabelForSwitch} from "@/lib/walletChainSwitch";
 import {ERC20_ABI, IMPAIRMENT_SOURCE_ABI, SHARE_DECIMALS, VAULT_ABI} from "@/lib/abi";
 import {fmtAmount} from "@/lib/format";
 import {formatBps} from "@/lib/yield";
@@ -28,10 +29,16 @@ export function StakeCard({
   writesEnabled,
   chainBlockReason,
   onRecheckRpc,
+  onSwitchToEthereum,
+  switchingToEthereum = false,
+  switchToEthereumError,
 }: {
   writesEnabled: boolean;
   chainBlockReason?: string | null;
   onRecheckRpc?: () => void;
+  onSwitchToEthereum?: () => void;
+  switchingToEthereum?: boolean;
+  switchToEthereumError?: string | null;
 }) {
   const {address} = useAccount();
   const chainBlockId = useId();
@@ -334,12 +341,23 @@ export function StakeCard({
       ) : null}
 
       <ActionButton
-        label={needsApproval ? "Approve USDfr" : "Stake"}
-        busyLabel={busyLabelFor(flow.status)}
-        busy={flow.busy}
-        disabled={!canSubmit}
-        onClick={act}
+        label={
+          onSwitchToEthereum
+            ? `Switch to ${networkLabelForSwitch("ethereum")}`
+            : needsApproval
+              ? "Approve USDfr"
+              : "Stake"
+        }
+        busyLabel={onSwitchToEthereum ? "Switching…" : busyLabelFor(flow.status)}
+        busy={onSwitchToEthereum ? switchingToEthereum : flow.busy}
+        disabled={onSwitchToEthereum ? flow.busy || switchingToEthereum : !canSubmit}
+        onClick={onSwitchToEthereum ?? act}
       />
+      {onSwitchToEthereum && switchToEthereumError ? (
+        <p role="alert" className="mt-2 text-[12px] leading-snug text-danger">
+          {switchToEthereumError}
+        </p>
+      ) : null}
       <StatusLine status={flow.status} />
       {showApprovalConfirmed ? (
         needsApproval ? (
