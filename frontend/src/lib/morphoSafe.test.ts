@@ -38,4 +38,66 @@ describe("actual Safe simulateAndRevert integration", () => {
     const {client, methods} = fakeClient();methods.call.mockRejectedValue(failure);
     await expect(simulateSafeMarketCalls(client, MORPHO_MARKET.treasury, treasurySupplyCalls())).rejects.toThrow(/did not simulate successfully/);
   });
+  it("simulates non-Treasury external Safe calls directly against allowlisted Morpho/token targets without calling simulateAndRevert on the Safe", async () => {
+    const EXTERNAL_SAFE = "0x1111111111111111111111111111111111111111" as const;
+    const {client, methods} = fakeClient();
+    methods.call.mockResolvedValue({data: "0x0000000000000000000000000000000000000000000000000000000000000001"});
+    const calls = treasurySupplyCalls(); // [USDC.approve, Morpho.supply]
+
+    // 2-call batch: simulates approve directly from the Safe (app.safe.global simulates the full atomic batch).
+    await simulateSafeMarketCalls(client, EXTERNAL_SAFE, calls);
+    expect(methods.getCode).not.toHaveBeenCalled();
+    expect(methods.call).toHaveBeenCalledExactlyOnceWith({
+      account: EXTERNAL_SAFE,
+      to: calls[0].to,
+      data: calls[0].data,
+      batch: false,
+    });
+
+    // 1-call batch: simulates Morpho action directly from the Safe.
+    methods.call.mockClear();
+    await simulateSafeMarketCalls(client, EXTERNAL_SAFE, [calls[1]]);
+    expect(methods.call).toHaveBeenCalledExactlyOnceWith({
+      account: EXTERNAL_SAFE,
+      to: calls[1].to,
+      data: calls[1].data,
+      batch: false,
+    });
+
+    // Rejects any call targeting an unallowlisted contract.
+    methods.call.mockClear();
+    await expect(
+      simulateSafeMarketCalls(client, EXTERNAL_SAFE, [{to: EXTERNAL_SAFE, value: "0", data: "0x12345678"}]),
+    ).rejects.toThrow(/unsupported target contract/i);
+    expect(methods.call).not.toHaveBeenCalled();
+
+    // Rejects ERC-20 approve returning boolean false without reverting.
+    methods.call.mockResolvedValue({data: `0x${"0".repeat(64)}`});
+    await expect(simulateSafeMarketCalls(client, EXTERNAL_SAFE, calls)).rejects.toThrow(/returned false/i);
+
+    // Surfaces decoded Error(string) revert reason cleanly (under MorphoMarketSurface's 240-char limit).
+    const revertString =
+      "0x08c379a0" +
+      "0000000000000000000000000000000000000000000000000000000000000020" +
+      "0000000000000000000000000000000000000000000000000000000000000017" +
+      "696e73756666696369656e7420636f6c6c61746572616c000000000000000000";
+    methods.call.mockRejectedValue({cause: {data: revertString}});
+    await expect(simulateSafeMarketCalls(client, EXTERNAL_SAFE, [calls[1]])).rejects.toThrow(/insufficient collateral/i);
+
+    // Surfaces decoded protocol custom error (SUSDfr_TransferBlocked) & Panic(uint256) from raw client.call revert bytes.
+    const {encodeErrorResult} = await import("viem");
+    const {PROTOCOL_ERRORS} = await import("./abi");
+    const blockedBytes = encodeErrorResult({
+      abi: PROTOCOL_ERRORS,
+      errorName: "SUSDfr_TransferBlocked",
+      args: [EXTERNAL_SAFE, MORPHO_MARKET.address],
+    });
+    methods.call.mockRejectedValue({cause: {data: blockedBytes}});
+    await expect(simulateSafeMarketCalls(client, EXTERNAL_SAFE, [calls[1]])).rejects.toThrow(/sanctions blocklist/i);
+
+    const panicBytes =
+      "0x4e487b710000000000000000000000000000000000000000000000000000000000000011";
+    methods.call.mockRejectedValue({cause: {data: panicBytes}});
+    await expect(simulateSafeMarketCalls(client, EXTERNAL_SAFE, [calls[1]])).rejects.toThrow(/Panic \(0x11\)/i);
+  });
 });

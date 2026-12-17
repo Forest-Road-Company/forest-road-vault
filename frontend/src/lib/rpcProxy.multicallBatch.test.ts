@@ -340,4 +340,41 @@ describe("viem Multicall3 batching compatibility with /api/rpc depth-0-only rule
       ),
     ).not.toBeNull();
   });
+
+  it("H-5 Option A: admits external Safe direct Morpho/token simulation calls while keeping non-Treasury Safe simulateAndRevert blocked", async () => {
+    const {MORPHO_MARKET, treasurySupplyCalls} = await import("@/lib/morphoMarket");
+    const EXTERNAL_SAFE = "0x1111111111111111111111111111111111111111";
+    const [approveCall, supplyCall] = treasurySupplyCalls();
+    // Both direct ERC-20 approve and Morpho Blue supply calls from an external Safe pass /api/rpc.
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{from: EXTERNAL_SAFE, to: approveCall.to, data: approveCall.data}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{from: EXTERNAL_SAFE, to: supplyCall.to, data: supplyCall.data}, "latest"]},
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    // Calling simulateAndRevert on a non-Treasury Safe remains strictly blocked (CRV-FC-02 intact).
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [
+            {
+              from: EXTERNAL_SAFE,
+              to: EXTERNAL_SAFE,
+              data: `0xb4faba09${"00".repeat(96)}`,
+            },
+            "latest",
+          ],
+        },
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+    expect(MORPHO_MARKET.address.toLowerCase()).toBe(supplyCall.to.toLowerCase());
+  });
 });

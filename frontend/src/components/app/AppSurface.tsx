@@ -60,8 +60,13 @@ export function AppSurface() {
   const {address, isConnected, chainId, connector} = useAccount();
   const publicClient = usePublicClient();
   const {data: walletClient} = useWalletClient();
-  const {switchChain, switchChainAsync, isPending: switchingToEthereum, error: switchToEthereumRawError} =
-    useSwitchChain();
+  const {
+    switchChain,
+    switchChainAsync,
+    reset: resetSwitchChain,
+    isPending: switchingToEthereum,
+    error: switchToEthereumRawError,
+  } = useSwitchChain();
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
   const [rpcAlignment, setRpcAlignment] = useState<RpcAlignment>({phase: "idle"});
   // Bumped to re-run the probe now rather than at the next poll: after a switch the wallet
@@ -220,8 +225,10 @@ export function AppSurface() {
   const onSwitchToEthereum = wrongNetwork ? switchToEthereum : undefined;
   const [tabSwitchRejected, setTabSwitchRejected] = useState(false);
   const [prevChainIdForSwitch, setPrevChainIdForSwitch] = useState(chainId);
-  if (prevChainIdForSwitch !== chainId) {
+  const [prevWrongNetworkForSwitch, setPrevWrongNetworkForSwitch] = useState(wrongNetwork);
+  if (prevChainIdForSwitch !== chainId || prevWrongNetworkForSwitch !== wrongNetwork) {
     setPrevChainIdForSwitch(chainId);
+    setPrevWrongNetworkForSwitch(wrongNetwork);
     if (tabSwitchRejected) setTabSwitchRejected(false);
   }
   const switchToEthereumError =
@@ -234,22 +241,23 @@ export function AppSurface() {
   }, [switchToEthereum]);
   const onCardSwitchToEthereum = wrongNetwork ? switchToEthereumFromCard : undefined;
   const switchWalletNetwork = useCallback(
-    async (target: EvmSurfaceNetwork): Promise<WalletSwitchResult> => {
+    async (target: EvmSurfaceNetwork, options?: {forceSwitch?: boolean}): Promise<WalletSwitchResult> => {
       const result = await requestWalletNetworkSwitch({
         target,
         isConnected,
         currentChainId: chainId,
-        forceSwitch: target === "ethereum" && Boolean(onSwitchToEthereum) && chainId !== EXPECTED_CHAIN.id,
+        forceSwitch: Boolean(options?.forceSwitch) || (target === "ethereum" && Boolean(onSwitchToEthereum)),
         connector,
         walletClient: walletClient ?? undefined,
         switchEthereumChain: target === "ethereum" ? switchToEthereumForTab : undefined,
       });
       if (target === "ethereum" && !result.ok) {
         setTabSwitchRejected(true);
+        if (typeof resetSwitchChain === "function") resetSwitchChain();
       }
       return result;
     },
-    [isConnected, chainId, connector, walletClient, onSwitchToEthereum, switchToEthereumForTab],
+    [isConnected, chainId, connector, walletClient, onSwitchToEthereum, switchToEthereumForTab, resetSwitchChain],
   );
 
   const canRecheckRpcInline =
@@ -423,6 +431,7 @@ export function AppSurface() {
               switchToEthereumError={switchToEthereumError}
               onSwitchNetwork={switchWalletNetwork}
               walletChainId={chainId}
+              walletConnected={isConnected}
             />
             {/* Staking is permissionless on-chain (2026-07-14), gate on network only, not KYC. */}
             <StakeCard

@@ -1,14 +1,19 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import {useRef, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {useAccount} from "wagmi";
 import {
   baseMorphoBuildEnabled,
   bscMorphoBuildEnabled,
   solanaMarketsBuildEnabled,
 } from "@/lib/multichainFlags";
-import {requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
+import {
+  createTabSwitchController,
+  requestWalletNetworkSwitch,
+  type TabSwitchController,
+  type TabSwitchRun,
+} from "@/lib/walletChainSwitch";
 import {ConnectControl} from "./ConnectControl";
 import {MorphoMarketSurface} from "./MorphoMarketSurface";
 import {RemotePanelBoundary, createRetryableDynamic} from "./RemotePanelBoundary";
@@ -34,12 +39,20 @@ export function MarketsSurface() {
   const [visited, setVisited] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
   const [tabSwitchError, setTabSwitchError] = useState<string | null>(null);
   const [lastChainId, setLastChainId] = useState(chainId);
-  if (lastChainId !== chainId) {
+  const [lastConnected, setLastConnected] = useState(isConnected);
+  if (lastChainId !== chainId || lastConnected !== isConnected) {
     setLastChainId(chainId);
+    setLastConnected(isConnected);
     if (tabSwitchError !== null) setTabSwitchError(null);
   }
-  const switchSeqRef = useRef(0);
-  const switchingTabRef = useRef(false);
+  const tabSwitchControllerRef = useRef<TabSwitchController | null>(null);
+  const getTabSwitchController = () => {
+    if (!tabSwitchControllerRef.current) {
+      tabSwitchControllerRef.current = createTabSwitchController();
+    }
+    return tabSwitchControllerRef.current;
+  };
+  const runSwitchRef = useRef<TabSwitchRun | null>(null);
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -49,6 +62,35 @@ export function MarketsSurface() {
     setVisited((prev) => ({...prev, [network]: true}));
   }
   const busy = ethBusy || bscBusy || baseBusy || solanaBusy;
+  const runCurrentSwitch: TabSwitchRun | null =
+    busy || ethSafeContext
+      ? null
+      : (target, options) =>
+          requestWalletNetworkSwitch({
+            target,
+            isConnected,
+            currentChainId: chainId,
+            forceSwitch: Boolean(options?.forceSwitch),
+            connector,
+          });
+  useEffect(() => {
+    runSwitchRef.current = runCurrentSwitch;
+  });
+  useEffect(() => {
+    if (!isConnected || ethSafeContext) {
+      tabSwitchControllerRef.current?.cancel();
+    }
+  }, [isConnected, ethSafeContext]);
+  useEffect(() => {
+    tabSwitchControllerRef.current?.notifyChainObserved(chainId);
+  }, [chainId]);
+  useEffect(() => {
+    const controller = getTabSwitchController();
+    controller.activate();
+    return () => {
+      controller.dispose();
+    };
+  }, []);
   const showBsc = bscMorphoBuildEnabled();
   const showBase = baseMorphoBuildEnabled();
   const showSolana = solanaMarketsBuildEnabled();
@@ -59,23 +101,18 @@ export function MarketsSurface() {
     setNetwork(next);
     setTabSwitchError(null);
     // Base Morpho market is read-only (no Base wallet writes wired yet), so only auto-switch on
-    // write-enabled EVM tabs (Ethereum and BNB Chain), and skip overlapping requests (-32002).
-    if (busy || ethSafeContext || next === "solana" || next === "base" || switchingTabRef.current) return;
-    switchingTabRef.current = true;
-    const seq = ++switchSeqRef.current;
-    void requestWalletNetworkSwitch({
-      target: next,
-      isConnected,
-      currentChainId: chainId,
-      connector,
-    })
-      .then((result) => {
-        if (switchSeqRef.current !== seq) return;
-        if (!result.ok) setTabSwitchError(result.message);
-      })
-      .finally(() => {
-        if (switchSeqRef.current === seq) switchingTabRef.current = false;
-      });
+    // write-enabled EVM tabs (Ethereum and BNB Chain), and cancel any pending switch when moving
+    // to Solana or Base read-only tabs so stale errors never leak across tabs.
+    if (busy || ethSafeContext || next === "solana" || next === "base") {
+      tabSwitchControllerRef.current?.cancel();
+      return;
+    }
+    getTabSwitchController().request(
+      next,
+      () => runSwitchRef.current,
+      (message) => setTabSwitchError(message),
+      runCurrentSwitch,
+    );
   };
   return (
     <div className="space-y-6">

@@ -203,4 +203,121 @@ describe("requestWalletNetworkSwitch", () => {
       message: "Network switch to BNB Chain was cancelled in your wallet.",
     });
   });
+
+  it("times out a hung wallet switch request cleanly without double periods", async () => {
+    vi.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => undefined);
+      const pending = requestWalletNetworkSwitch({
+        target: "bsc",
+        isConnected: true,
+        currentChainId: 1,
+        timeoutMs: 500,
+        connector: {getProvider: async () => ({request: never})},
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      const res = await pending;
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.message).toMatch(/timed out/i);
+        expect(res.message).not.toContain("..");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serializes rapid tab switches, drops stale rejection errors on cancel/switch, and follows up with the latest target", async () => {
+    const {createTabSwitchController} = await import("./walletChainSwitch");
+    const ctrl = createTabSwitchController();
+    ctrl.activate();
+
+    let resolveBase!: (v: {ok: true; switched: true} | {ok: false; message: string}) => void;
+    let resolveBsc!: (v: {ok: true; switched: true} | {ok: false; message: string}) => void;
+    const calls: string[] = [];
+    const errors: string[] = [];
+    const run = (target: "ethereum" | "bsc" | "base") => {
+      calls.push(target);
+      if (target === "base") {
+        return new Promise<{ok: true; switched: true} | {ok: false; message: string}>((r) => {
+          resolveBase = r;
+        });
+      }
+      return new Promise<{ok: true; switched: true} | {ok: false; message: string}>((r) => {
+        resolveBsc = r;
+      });
+    };
+
+    // Rapid click Base -> BNB Chain while Base is still pending.
+    ctrl.request("base", () => run, (m) => errors.push(`base:${m}`));
+    ctrl.request("bsc", () => run, (m) => errors.push(`bsc:${m}`));
+    expect(calls).toEqual(["base"]);
+
+    // Rejecting Base must NOT leak onto BNB Chain and must trigger the queued BNB Chain switch.
+    resolveBase({ok: false, message: "Base cancelled"});
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+    expect(calls).toEqual(["base", "bsc"]);
+
+    // Clicking Solana (`cancel`) while BNB Chain is pending drops BNB Chain's rejection error too.
+    ctrl.cancel();
+    resolveBsc({ok: false, message: "BSC cancelled"});
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+  });
+
+  it("forces queued follow-up switch after an A -> B -> A transition and deduplicates double-clicks on the same tab", async () => {
+    const {createTabSwitchController} = await import("./walletChainSwitch");
+    const ctrl = createTabSwitchController();
+    ctrl.activate();
+
+    let resolveFirst!: (v: {ok: true; switched: true} | {ok: false; message: string}) => void;
+    const calls: Array<{target: string; forceSwitch?: boolean}> = [];
+    const errors: string[] = [];
+    const run = (target: "ethereum" | "bsc" | "base", options?: {forceSwitch?: boolean}) => {
+      calls.push({target, forceSwitch: options?.forceSwitch});
+      if (calls.length === 1) {
+        return new Promise<{ok: true; switched: true} | {ok: false; message: string}>((r) => {
+          resolveFirst = r;
+        });
+      }
+      return Promise.resolve({ok: true as const, switched: true});
+    };
+
+    // Rapid A -> B -> A (Base then back to Ethereum while Base is in flight):
+    // Even if wallet emits chainChanged(8453) BEFORE Base's eth_chainId finishes OR AFTER handoff,
+    // follow-up Ethereum MUST NOT be cancelled and MUST receive forceSwitch: true.
+    ctrl.request("base", () => run, (m) => errors.push(m));
+    ctrl.request("ethereum", () => run, (m) => errors.push(m));
+    ctrl.notifyChainObserved(8453); // intermediate B chainChanged arriving early
+    resolveFirst({ok: true, switched: true});
+    ctrl.notifyChainObserved(8453); // delayed B chainChanged arriving after handoff
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(calls).toEqual([
+      {target: "base", forceSwitch: undefined},
+      {target: "ethereum", forceSwitch: true},
+    ]);
+
+    // Double-clicking same tab while in flight does NOT spawn a second prompt on cancellation.
+    let resolveDup!: (v: {ok: false; message: string}) => void;
+    let dupCount = 0;
+    const dupRun = () => {
+      dupCount += 1;
+      return new Promise<{ok: false; message: string}>((r) => {
+        resolveDup = r;
+      });
+    };
+    ctrl.request("bsc", () => dupRun, (m) => errors.push(m));
+    ctrl.request("bsc", () => dupRun, (m) => errors.push(m));
+    resolveDup({ok: false, message: "User rejected"});
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dupCount).toBe(1);
+    expect(errors).toEqual(["User rejected"]);
+  });
 });

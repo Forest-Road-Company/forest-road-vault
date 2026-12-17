@@ -237,6 +237,107 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
     }
   });
 
+  it("backs off on /api/yield 502 errors and CDN stale-if-error responses instead of polling every 15s", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json", age: "350"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ok: false, error: "rpc_unavailable"}), {
+            status: 502,
+            headers: {"content-type": "application/json"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ok: false, error: "rpc_unavailable"}), {
+            status: 502,
+            headers: {"content-type": "application/json"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json", age: "400"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json", age: "0"},
+          }),
+        );
+
+      function Probe() {
+        const state = useLiveYield();
+        return <span data-testid="stale">{state.phase === "ready" ? String(state.stale) : state.phase}</span>;
+      }
+
+      render(<Probe />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // 40s pre-stale refresh hits 502 -> first error backs off to 30s (NOT 15s).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      // After 20s (past old 15s storm interval), still no retry.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      // At 30s after first 502, second 502 occurs -> backs off to 60s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      // 45s later, still no third retry (proves 60s backoff).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      // At 60s, receives CDN stale-if-error Age: 400 -> backs off to 60s (NOT 15s),
+      // while the UI-only transition timer still flips stale=true right at 420s (20s later) with 0 extra fetches.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      expect(screen.getByTestId("stale")).toHaveTextContent("false");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      expect(screen.getByTestId("stale")).toHaveTextContent("true");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+      expect(screen.getByTestId("stale")).toHaveTextContent("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("M-02: transitions background-opened tab out of loading into unavailable when first visible fetch fails", async () => {
     let visibility: DocumentVisibilityState = "hidden";
     const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);

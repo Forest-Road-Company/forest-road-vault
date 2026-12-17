@@ -139,6 +139,8 @@ function renderCard(
     onSwitchToEthereum?: () => void;
     switchingToEthereum?: boolean;
     switchToEthereumError?: string | null;
+    onSwitchNetwork?: (target: "ethereum" | "bsc" | "base") => Promise<{ok: true; switched: boolean} | {ok: false; message: string}>;
+    walletChainId?: number;
   } = {},
 ) {
   const queryClient = new QueryClient();
@@ -150,6 +152,8 @@ function renderCard(
         onSwitchToEthereum={props.onSwitchToEthereum}
         switchingToEthereum={props.switchingToEthereum}
         switchToEthereumError={props.switchToEthereumError}
+        onSwitchNetwork={props.onSwitchNetwork}
+        walletChainId={props.walletChainId}
       />
     </QueryClientProvider>,
   );
@@ -779,5 +783,61 @@ describe("Buy tab", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("M-2: surfaces tab-switch refusal errors on Mint 1:1 even when switchingToEthereum toggles mid-flight and no remote mint origin flags are enabled", async () => {
+    let resolveSwitch!: (v: {ok: false; message: string}) => void;
+    const onSwitchNetwork = vi.fn(
+      () =>
+        new Promise<{ok: false; message: string}>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const {rerender, queryClient} = renderCard({
+      writesEnabled: false,
+      chainOk: false,
+      switchingToEthereum: false,
+      onSwitchNetwork,
+      walletChainId: 8453,
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", {name: "Mint 1:1"}));
+    expect(onSwitchNetwork).toHaveBeenCalledWith("ethereum");
+
+    // Simulate wagmi useSwitchChain().isPending flipping false -> true -> false during switchChainAsync.
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <GetUsdfrCard
+          writesEnabled={false}
+          chainOk={false}
+          switchingToEthereum
+          onSwitchNetwork={onSwitchNetwork}
+          walletChainId={8453}
+          walletConnected
+        />
+      </QueryClientProvider>,
+    );
+    resolveSwitch({
+      ok: false,
+      message: "Network switch to Ethereum mainnet was cancelled in your wallet.",
+    });
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <GetUsdfrCard
+          writesEnabled={false}
+          chainOk={false}
+          switchingToEthereum={false}
+          onSwitchNetwork={onSwitchNetwork}
+          walletChainId={8453}
+          walletConnected
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await within(screen.getByRole("tabpanel", {name: "Mint 1:1"})).findByText(
+        "Network switch to Ethereum mainnet was cancelled in your wallet.",
+      ),
+    ).toBeInTheDocument();
   });
 });

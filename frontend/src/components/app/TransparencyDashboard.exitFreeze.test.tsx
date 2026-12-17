@@ -19,6 +19,9 @@ vi.mock("@/config/contracts", async (importOriginal) => {
 let exposure: bigint | undefined;
 let exposureError: unknown = null;
 let implementationSlot: unknown;
+let settlingFlag = false;
+let pausedFlag = false;
+let headlineError: unknown = null;
 
 /** The headline multicall: an open epoch (ends in one hour) with one queued request at the head. */
 function headline(length: number) {
@@ -29,7 +32,8 @@ function headline(length: number) {
   rows[15] = {status: "success", result: 1n};
   rows[16] = {status: "success", result: 0n};
   rows[31] = {status: "success", result: false};
-  rows[35] = {status: "success", result: false};
+  rows[35] = {status: "success", result: settlingFlag};
+  if (length > 59) rows[59] = {status: "success", result: pausedFlag};
   return rows;
 }
 
@@ -37,6 +41,8 @@ vi.mock("wagmi", () => ({
   useBlockNumber: () => ({data: undefined}),
   useReadContracts: ({contracts}: {contracts: unknown[]}) => ({
     data: contracts.length >= 32 ? headline(contracts.length) : undefined,
+    error: contracts.length >= 32 ? headlineError : null,
+    failureReason: null,
   }),
   useReadContract: ({functionName}: {functionName: string}) =>
     functionName === "unresolvedPastDueExposure"
@@ -58,6 +64,9 @@ afterEach(() => {
   exposure = undefined;
   exposureError = null;
   implementationSlot = undefined;
+  settlingFlag = false;
+  pausedFlag = false;
+  headlineError = null;
 });
 
 const status = () => screen.getByText("Settlement status").nextElementSibling?.textContent;
@@ -92,5 +101,26 @@ describe("TransparencyDashboard settlement status (JO-04)", () => {
     exposure = 2n;
     render(<TransparencyDashboard />);
     expect(status()).toBe("settlement paused · awaiting verified loan resolution");
+  });
+
+  it("fails closed when isSettling is true while unresolvedPastDueExposure is undefined or headline multicall errors", () => {
+    settlingFlag = true;
+    exposure = undefined;
+    const {unmount} = render(<TransparencyDashboard />);
+    expect(status()).toBe("–");
+    unmount();
+
+    settlingFlag = true;
+    exposure = 0n;
+    headlineError = failures.http;
+    render(<TransparencyDashboard />);
+    expect(status()).toBe("–");
+  });
+
+  it("surfaces guardian pause on RedemptionQueue directly in Settlement status", () => {
+    pausedFlag = true;
+    exposure = 0n;
+    render(<TransparencyDashboard />);
+    expect(status()).toBe("paused · queue settlement paused");
   });
 });
