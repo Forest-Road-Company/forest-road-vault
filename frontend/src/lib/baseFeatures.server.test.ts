@@ -486,6 +486,42 @@ describe("baseFeatures.server fail-closed loaders and Iris V2 client", () => {
       expect(await r1.base.code(EOA, 100n)).toBeUndefined();
       expect(await r2.base.code(EOA, 101n)).toBeUndefined();
       expect(baseCodeCalls).toBe(3);
+      // Explicit skipCache probes bypass both read and write of the cross-request cache.
+      expect(await r1.base.code(A2, 102n, {skipCache: true})).toBe("0x6080");
+      expect(baseCodeCalls).toBe(4);
+    } finally {
+      fetchSpy.mockRestore();
+      resetBaseReaderCacheForTests();
+    }
+  });
+
+  it("never caches EIP-7702 0xef0100 delegation designators in createBaseBridgeReaders", async () => {
+    resetBaseReaderCacheForTests();
+    const DELEGATED = getAddress("0x0000000000000000000000000000000000007702");
+    let codeCalls = 0;
+    let delegated = true;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {id: number; method: string};
+      if (body.method === "eth_getCode") {
+        codeCalls += 1;
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: delegated ? `0xef0100${"11".repeat(20)}` : "0x",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify({jsonrpc: "2.0", id: body.id, result: "0x"}), {status: 200});
+    });
+    try {
+      const r1 = createBaseBridgeReaders("https://eth-7702.invalid", "https://base-7702.invalid");
+      const r2 = createBaseBridgeReaders("https://eth-7702.invalid", "https://base-7702.invalid");
+      expect(await r1.base.code(DELEGATED, 100n)).toBe(`0xef0100${"11".repeat(20)}`);
+      delegated = false;
+      expect(await r2.base.code(DELEGATED, 101n)).toBeUndefined();
+      expect(codeCalls).toBe(2);
     } finally {
       fetchSpy.mockRestore();
       resetBaseReaderCacheForTests();

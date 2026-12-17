@@ -30,6 +30,7 @@ import {
 } from "@/lib/multichainFlags";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {
+  formatSwitchError,
   requestWalletNetworkSwitch,
   type EvmSurfaceNetwork,
   type WalletSwitchResult,
@@ -59,7 +60,8 @@ export function AppSurface() {
   const {address, isConnected, chainId, connector} = useAccount();
   const publicClient = usePublicClient();
   const {data: walletClient} = useWalletClient();
-  const {switchChain, isPending: switchingToEthereum, error: switchToEthereumRawError} = useSwitchChain();
+  const {switchChain, switchChainAsync, isPending: switchingToEthereum, error: switchToEthereumRawError} =
+    useSwitchChain();
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
   const [rpcAlignment, setRpcAlignment] = useState<RpcAlignment>({phase: "idle"});
   // Bumped to re-run the probe now rather than at the next poll: after a switch the wallet
@@ -69,6 +71,14 @@ export function AppSurface() {
   const switchToEthereum = useCallback(() => {
     switchChain({chainId: EXPECTED_CHAIN.id}, {onSuccess: () => recheckRpc()});
   }, [switchChain, recheckRpc]);
+  const switchToEthereumForTab = useCallback(async () => {
+    if (typeof switchChainAsync === "function") {
+      await switchChainAsync({chainId: EXPECTED_CHAIN.id});
+      recheckRpc();
+      return;
+    }
+    switchChain({chainId: EXPECTED_CHAIN.id}, {onSuccess: () => recheckRpc()});
+  }, [switchChain, switchChainAsync, recheckRpc]);
 
   useEffect(() => {
     let cancelled = false;
@@ -208,21 +218,38 @@ export function AppSurface() {
     isConnected &&
     (!rightNetwork || (rpcAlignment.phase === "mismatch" && rpcAlignment.reason === "wallet-chain"));
   const onSwitchToEthereum = wrongNetwork ? switchToEthereum : undefined;
+  const [tabSwitchRejected, setTabSwitchRejected] = useState(false);
+  const [prevChainIdForSwitch, setPrevChainIdForSwitch] = useState(chainId);
+  if (prevChainIdForSwitch !== chainId) {
+    setPrevChainIdForSwitch(chainId);
+    if (tabSwitchRejected) setTabSwitchRejected(false);
+  }
   const switchToEthereumError =
-    wrongNetwork && !switchingToEthereum && switchToEthereumRawError
-      ? `Switch failed: ${switchToEthereumRawError.message.split("\n")[0]}. Switch to ${NETWORK_NAME} manually in your wallet.`
+    wrongNetwork && !switchingToEthereum && !tabSwitchRejected && switchToEthereumRawError
+      ? formatSwitchError(switchToEthereumRawError, "ethereum")
       : null;
+  const switchToEthereumFromCard = useCallback(() => {
+    setTabSwitchRejected(false);
+    switchToEthereum();
+  }, [switchToEthereum]);
+  const onCardSwitchToEthereum = wrongNetwork ? switchToEthereumFromCard : undefined;
   const switchWalletNetwork = useCallback(
-    (target: EvmSurfaceNetwork): Promise<WalletSwitchResult> =>
-      requestWalletNetworkSwitch({
+    async (target: EvmSurfaceNetwork): Promise<WalletSwitchResult> => {
+      const result = await requestWalletNetworkSwitch({
         target,
         isConnected,
         currentChainId: chainId,
-        forceSwitch: target === "ethereum" && Boolean(onSwitchToEthereum),
+        forceSwitch: target === "ethereum" && Boolean(onSwitchToEthereum) && chainId !== EXPECTED_CHAIN.id,
         connector,
-        switchEthereumChain: target === "ethereum" ? onSwitchToEthereum : undefined,
-      }),
-    [isConnected, chainId, connector, onSwitchToEthereum],
+        walletClient: walletClient ?? undefined,
+        switchEthereumChain: target === "ethereum" ? switchToEthereumForTab : undefined,
+      });
+      if (target === "ethereum" && !result.ok) {
+        setTabSwitchRejected(true);
+      }
+      return result;
+    },
+    [isConnected, chainId, connector, walletClient, onSwitchToEthereum, switchToEthereumForTab],
   );
 
   const canRecheckRpcInline =
@@ -391,7 +418,7 @@ export function AppSurface() {
               chainBlockReason={chainBlockReason}
               buyChainBlockReason={buyChainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
-              onSwitchToEthereum={onSwitchToEthereum}
+              onSwitchToEthereum={onCardSwitchToEthereum}
               switchingToEthereum={switchingToEthereum}
               switchToEthereumError={switchToEthereumError}
               onSwitchNetwork={switchWalletNetwork}
@@ -402,7 +429,7 @@ export function AppSurface() {
               writesEnabled={chainOk}
               chainBlockReason={chainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
-              onSwitchToEthereum={onSwitchToEthereum}
+              onSwitchToEthereum={onCardSwitchToEthereum}
               switchingToEthereum={switchingToEthereum}
               switchToEthereumError={switchToEthereumError}
             />
@@ -411,9 +438,10 @@ export function AppSurface() {
               chainOk={chainOk}
               chainBlockReason={chainBlockReason}
               onRecheckRpc={canRecheckRpcInline ? recheckRpc : undefined}
-              onSwitchToEthereum={onSwitchToEthereum}
+              onSwitchToEthereum={onCardSwitchToEthereum}
               switchingToEthereum={switchingToEthereum}
               switchToEthereumError={switchToEthereumError}
+              onSwitchNetwork={switchWalletNetwork}
             />
           </div>
         </section>

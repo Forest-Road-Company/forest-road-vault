@@ -351,6 +351,22 @@ export function BuyUsdfrPanel({
         amountIn, amount: permitAmount, expiration: permitExpiration, chainTime: block.timestamp, directReuse: !signing,
       });
       if (signing) {
+        // CRV-FC2-01: `/api/rpc` enforces a pure EOA check (`eth_getCode === "0x"`) on Permit2
+        // `0x8a10` swaps; check before prompting a signature so smart-contract / EIP-7702 wallets
+        // get clear guidance instead of signing and hitting an opaque simulation refusal.
+        if (typeof publicClient.getCode === "function") {
+          const walletCode = await publicClient.getCode({address: owner});
+          if (!stillCurrent()) return;
+          if (walletCode && walletCode !== "0x") {
+            setPrep({
+              phase: "error",
+              message:
+                "Direct Permit2 swaps on this page require a standard EOA wallet (smart-contract and EIP-7702 delegated wallets are not supported for Permit2 signing). Switch to a standard EOA wallet or use Mint 1:1 if KYC-verified.",
+              errorName: null,
+            });
+            return;
+          }
+        }
         const permit = buildPermitSingle({amount: amountIn, nonce: permitNonce, deadline});
         setPrep({phase: "permit"});
         const signature = await signTypedData({account: owner, ...permitTypedData(permit)});

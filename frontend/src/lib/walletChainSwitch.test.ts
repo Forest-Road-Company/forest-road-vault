@@ -1,5 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
+import {
+  networkLabelForSwitch,
+  requestWalletNetworkSwitch,
+  targetChainIdForNetwork,
+} from "@/lib/walletChainSwitch";
 
 describe("requestWalletNetworkSwitch", () => {
   beforeEach(() => {
@@ -131,6 +135,55 @@ describe("requestWalletNetworkSwitch", () => {
         params: [expect.objectContaining({chainId: "0x2105", chainName: "Base"})],
       }),
     );
+  });
+
+  it("honors NEXT_PUBLIC_CHAIN_ID on Sepolia and local fork even when NEXT_PUBLIC_BSC_BRIDGE_PROFILE is unset", () => {
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "11155111");
+    vi.stubEnv("NEXT_PUBLIC_BSC_BRIDGE_PROFILE", "");
+    expect(targetChainIdForNetwork("ethereum")).toBe(11155111);
+    expect(networkLabelForSwitch("ethereum")).toBe("Sepolia testnet");
+
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "31337");
+    expect(targetChainIdForNetwork("ethereum")).toBe(31337);
+    expect(networkLabelForSwitch("ethereum")).toBe("local Sepolia fork");
+  });
+
+  it("handles nested data.code 4902 and string 4001 / User denied refusals cleanly", async () => {
+    let added = false;
+    const request4902 = vi.fn(async ({method}: {method: string}) => {
+      if (method === "wallet_switchEthereumChain" && !added) {
+        throw {data: {code: "4902"}};
+      }
+      if (method === "wallet_addEthereumChain") {
+        added = true;
+        return null;
+      }
+      if (method === "eth_chainId") return "0x38";
+      return null;
+    });
+    expect(
+      await requestWalletNetworkSwitch({
+        target: "bsc",
+        isConnected: true,
+        currentChainId: 1,
+        connector: {getProvider: async () => ({request: request4902})},
+      }),
+    ).toEqual({ok: true, switched: true});
+
+    const requestDenied = vi.fn(async () => {
+      throw {error: {code: "4001", message: "User denied network switch"}};
+    });
+    expect(
+      await requestWalletNetworkSwitch({
+        target: "bsc",
+        isConnected: true,
+        currentChainId: 1,
+        connector: {getProvider: async () => ({request: requestDenied})},
+      }),
+    ).toEqual({
+      ok: false,
+      message: "Network switch to BNB Chain was cancelled in your wallet.",
+    });
   });
 
   it("returns a clean error when the user rejects the switch prompt", async () => {

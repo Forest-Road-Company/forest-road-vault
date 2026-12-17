@@ -685,9 +685,11 @@ export function TransparencyDashboard() {
             val={
               reserveLossExitsLocked === true
                 ? "frozen · reserve-loss exit lock active"
-                : queueIsSettling === true && !queueSettlementFrozen
-                  ? "settling epoch in progress"
-                  : settlementStatusText
+                : unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined
+                  ? "–"
+                  : queueIsSettling === true && !queueSettlementFrozen
+                    ? "settling epoch in progress"
+                    : settlementStatusText
             }
           />
           <Row

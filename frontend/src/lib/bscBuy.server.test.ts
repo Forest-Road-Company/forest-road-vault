@@ -229,5 +229,24 @@ describe("BSC server configuration and RPC boundary",()=>{
     expect(await r1.code(EOA,100n)).toBeUndefined();
     expect(await r2.code(EOA,101n)).toBeUndefined();
     expect(codeCalls).toBe(3);
+    // Explicit skipCache probes bypass the cross-request contract code cache.
+    expect(await r1.code(ALICE,102n,{skipCache:true})).toBe("0x6001");
+    expect(codeCalls).toBe(4);
+  });
+  it("never caches EIP-7702 0xef0100 delegation designators across bridgeReader requests",async()=>{
+    const DELEGATED="0x0000000000000000000000000000000000007702" as const;
+    let codeCalls=0,delegated=true;
+    vi.stubGlobal("fetch",vi.fn(async(_url,init)=>{
+      const r=JSON.parse(init?.body as string) as {id:number;method:string};
+      if(r.method==="eth_getCode"){codeCalls+=1;return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:delegated?`0xef0100${"22".repeat(20)}`:"0x"}));}
+      return new Response(JSON.stringify({jsonrpc:"2.0",id:r.id,result:"0x"}));
+    }));
+    const cfg=loadBscBuyConfig({...env(),BSC_BUY_ETHEREUM_RPC_URL:"https://ethereum-7702-test.invalid/key"});
+    const r1=bridgeReader(bridgeClients(cfg).ethereum);
+    const r2=bridgeReader(bridgeClients(cfg).ethereum);
+    expect(await r1.code(DELEGATED,100n)).toBe(`0xef0100${"22".repeat(20)}`);
+    delegated=false;
+    expect(await r2.code(DELEGATED,101n)).toBeUndefined();
+    expect(codeCalls).toBe(2);
   });
 });

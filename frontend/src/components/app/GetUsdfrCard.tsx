@@ -186,6 +186,7 @@ function GetUsdfrTabs({
     if (tabSwitchError !== null) setTabSwitchError(null);
   }
   const switchSeqRef = useRef(0);
+  const switchingTabRef = useRef(false);
   const [ethBuyBusy, setEthBuyBusy] = useState(false);
   const [ethMintBusy, setEthMintBusy] = useState(false);
   const [bscBuyBusy, setBscBuyBusy] = useState(false);
@@ -219,10 +220,30 @@ function GetUsdfrTabs({
   const panelId = (id: GetUsdfrTab) => `${baseId}-panel-${id}`;
   const tabButtons = useRef<Partial<Record<GetUsdfrTab, HTMLButtonElement | null>>>({});
 
+  const promptNetworkSwitch = (target: EvmSurfaceNetwork) => {
+    setTabSwitchError(null);
+    if (busy || !onSwitchNetwork || switchingTabRef.current) return;
+    switchingTabRef.current = true;
+    const seq = ++switchSeqRef.current;
+    void onSwitchNetwork(target)
+      .then((result) => {
+        if (switchSeqRef.current !== seq) return;
+        if (!result.ok) setTabSwitchError(result.message);
+      })
+      .finally(() => {
+        if (switchSeqRef.current === seq) switchingTabRef.current = false;
+      });
+  };
+
   const select = (id: GetUsdfrTab, moveFocus = false) => {
     if (busy) return;
     setTab(id);
+    setTabSwitchError(null);
     if (moveFocus) tabButtons.current[id]?.focus();
+    const targetOrigin = id === "buy" ? origin : mintOrigin;
+    if (targetOrigin !== "solana") {
+      promptNetworkSwitch(targetOrigin);
+    }
   };
 
   // WAI-ARIA tabs with automatic activation: arrows move between tabs and select them, Home
@@ -238,16 +259,6 @@ function GetUsdfrTabs({
     if (next === null) return;
     event.preventDefault();
     select(TABS[next].id, true);
-  };
-
-  const promptNetworkSwitch = (target: EvmSurfaceNetwork) => {
-    setTabSwitchError(null);
-    if (busy || !onSwitchNetwork) return;
-    const seq = ++switchSeqRef.current;
-    void onSwitchNetwork(target).then((result) => {
-      if (switchSeqRef.current !== seq) return;
-      if (!result.ok) setTabSwitchError(result.message);
-    });
   };
 
   const selectBuyOrigin = (next: "ethereum" | "bsc" | "base" | "solana") => {

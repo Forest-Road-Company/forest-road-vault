@@ -195,6 +195,48 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
     expect(container.querySelector(".bg-warn")).not.toBeNull();
   });
 
+  it("refreshes a healthy Age: 350 SWR CDN response ahead of the 420s TTL without flashing stale", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json", age: "350"},
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({...MOCK_YIELD_WIRE, stale: false}), {
+            status: 200,
+            headers: {"content-type": "application/json", age: "0"},
+          }),
+        );
+
+      function Probe() {
+        const state = useLiveYield();
+        return <span data-testid="stale">{state.phase === "ready" ? String(state.stale) : state.phase}</span>;
+      }
+
+      render(<Probe />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("stale")).toHaveTextContent("false");
+
+      // Advance 45s (past the 40s pre-stale refresh lead for Age: 350, well before 420s TTL):
+      // dynamic timer must refresh before the cached response ever crosses STALE_CLIENT_TTL_MS.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("stale")).toHaveTextContent("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("M-02: transitions background-opened tab out of loading into unavailable when first visible fetch fails", async () => {
     let visibility: DocumentVisibilityState = "hidden";
     const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);

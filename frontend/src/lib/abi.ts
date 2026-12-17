@@ -321,6 +321,8 @@ export const QUEUE_ABI = [
   {type: "function", name: "redeemCooldown", stateMutability: "view", inputs: [], outputs: [{type: "uint64"}]},
   {type: "function", name: "eligibleToSettleAt", stateMutability: "view", inputs: [{name: "requestId", type: "uint256"}], outputs: [{type: "uint256"}]},
   {type: "function", name: "availableLiquidity", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "minRedemptionValue", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "paused", stateMutability: "view", inputs: [], outputs: [{type: "bool"}]},
   {type: "function", name: "totalQueuedShares", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
   ...PROTOCOL_ERRORS,
 ] as const;

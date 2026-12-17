@@ -766,13 +766,18 @@ describe("Buy tab", () => {
   });
 
   it("turns the Buy button into an enabled Switch to Ethereum mainnet action when on the wrong network", async () => {
-    const onSwitchToEthereum = vi.fn();
-    renderCard({chainOk: false, onSwitchToEthereum});
-    const user = userEvent.setup();
-    const switchBtn = within(buyPanel()).getByRole("button", {name: "Switch to Ethereum mainnet"});
-    expect(switchBtn).toBeEnabled();
-    await user.click(switchBtn);
-    expect(onSwitchToEthereum).toHaveBeenCalledTimes(1);
-    expect(harness.run).not.toHaveBeenCalled();
+    vi.stubEnv("NEXT_PUBLIC_CHAIN_ID", "1");
+    try {
+      const onSwitchToEthereum = vi.fn();
+      renderCard({chainOk: false, onSwitchToEthereum});
+      const user = userEvent.setup();
+      const switchBtn = within(buyPanel()).getByRole("button", {name: "Switch to Ethereum mainnet"});
+      expect(switchBtn).toBeEnabled();
+      await user.click(switchBtn);
+      expect(onSwitchToEthereum).toHaveBeenCalledTimes(1);
+      expect(harness.run).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

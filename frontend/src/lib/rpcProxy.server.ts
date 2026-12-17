@@ -73,6 +73,8 @@ const V4_STATE_VIEW_MAINNET = "0x7ffe42c4a5deea5b0fec41c94c136cf115597227";
 const PERMIT2_MAINNET = "0x000000000022d473030f116ddee9f6b43ac78ba3";
 const V2_FACTORY_MAINNET = "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f";
 const V2_ROUTER_MAINNET = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
+/** Deterministic CREATE2 Uniswap v2 USDC/sUSDfr pair address for post-mint verification on /liquidity/susdfr-v2. */
+const V2_PAIR_USDC_SUSDFR_MAINNET = "0xa3a922ecfa8cb41154aca336462c822f16fefab4";
 const TOKEN_MESSENGER_V2_MAINNET = "0x28b5a0e9c621a5badaa536219b3a228c8168cf5d";
 const MESSAGE_TRANSMITTER_V2_MAINNET = "0x81d40f21f12a8f0e3252bccb954d722d4c464b64";
 const LIQUIDITY_OPERATOR_MAINNET = "0x7fde637d685a5486ccb1b0a8ef658ad1a08e8337";
@@ -142,6 +144,7 @@ const MAINNET_EXTRA_CALL_ADDRESSES: readonly string[] = [
   PERMIT2_MAINNET,
   V2_FACTORY_MAINNET,
   V2_ROUTER_MAINNET,
+  V2_PAIR_USDC_SUSDFR_MAINNET,
   TOKEN_MESSENGER_V2_MAINNET,
   MESSAGE_TRANSMITTER_V2_MAINNET,
   CONSERVATIVE_EXIT_IMPAIRMENT_SOURCE_MAINNET,
@@ -326,6 +329,7 @@ const YN_RESERVED_NON_VAULT_TARGETS: ReadonlySet<string> = new Set([
   PERMIT2_MAINNET,
   V2_FACTORY_MAINNET,
   V2_ROUTER_MAINNET,
+  V2_PAIR_USDC_SUSDFR_MAINNET,
   TOKEN_MESSENGER_V2_MAINNET,
   MESSAGE_TRANSMITTER_V2_MAINNET,
 ]);
@@ -392,6 +396,7 @@ const V4_PM_READ_SELECTORS = selectorSet([
   "ownerOf(uint256)",
 ]);
 const V2_FACTORY_SELECTORS = selectorSet(["getPair(address,address)"]);
+const V2_PAIR_SELECTORS = selectorSet(["token0()", "token1()", "balanceOf(address)"]);
 const V2_ROUTER_FACTORY_SELECTOR = toFunctionSelector("factory()").toLowerCase();
 const V2_ROUTER_ADD_LIQ_SELECTOR = toFunctionSelector(
   "addLiquidity(address,address,uint256,uint256,uint256,uint256,address,uint256)",
@@ -1476,6 +1481,7 @@ function buildProtocolSelectorMap(
     map.set(PERMIT2_MAINNET, PERMIT2_SELECTORS);
     map.set(V4_STATE_VIEW_MAINNET, V4_STATE_VIEW_SELECTORS);
     map.set(V2_FACTORY_MAINNET, V2_FACTORY_SELECTORS);
+    map.set(V2_PAIR_USDC_SUSDFR_MAINNET, V2_PAIR_SELECTORS);
     map.set(TOKEN_MESSENGER_V2_MAINNET, TOKEN_MESSENGER_SELECTORS);
     map.set(MESSAGE_TRANSMITTER_V2_MAINNET, MESSAGE_TRANSMITTER_SELECTORS);
     map.set(CONSERVATIVE_EXIT_IMPAIRMENT_SOURCE_MAINNET, PROTOCOL_CONTRACT_SELECTORS.AssessedImpairmentSource);
@@ -2104,6 +2110,18 @@ function writeTimedLru(
   cache.set(key, {value, expiresAt});
 }
 
+function evictStaleCachedBlockNumber(baseKey: string, observedBlock: bigint): void {
+  const cached = blockNumberMicroCache.get(baseKey);
+  if (
+    cached &&
+    typeof cached.value === "string" &&
+    MICRO_CACHE_HEX_QUANTITY.test(cached.value) &&
+    BigInt(cached.value) < observedBlock
+  ) {
+    blockNumberMicroCache.delete(baseKey);
+  }
+}
+
 function noteObservedTip(tipKey: string, blockNum: bigint): void {
   const prev = latestObservedTip.get(tipKey);
   if (prev === undefined || blockNum > prev) {
@@ -2200,8 +2218,10 @@ function writeRpcMicroCache(
       typeof result.number === "string" &&
       MICRO_CACHE_HEX_QUANTITY.test(result.number)
     ) {
-      // Never cache "latest" blocks; only record the observed tip for immutable depth checks.
-      noteObservedTip(baseKey, BigInt(result.number));
+      // Never cache "latest" blocks; record the observed tip and evict any older cached eth_blockNumber.
+      const observed = BigInt(result.number);
+      noteObservedTip(baseKey, observed);
+      evictStaleCachedBlockNumber(baseKey, observed);
       return;
     }
     if (
@@ -2233,15 +2253,28 @@ function writeRpcMicroCache(
     return;
   }
   if (
+    entry.method === "eth_getTransactionReceipt" &&
+    isPlainObject(result) &&
+    typeof result.blockNumber === "string" &&
+    MICRO_CACHE_HEX_QUANTITY.test(result.blockNumber)
+  ) {
+    // Evict any older cached eth_blockNumber so post-receipt blockAtOrAfterReceipt never sees a stale head.
+    const receiptBlock = BigInt(result.blockNumber);
+    noteObservedTip(baseKey, receiptBlock);
+    evictStaleCachedBlockNumber(baseKey, receiptBlock);
+    return;
+  }
+  if (
     entry.method === "eth_getCode" &&
     params.length === 2 &&
     typeof params[0] === "string" &&
     ADDRESS.test(params[0]) &&
     params[1] === "latest" &&
     typeof result === "string" &&
-    MICRO_CACHE_NON_EMPTY_BYTECODE.test(result)
+    MICRO_CACHE_NON_EMPTY_BYTECODE.test(result) &&
+    !/^0xef0100/i.test(result)
   ) {
-    // Only cache non-empty deployed contract runtime bytecode; never cache "0x" EOAs.
+    // Only cache non-empty deployed contract runtime bytecode; never cache "0x" EOAs or EIP-7702 delegations.
     writeTimedLru(
       codeMicroCache,
       `${baseKey}:${params[0].toLowerCase()}:latest`,
