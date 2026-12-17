@@ -57,6 +57,20 @@ const BUBBLED = new Set([
   "ReserveManager_InsufficientIdleValue",
 ]);
 
+const EXTERNAL_REDEEM_ERROR_OWNERS = new Map<string, string>([
+  ["RateAdapter_GuardianFrozen", "SUSDfrCurveRateAdapter"],
+  ["RateAdapter_Uninitialised", "SUSDfrCurveRateAdapter"],
+  ["RateAdapter_SourceFrozen", "SUSDfrCurveRateAdapter"],
+  ["RateAdapter_Stale", "SUSDfrCurveRateAdapter"],
+  ["AddressBlocked", "SUSDfrOFT"],
+  ["RateLimitExceeded", "SUSDfrOFT"],
+  ["SlippageExceeded", "SUSDfrOFT"],
+  ["ERC20InsufficientBalance", "SUSDfrOFT"],
+  ["ERC20InsufficientAllowance", "SUSDfrOFT"],
+]);
+const DEPOSIT_ONLY_ERRORS = new Set(["SenderNotAllowed", "SenderKycNotAllowed", "MintNotAtPar", "StakeMismatch"]);
+const BUY_ONLY_ERRORS = new Set(["RouteUnavailable", "RouteSpendMismatch", "SharesBelowMinimum", "BadRouteConfig"]);
+
 describe.skipIf(!built)("Base ABIs match the compiled base-bridge contracts", () => {
   it("BaseRedeemComposer: views, eth_call-only quote, writes, events and errors", () => {
     const compiled = artifact("BaseRedeemComposer", "BaseRedeemComposer");
@@ -64,7 +78,11 @@ describe.skipIf(!built)("Base ABIs match the compiled base-bridge contracts", ()
       expect(missing(abi, compiled)).toEqual([]);
     }
     expect(missing(BASE_REDEEM_WRITE_ABI.filter((i) => i.type === "function"), compiled)).toEqual([]);
-    expect(missing(BASE_REDEEM_ERRORS_ABI.filter((i) => !BUBBLED.has(i.name)), compiled)).toEqual([]);
+    expect(BASE_REDEEM_ERRORS_ABI.filter((i) => EXTERNAL_REDEEM_ERROR_OWNERS.has(i.name))).toHaveLength(9);
+    expect(missing(BASE_REDEEM_ERRORS_ABI.filter((i) => !BUBBLED.has(i.name) && !EXTERNAL_REDEEM_ERROR_OWNERS.has(i.name)), compiled)).toEqual([]);
+    for (const owner of new Set(EXTERNAL_REDEEM_ERROR_OWNERS.values())) {
+      expect(missing(BASE_REDEEM_ERRORS_ABI.filter((i) => EXTERNAL_REDEEM_ERROR_OWNERS.get(i.name) === owner), artifact(owner, owner))).toEqual([]);
+    }
   });
 
   it("quoteParOnBase is view in BaseRedeemComposer and excluded from BASE_REDEEM_WRITE_ABI", () => {
@@ -76,8 +94,10 @@ describe.skipIf(!built)("Base ABIs match the compiled base-bridge contracts", ()
   it("BaseCctpDepositComposer and BaseCctpBuyComposer views and writes", () => {
     const deposit = artifact("BaseCctpDepositComposer", "BaseCctpDepositComposer");
     const buy = artifact("BaseCctpBuyComposer", "BaseCctpBuyComposer");
-    expect(missing(BASE_COMPOSER_WRITE_ABI, deposit)).toEqual([]);
-    expect(missing(BASE_COMPOSER_WRITE_ABI, buy)).toEqual([]);
+    expect(BASE_COMPOSER_WRITE_ABI.filter((i) => DEPOSIT_ONLY_ERRORS.has(i.name))).toHaveLength(4);
+    expect(BASE_COMPOSER_WRITE_ABI.filter((i) => BUY_ONLY_ERRORS.has(i.name))).toHaveLength(4);
+    expect(missing(BASE_COMPOSER_WRITE_ABI.filter((i) => !BUY_ONLY_ERRORS.has(i.name)), deposit)).toEqual([]);
+    expect(missing(BASE_COMPOSER_WRITE_ABI.filter((i) => !DEPOSIT_ONLY_ERRORS.has(i.name)), buy)).toEqual([]);
     expect(missing(BASE_COMPOSER_VIEW_ABI.filter((i) => i.name !== "routes"), deposit)).toEqual([]);
     expect(missing(BASE_COMPOSER_VIEW_ABI.filter((i) => i.name !== "senderAllowed"), buy)).toEqual([]);
   });
