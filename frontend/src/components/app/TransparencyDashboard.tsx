@@ -114,7 +114,11 @@ export function TransparencyDashboard() {
   const [creditPerformance, setCreditPerformance] =
     useState<CreditPerformanceState>({phase: "loading"});
   const [historyBlock, setHistoryBlock] = useState<bigint>();
-  const {data} = useReadContracts({
+  const {
+    data: headlineData,
+    error: headlineError,
+    failureReason: headlineFailureReason,
+  } = useReadContracts({
     allowFailure: true,
     batchSize: 65_536,
     query: POLL,
@@ -185,6 +189,8 @@ export function TransparencyDashboard() {
       {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [3n]},
       {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [4n]},
       {address: CONTRACTS.CuratorModule!, abi: CURATOR_ABI, functionName: "unresolvedDefaults", args: [5n]},
+      // Index 59: Guardian pause state on RedemptionQueue (fail-closed settlement status).
+      {address: CONTRACTS.RedemptionQueue!, abi: QUEUE_ABI, functionName: "paused"},
     ],
   });
   const {data: feeData} = useReadContracts({
@@ -202,6 +208,9 @@ export function TransparencyDashboard() {
     ],
   });
 
+  // Fail closed on any headline multicall transport/refetch error so TanStack Query's stale
+  // cached data cannot keep reporting active settlement or live balances during an RPC outage.
+  const data = (headlineFailureReason ?? headlineError) ? undefined : headlineData;
   const v = (i: number) =>
     data?.[i]?.status === "success" ? (data[i].result as bigint) : undefined;
   const totalUsdfrEntry = data?.[29];
@@ -243,6 +252,8 @@ export function TransparencyDashboard() {
       : 0n;
   const queueIsSettling =
     data?.[35]?.status === "success" ? (data[35].result as boolean) : undefined;
+  const queuePaused =
+    data?.[59]?.status === "success" ? (data[59].result as boolean) : undefined;
   const queueSettlementBudgetRemaining = v(36);
   const queuePhysicalSusdfr = v(37);
   const headlineQueuePhysicalUsdfr = v(38);
@@ -683,13 +694,20 @@ export function TransparencyDashboard() {
           <Row
             k="Settlement status"
             val={
-              reserveLossExitsLocked === true
-                ? "frozen · reserve-loss exit lock active"
-                : unresolvedPastDueExposure === 0n && reserveLossExitsLocked === undefined
-                  ? "–"
-                  : queueIsSettling === true && !queueSettlementFrozen
-                    ? "settling epoch in progress"
-                    : settlementStatusText
+              queuePaused === true
+                ? "paused · queue settlement paused"
+                : reserveLossExitsLocked === true
+                  ? "frozen · reserve-loss exit lock active"
+                  : unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n
+                    ? "settlement paused · awaiting verified loan resolution"
+                    : queuePaused === undefined ||
+                        reserveLossExitsLocked === undefined ||
+                        unresolvedPastDueExposure === undefined ||
+                        queueIsSettling === undefined
+                      ? "–"
+                      : queueIsSettling === true
+                        ? "settling epoch in progress"
+                        : settlementStatusText
             }
           />
           <Row
@@ -742,10 +760,15 @@ export function TransparencyDashboard() {
               Queue USDfr claimant sum exceeds the {QUEUE_RECONCILE_MAX_REQUESTS.toString()}-request browser read bound; physical USDfr custody is shown above.
             </p>
           ) : null}
-          {queueSettlementFrozen ? (
+          {queueSettlementFrozen || queuePaused === true ? (
             <p className="mt-3 text-[13px] font-medium text-warn">
-              Settlement is currently frozen on-chain until{" "}
-              {reserveLossExitsLocked ? "the reserve-loss exit lock" : "unresolved past-due exposure"} clears.
+              Settlement is currently {queuePaused === true ? "paused" : "frozen"} on-chain until{" "}
+              {queuePaused === true
+                ? "the RedemptionQueue guardian pause"
+                : reserveLossExitsLocked
+                  ? "the reserve-loss exit lock"
+                  : "unresolved past-due exposure"}{" "}
+              clears.
             </p>
           ) : null}
         </Panel>

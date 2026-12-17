@@ -65,6 +65,10 @@ describe("analyzeQueuePosition", () => {
       availableLiquidity: 2_500n * 10n ** 18n,
       unresolvedPastDueExposure: 0n,
       reserveLossExitsLocked: false,
+      paused: false,
+      isSettling: false,
+      minRedemptionValue: 1n * 10n ** 18n,
+      exitPricePerShareUsdfr: 1_050_000_000_000_000_000n,
     });
     expect(diag.primaryReason).toBe("epoch-waiting");
     expect(diag.requestsAheadCount).toBe(0);
@@ -159,6 +163,7 @@ describe("analyzeQueuePosition", () => {
       availableLiquidity: 10_000n * 10n ** 18n,
       unresolvedPastDueExposure: 0n,
       reserveLossExitsLocked: false,
+      paused: false,
       isSettling: true,
       settlementBudgetRemaining: 5n * 10n ** 17n, // $0.50 < $1 minRedemptionValue
       minRedemptionValue: minVal,
@@ -216,6 +221,8 @@ describe("analyzeQueuePosition", () => {
       availableLiquidity: 1_000n * 10n ** 18n,
       unresolvedPastDueExposure: 0n,
       reserveLossExitsLocked: false,
+      paused: false,
+      isSettling: false,
       minRedemptionValue: minVal,
       exitPricePerShareUsdfr: rate,
     });
@@ -235,10 +242,82 @@ describe("analyzeQueuePosition", () => {
       availableLiquidity: 100n * 10n ** 18n,
       unresolvedPastDueExposure: 0n,
       reserveLossExitsLocked: false,
+      paused: false,
+      isSettling: false,
       minRedemptionValue: minVal,
       exitPricePerShareUsdfr: rate,
     });
     expect(exceeds.timingEstimate.kind).toBe("exceeds-epoch-budget");
+
+    // Fail-closed checks: missing paused/isSettling/availableLiquidity/minRedemptionValue/exitNAV must not fall open to awaiting-keeper.
+    const baseReady = {
+      request: {id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [{id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)}],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW - 10),
+      availableLiquidity: 1_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+      paused: false,
+      isSettling: false,
+      minRedemptionValue: minVal,
+      exitPricePerShareUsdfr: rate,
+    };
+    expect(analyzeQueuePosition(baseReady).primaryReason).toBe("awaiting-keeper");
+    expect(analyzeQueuePosition({...baseReady, paused: undefined}).primaryReason).toBe("loading");
+    expect(analyzeQueuePosition({...baseReady, isSettling: undefined}).primaryReason).toBe("loading");
+    expect(analyzeQueuePosition({...baseReady, availableLiquidity: undefined}).primaryReason).toBe("loading");
+    expect(analyzeQueuePosition({...baseReady, minRedemptionValue: undefined}).primaryReason).toBe("loading");
+    expect(analyzeQueuePosition({...baseReady, exitPricePerShareUsdfr: undefined}).primaryReason).toBe("loading");
+    expect(analyzeQueuePosition({...baseReady, paused: undefined}).timingEstimate).toEqual({kind: "unavailable"});
+
+    // R1 fail-closed regressions: head=undefined or paused=undefined must NEVER fall open into
+    // epoch-waiting, no-liquidity, or below-settlement-minimum during active epochs or zero cash.
+    const headLoadingEpochOpen = analyzeQueuePosition({
+      ...baseReady,
+      head: undefined,
+      epochEndsAt: BigInt(NOW + 3_600),
+    });
+    expect(headLoadingEpochOpen.primaryReason).toBe("loading");
+    expect(headLoadingEpochOpen.timingEstimate).toEqual({kind: "unavailable"});
+
+    const pausedLoadingZeroCash = analyzeQueuePosition({
+      ...baseReady,
+      availableLiquidity: 0n,
+      paused: undefined,
+    });
+    expect(pausedLoadingZeroCash.primaryReason).toBe("loading");
+    expect(pausedLoadingZeroCash.timingEstimate).toEqual({kind: "unavailable"});
+
+    const fifoBehindPausedUnknownZeroCash = analyzeQueuePosition({
+      ...baseReady,
+      request: {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      scannedEntries: [
+        {id: 18n, sharesRemaining: 100n * S, requestedAt: BigInt(NOW - 25 * DAY)},
+        {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      ],
+      availableLiquidity: 0n,
+      paused: undefined,
+    });
+    expect(fifoBehindPausedUnknownZeroCash.primaryReason).toBe("fifo-ahead");
+    expect(fifoBehindPausedUnknownZeroCash.timingEstimate).toEqual({kind: "unavailable"});
+
+    // Zero exit NAV fails closed to zero-exit-nav (matches Queue_HeadNotRedeemable on-chain).
+    const zeroNav = analyzeQueuePosition({...baseReady, exitPricePerShareUsdfr: 0n});
+    expect(zeroNav.primaryReason).toBe("zero-exit-nav");
+    expect(zeroNav.timingEstimate).toEqual({kind: "unavailable"});
+
+    // Settling budget clamps to min(settlementBudgetRemaining, availableLiquidity) per RedemptionQueue.sol:360.
+    const clampedSettling = analyzeQueuePosition({
+      ...baseReady,
+      isSettling: true,
+      settlementBudgetRemaining: 500n * 10n ** 18n,
+      availableLiquidity: 100n * 10n ** 18n,
+    });
+    expect(clampedSettling.effectiveEpochBudget).toBe(100n * 10n ** 18n);
 
     // Safe timestamp formatting never throws on out-of-range uint64 timestamps.
     expect(formatSafeUtcMinute(18_446_744_073_709_551_615n)).toBeNull();

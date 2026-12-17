@@ -68,6 +68,8 @@ function baseReads(overrides: Record<string, unknown> = {}) {
     allowance: 0n,
     epochEndsAt: BigInt(NOW + 3600), // ~1h, the misleadingly short signal
     isSettling: false,
+    paused: false,
+    minRedemptionValue: 1n * 10n ** 18n,
     unresolvedPastDueExposure: 0n,
     reserveLossExitsLocked: false,
     totalRequests: 0n,
@@ -451,5 +453,63 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText(/2,562 USDfr/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/Read RedemptionQueue on Etherscan/i)).toBeInTheDocument();
+  });
+
+  it("M-1: does not print a past epochEndsAt timestamp as next window when epochOpen is true", async () => {
+    const ME = "0x1111111111111111111111111111111111111111";
+    const S = 10n ** 24n;
+    reads = baseReads({
+      head: 0n,
+      totalRequests: 1n,
+      epochEndsAt: BigInt(NOW - 86_400), // lapsed heartbeat -> epochOpen === true
+      isSettling: false,
+      paused: false,
+      minRedemptionValue: 1n * 10n ** 18n,
+      availableLiquidity: 10_000n * 10n ** 18n,
+      previewRedeem: 1_054_254_000_000_000_000n,
+      __positions: [{result: [ME, 50n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]}],
+    });
+    const user = userEvent.setup();
+    render(<RedeemCard writesEnabled chainOk />);
+
+    const summary = screen.getByText(/Why hasn't this settled yet\? View live queue details/i);
+    await user.click(summary);
+    expect(
+      screen.getByText(/fit within 1 settlement window \(current open window, awaiting eligible head \/ keeper\)/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/next window 20/i)).not.toBeInTheDocument();
+  });
+
+  it("M-R1B-1: surfaces RedemptionQueue guardian pause consistently across header, banner, and row subtext and fails closed when paused() errors", async () => {
+    const ME = "0x1111111111111111111111111111111111111111";
+    const S = 10n ** 24n;
+    reads = baseReads({
+      head: 0n,
+      totalRequests: 1n,
+      epochEndsAt: BigInt(NOW - 10),
+      isSettling: true,
+      paused: true,
+      __positions: [{result: [ME, 50n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]}],
+    });
+    const user = userEvent.setup();
+    const view = render(<RedeemCard writesEnabled chainOk />);
+    await openQueueMode(user);
+    expect(screen.getByText(/Settlement is paused on the RedemptionQueue contract/i)).toBeInTheDocument();
+    expect(screen.getByText(/Queue operations are currently paused on-chain/i)).toBeInTheDocument();
+    expect(screen.getByText(/Queue settlement is paused on-chain/i)).toBeInTheDocument();
+    expect(screen.queryByText(/settling now/i)).not.toBeInTheDocument();
+
+    reads = baseReads({
+      head: 0n,
+      totalRequests: 1n,
+      epochEndsAt: BigInt(NOW - 10),
+      isSettling: true,
+      paused: undefined,
+      __positions: [{result: [ME, 50n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]}],
+    });
+    view.rerender(<RedeemCard writesEnabled chainOk />);
+    expect(screen.getByText(/Settlement availability is being checked/i)).toBeInTheDocument();
+    expect(screen.getByText(/Cooldown complete · settlement availability unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/settling now/i)).not.toBeInTheDocument();
   });
 });

@@ -68,6 +68,7 @@ function queueState(overrides: Record<string, unknown> = {}) {
     allowance: 0n,
     epochEndsAt: BigInt(NOW - 1),
     isSettling: false,
+    paused: false,
     unresolvedPastDueExposure: undefined,
     reserveLossExitsLocked: false,
     totalRequests: 1n,

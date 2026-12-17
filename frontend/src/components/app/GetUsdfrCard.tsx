@@ -14,14 +14,19 @@
  */
 
 import dynamic from "next/dynamic";
-import {useId, useRef, useState, type KeyboardEvent} from "react";
+import {useEffect, useId, useRef, useState, type KeyboardEvent} from "react";
 import {getBridgeNetwork} from "@/lib/bscNetworks";
 import {IS_TESTNET} from "@/config/contracts";
 import {BuyUsdfrPanel} from "@/components/app/BuyUsdfrPanel";
 import {MintForm} from "@/components/app/MintCard";
 import {RemotePanelBoundary, createRetryableDynamic} from "@/components/app/RemotePanelBoundary";
 import {NETWORK_TABS_BUSY_HINT} from "@/components/app/useReportBusy";
-import type {EvmSurfaceNetwork, WalletSwitchResult} from "@/lib/walletChainSwitch";
+import {
+  createTabSwitchController,
+  type EvmSurfaceNetwork,
+  type TabSwitchController,
+  type TabSwitchRun,
+} from "@/lib/walletChainSwitch";
 import {
   baseBuyBuildEnabled,
   basePrimaryMintBuildEnabled,
@@ -70,6 +75,7 @@ export function GetUsdfrCard({
   switchToEthereumError,
   onSwitchNetwork,
   walletChainId,
+  walletConnected,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
@@ -79,8 +85,9 @@ export function GetUsdfrCard({
   onSwitchToEthereum?: () => void;
   switchingToEthereum?: boolean;
   switchToEthereumError?: string | null;
-  onSwitchNetwork?: (target: EvmSurfaceNetwork) => Promise<WalletSwitchResult>;
+  onSwitchNetwork?: TabSwitchRun;
   walletChainId?: number;
+  walletConnected?: boolean;
 }) {
   return (
     <GetUsdfrTabs
@@ -94,6 +101,7 @@ export function GetUsdfrCard({
       switchToEthereumError={switchToEthereumError}
       onSwitchNetwork={onSwitchNetwork}
       walletChainId={walletChainId}
+      walletConnected={walletConnected}
     />
   );
 }
@@ -161,6 +169,7 @@ function GetUsdfrTabs({
   switchToEthereumError,
   onSwitchNetwork,
   walletChainId,
+  walletConnected,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
@@ -170,23 +179,52 @@ function GetUsdfrTabs({
   onSwitchToEthereum?: () => void;
   switchingToEthereum?: boolean;
   switchToEthereumError?: string | null;
-  onSwitchNetwork?: (target: EvmSurfaceNetwork) => Promise<WalletSwitchResult>;
+  onSwitchNetwork?: TabSwitchRun;
   walletChainId?: number;
+  walletConnected?: boolean;
 }) {
   // Buy is selected on load for everyone. Most visitors are not KYC-verified, and nothing about
   // the connected wallet changes the default.
+  const isConnected = walletConnected ?? walletChainId !== undefined;
   const [tab, setTab] = useState<GetUsdfrTab>("buy");
   const [origin, setOrigin] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
   const [visitedBuy, setVisitedBuy] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
   const [visitedMint, setVisitedMint] = useState<{bsc?: boolean; base?: boolean; solana?: boolean}>({});
-  const [tabSwitchError, setTabSwitchError] = useState<string | null>(null);
+  const [tabSwitchErrorState, setTabSwitchErrorState] = useState<{
+    message: string;
+    target: EvmSurfaceNetwork;
+  } | null>(null);
+  const tabSwitchError = tabSwitchErrorState?.message ?? null;
   const [lastChainId, setLastChainId] = useState(walletChainId);
-  if (lastChainId !== walletChainId) {
+  const [lastConnected, setLastConnected] = useState(isConnected);
+  const [lastChainOk, setLastChainOk] = useState(chainOk);
+  if (
+    lastChainId !== walletChainId ||
+    lastConnected !== isConnected ||
+    lastChainOk !== chainOk
+  ) {
+    const chainChanged = lastChainId !== walletChainId;
+    const disconnected = lastConnected && !isConnected;
     setLastChainId(walletChainId);
-    if (tabSwitchError !== null) setTabSwitchError(null);
+    setLastConnected(isConnected);
+    setLastChainOk(chainOk);
+    if (
+      tabSwitchErrorState !== null &&
+      (chainChanged ||
+        disconnected ||
+        (chainOk && tabSwitchErrorState.target === "ethereum"))
+    ) {
+      setTabSwitchErrorState(null);
+    }
   }
-  const switchSeqRef = useRef(0);
-  const switchingTabRef = useRef(false);
+  const tabSwitchControllerRef = useRef<TabSwitchController | null>(null);
+  const getTabSwitchController = () => {
+    if (!tabSwitchControllerRef.current) {
+      tabSwitchControllerRef.current = createTabSwitchController();
+    }
+    return tabSwitchControllerRef.current;
+  };
+  const runSwitchRef = useRef<TabSwitchRun | null>(null);
   const [ethBuyBusy, setEthBuyBusy] = useState(false);
   const [ethMintBusy, setEthMintBusy] = useState(false);
   const [bscBuyBusy, setBscBuyBusy] = useState(false);
@@ -220,30 +258,67 @@ function GetUsdfrTabs({
   const panelId = (id: GetUsdfrTab) => `${baseId}-panel-${id}`;
   const tabButtons = useRef<Partial<Record<GetUsdfrTab, HTMLButtonElement | null>>>({});
 
+  useEffect(() => {
+    runSwitchRef.current = !busy && onSwitchNetwork ? onSwitchNetwork : null;
+  }, [busy, onSwitchNetwork]);
+
+  useEffect(() => {
+    if (!isConnected) {
+      tabSwitchControllerRef.current?.cancel();
+    }
+  }, [isConnected]);
+
+  useEffect(() => {
+    tabSwitchControllerRef.current?.notifyChainObserved(walletChainId);
+  }, [walletChainId]);
+
+  useEffect(() => {
+    if (chainOk) {
+      tabSwitchControllerRef.current?.notifyEthereumAligned();
+    }
+  }, [chainOk]);
+
+  useEffect(() => {
+    const controller = getTabSwitchController();
+    controller.activate();
+    return () => {
+      controller.dispose();
+    };
+  }, []);
+
+  const handleCardSwitchToEthereum = onSwitchToEthereum
+    ? () => {
+        setTabSwitchErrorState(null);
+        tabSwitchControllerRef.current?.cancel();
+        onSwitchToEthereum();
+      }
+    : undefined;
+
   const promptNetworkSwitch = (target: EvmSurfaceNetwork) => {
-    setTabSwitchError(null);
-    if (busy || !onSwitchNetwork || switchingTabRef.current) return;
-    switchingTabRef.current = true;
-    const seq = ++switchSeqRef.current;
-    void onSwitchNetwork(target)
-      .then((result) => {
-        if (switchSeqRef.current !== seq) return;
-        if (!result.ok) setTabSwitchError(result.message);
-      })
-      .finally(() => {
-        if (switchSeqRef.current === seq) switchingTabRef.current = false;
-      });
+    setTabSwitchErrorState(null);
+    if (busy || !onSwitchNetwork) {
+      tabSwitchControllerRef.current?.cancel();
+      return;
+    }
+    getTabSwitchController().request(
+      target,
+      () => runSwitchRef.current,
+      (message, errTarget) => setTabSwitchErrorState({message, target: errTarget}),
+      onSwitchNetwork,
+    );
   };
 
   const select = (id: GetUsdfrTab, moveFocus = false) => {
     if (busy) return;
     setTab(id);
-    setTabSwitchError(null);
+    setTabSwitchErrorState(null);
     if (moveFocus) tabButtons.current[id]?.focus();
     const targetOrigin = id === "buy" ? origin : mintOrigin;
-    if (targetOrigin !== "solana") {
-      promptNetworkSwitch(targetOrigin);
+    if (targetOrigin === "solana") {
+      tabSwitchControllerRef.current?.cancel();
+      return;
     }
+    promptNetworkSwitch(targetOrigin);
   };
 
   // WAI-ARIA tabs with automatic activation: arrows move between tabs and select them, Home
@@ -265,7 +340,8 @@ function GetUsdfrTabs({
     setOrigin(next);
     if (next !== "ethereum") setVisitedBuy((v) => (v[next] ? v : {...v, [next]: true}));
     if (next === "solana") {
-      setTabSwitchError(null);
+      setTabSwitchErrorState(null);
+      tabSwitchControllerRef.current?.cancel();
       return;
     }
     promptNetworkSwitch(next);
@@ -275,7 +351,8 @@ function GetUsdfrTabs({
     setMintOrigin(next);
     if (next !== "ethereum") setVisitedMint((v) => (v[next] ? v : {...v, [next]: true}));
     if (next === "solana") {
-      setTabSwitchError(null);
+      setTabSwitchErrorState(null);
+      tabSwitchControllerRef.current?.cancel();
       return;
     }
     promptNetworkSwitch(next);
@@ -288,7 +365,7 @@ function GetUsdfrTabs({
       chainOk={chainOk}
       chainBlockReason={buyChainBlockReason}
       onRecheckRpc={onRecheckRpc}
-      onSwitchToEthereum={onSwitchToEthereum}
+      onSwitchToEthereum={handleCardSwitchToEthereum}
       switchingToEthereum={switchingToEthereum}
       switchToEthereumError={switchToEthereumError}
       active={tab === "buy" && (!anyBuyOrigin || origin === "ethereum")}
@@ -358,7 +435,12 @@ function GetUsdfrTabs({
             {baseEnabled && (visitedBuy.base || (tab === "buy" && origin === "base") || baseBuyBusy) ? <div hidden={origin !== "base"} className={origin === "base" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Base purchase panel" onError={() => setBaseBuyBusy(false)} onRetry={resetBaseBuyTabPanel}><BaseBuyTabPanel active={tab === "buy" && origin === "base"} onBusyChange={setBaseBuyBusy} /></RemotePanelBoundary></div> : null}
             {solanaEnabled && (visitedBuy.solana || (tab === "buy" && origin === "solana") || solanaBuyBusy) ? <div hidden={origin !== "solana"} className={origin === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana purchase panel" onError={() => setSolanaBuyBusy(false)} onRetry={resetSolanaBuyTabPanel}><SolanaBuyTabPanel active={tab === "buy" && origin === "solana"} onBusyChange={setSolanaBuyBusy} /></RemotePanelBoundary></div> : null}
           </>
-        ) : ethereumPanel}
+        ) : (
+          <>
+            {tabSwitchError ? <p role="status" className="mt-2 text-[12px] leading-snug text-danger">{tabSwitchError}</p> : null}
+            {ethereumPanel}
+          </>
+        )}
       </div>
       <div
         role="tabpanel"
@@ -382,7 +464,7 @@ function GetUsdfrTabs({
                 chainOk={chainOk}
                 chainBlockReason={chainBlockReason}
                 onRecheckRpc={onRecheckRpc}
-                onSwitchToEthereum={onSwitchToEthereum}
+                onSwitchToEthereum={handleCardSwitchToEthereum}
                 switchingToEthereum={switchingToEthereum}
                 switchToEthereumError={switchToEthereumError}
                 onShowBuy={() => select("buy")}
@@ -396,19 +478,22 @@ function GetUsdfrTabs({
             {solanaPrimaryEnabled && (visitedMint.solana || (tab === "mint" && mintOrigin === "solana") || solanaMintBusy) ? <div hidden={mintOrigin !== "solana"} className={mintOrigin === "solana" ? "flex flex-1 flex-col" : undefined}><RemotePanelBoundary label="Solana Mint 1:1 panel" onError={() => setSolanaMintBusy(false)} onRetry={resetSolanaMintTabPanel}><SolanaMintTabPanel mode="mint" active={tab === "mint" && mintOrigin === "solana"} onBusyChange={setSolanaMintBusy} /></RemotePanelBoundary></div> : null}
           </>
         ) : (
-          <MintForm
-            writesEnabled={writesEnabled}
-            chainOk={chainOk}
-            chainBlockReason={chainBlockReason}
-            onRecheckRpc={onRecheckRpc}
-            onSwitchToEthereum={onSwitchToEthereum}
-            switchingToEthereum={switchingToEthereum}
-            switchToEthereumError={switchToEthereumError}
-            onShowBuy={() => select("buy")}
-            onBusyChange={setEthMintBusy}
-            active={tab === "mint"}
-            tabBusy={busy}
-          />
+          <>
+            {tabSwitchError ? <p role="status" className="mt-2 text-[12px] leading-snug text-danger">{tabSwitchError}</p> : null}
+            <MintForm
+              writesEnabled={writesEnabled}
+              chainOk={chainOk}
+              chainBlockReason={chainBlockReason}
+              onRecheckRpc={onRecheckRpc}
+              onSwitchToEthereum={handleCardSwitchToEthereum}
+              switchingToEthereum={switchingToEthereum}
+              switchToEthereumError={switchToEthereumError}
+              onShowBuy={() => select("buy")}
+              onBusyChange={setEthMintBusy}
+              active={tab === "mint"}
+              tabBusy={busy}
+            />
+          </>
         )}
       </div>
     </div>

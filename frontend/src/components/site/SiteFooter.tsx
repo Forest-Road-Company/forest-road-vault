@@ -53,7 +53,7 @@ export function SiteFooter() {
               <Link href="/docs" className="block py-1 text-on-navy-muted hover:text-on-navy">
                 Docs
               </Link>
-              <Link href="/points" className="block py-1 text-on-navy-muted hover:text-on-navy">
+              <Link href="/points" prefetch={false} className="block py-1 text-on-navy-muted hover:text-on-navy">
                 Points
               </Link>
               <Link href="/markets" className="block py-1 text-on-navy-muted hover:text-on-navy">

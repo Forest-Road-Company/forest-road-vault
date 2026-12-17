@@ -97,6 +97,7 @@ export type QueuePositionBlocker =
   | "queue-paused"
   | "reserve-loss-locked"
   | "past-due-frozen"
+  | "zero-exit-nav"
   | "recently-settled"
   | "own-cooldown"
   | "fifo-ahead"
@@ -173,7 +174,15 @@ export function analyzeQueuePosition(args: {
   for (const entry of scannedEntries) byId.set(entry.id, entry);
 
   const effectiveEpochBudget =
-    isSettling === true ? settlementBudgetRemaining : availableLiquidity;
+    isSettling === true
+      ? settlementBudgetRemaining !== undefined && availableLiquidity !== undefined
+        ? settlementBudgetRemaining < availableLiquidity
+          ? settlementBudgetRemaining
+          : availableLiquidity
+        : undefined
+      : isSettling === false
+        ? availableLiquidity
+        : undefined;
   const recentlySettled = head !== undefined && head > request.id;
 
   let requestsAheadCount: number | null = null;
@@ -244,6 +253,8 @@ export function analyzeQueuePosition(args: {
     primaryReason = "reserve-loss-locked";
   } else if (unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n) {
     primaryReason = "past-due-frozen";
+  } else if (exitPricePerShareUsdfr === 0n) {
+    primaryReason = "zero-exit-nav";
   } else if (ownRemaining === null) {
     primaryReason = "loading";
   } else if (ownRemaining > 0) {
@@ -253,26 +264,31 @@ export function analyzeQueuePosition(args: {
   } else if ((requestsAheadCount !== null && requestsAheadCount > 0) || scanTruncatedBeforeHead) {
     primaryReason = "fifo-ahead";
   } else if (
-    isSettling !== true &&
-    epochEndsAt !== undefined &&
-    nowSeconds !== null &&
-    Number(epochEndsAt) > nowSeconds
-  ) {
-    primaryReason = "epoch-waiting";
-  } else if (budgetBelowMinimum) {
-    primaryReason = "no-liquidity";
-  } else if (
     head === undefined ||
     epochEndsAt === undefined ||
     nowSeconds === null ||
+    paused === undefined ||
+    isSettling === undefined ||
     unresolvedPastDueExposure === undefined ||
     reserveLossExitsLocked === undefined ||
-    (isSettling === true && settlementBudgetRemaining === undefined)
+    effectiveEpochBudget === undefined ||
+    (effectiveEpochBudget > 0n && minRedemptionValue === undefined) ||
+    exitPricePerShareUsdfr === undefined
   ) {
     primaryReason = "loading";
+  } else if (isSettling === false && Number(epochEndsAt) > nowSeconds) {
+    primaryReason = "epoch-waiting";
+  } else if (budgetBelowMinimum) {
+    primaryReason = "no-liquidity";
   } else {
     primaryReason = "awaiting-keeper";
   }
+
+  const gatesClear =
+    paused === false &&
+    reserveLossExitsLocked === false &&
+    unresolvedPastDueExposure === 0n &&
+    positiveExitRate !== undefined;
 
   let timingEstimate: QueueTimingEstimate;
   if (primaryReason === "recently-settled") {
@@ -283,15 +299,22 @@ export function analyzeQueuePosition(args: {
     primaryReason === "past-due-frozen"
   ) {
     timingEstimate = {kind: "paused-or-frozen"};
+  } else if (primaryReason === "zero-exit-nav" || primaryReason === "loading") {
+    timingEstimate = {kind: "unavailable"};
   } else if (primaryReason === "own-cooldown") {
     timingEstimate = {kind: "cooldown"};
-  } else if (budgetBelowMinimum && effectiveEpochBudget !== undefined) {
+  } else if (gatesClear && budgetBelowMinimum && effectiveEpochBudget !== undefined) {
     timingEstimate = {
       kind: "below-settlement-minimum",
       budgetUsdfr: effectiveEpochBudget,
       minRedemptionValue,
     };
-  } else if (totalNeededUsdfr !== null && effectiveEpochBudget !== undefined) {
+  } else if (
+    gatesClear &&
+    totalNeededUsdfr !== null &&
+    effectiveEpochBudget !== undefined &&
+    (effectiveEpochBudget === 0n || minRedemptionValue !== undefined)
+  ) {
     timingEstimate =
       totalNeededUsdfr <= effectiveEpochBudget
         ? {kind: "fits-next-window", totalNeededUsdfr, budgetUsdfr: effectiveEpochBudget}

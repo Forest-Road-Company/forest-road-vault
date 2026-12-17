@@ -135,6 +135,7 @@ export function SiteNav() {
               <Link
                 key={l.href}
                 href={l.href}
+                prefetch={l.href === "/points" ? false : undefined}
                 aria-current={active ? "page" : undefined}
                 className={`relative whitespace-nowrap py-1 text-[13px] transition-colors xl:text-[13.5px] ${
                   active
@@ -224,6 +225,7 @@ export function SiteNav() {
                 <Link
                   key={l.href}
                   href={l.href}
+                  prefetch={l.href === "/points" ? false : undefined}
                   onClick={() => setOpen(false)}
                   aria-current={active ? "page" : undefined}
                   className={`flex items-center justify-between border-b border-row py-3 text-[15px] last:border-b-0 ${
