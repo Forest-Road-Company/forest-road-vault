@@ -321,4 +321,42 @@ describe("transparencyHistory.server", () => {
     expect(second.deploymentTimestamp).toBe("1795000000");
     expect(getDeploymentTimestamp).toHaveBeenCalledTimes(1);
   });
+
+  it("retries Blob hydration on a subsequent request if cold-start Blob load returned null and archive scan failed", async () => {
+    let clock = 10_000;
+    let shouldFailScan = true;
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({finalizedBlock: PROTOCOL_DEPLOYMENT_BLOCK + 50n, events: emptyEvents()});
+    const readRange = vi.fn(async () => {
+      if (shouldFailScan) throw new Error("archive RPC temporarily unavailable");
+      return emptyEvents();
+    });
+
+    const deps: TransparencyHistoryDeps = {
+      now: () => clock,
+      getChainId: async () => EXPECTED_CHAIN.id,
+      getLatestAndFinalizedBlocks: async () => ({
+        latest: PROTOCOL_DEPLOYMENT_BLOCK + 60n,
+        finalized: PROTOCOL_DEPLOYMENT_BLOCK + 50n,
+        latestTimestamp: 1_795_100_000n,
+        finalizedTimestamp: 1_795_050_000n,
+      }),
+      snapshotKey: "test-retry-hydrate",
+      snapshotStore: {load, save: vi.fn(async () => true)},
+      readRange,
+    };
+
+    await expect(loadTransparencyHistory(deps)).rejects.toThrow(/archive RPC temporarily unavailable/);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    shouldFailScan = false;
+    clock += 1_000;
+    const recovered = await loadTransparencyHistory(deps);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(recovered.asOfBlock).toBe((PROTOCOL_DEPLOYMENT_BLOCK + 60n).toString());
+    // Hydrated directly at finalizedBlock +50, so readRange only reads the 10-block tail (+51..+60), not full deployment scan.
+    expect(readRange).toHaveBeenLastCalledWith(PROTOCOL_DEPLOYMENT_BLOCK + 51n, PROTOCOL_DEPLOYMENT_BLOCK + 60n);
+  });
 });

@@ -91,7 +91,7 @@ beforeEach(() => {
       return new Response(
         JSON.stringify({
           ok: true,
-          asOfBlock: harness.tip.toString(),
+          asOfBlock: (harness.tip ?? 5_000n).toString(),
           ...(harness.includeHistoryTimestamps
             ? {asOfTimestamp: "1795864000", deploymentTimestamp: "1795000000"}
             : {}),
@@ -170,5 +170,12 @@ describe("YieldPositionPanel RPC optimizations", () => {
     harness.includeHistoryTimestamps = false;
     render(<YieldPositionPanel />);
     await waitFor(() => expect(harness.client.getBlock).toHaveBeenCalled());
+  });
+
+  it("loads /api/transparency/history immediately even before blockNumber resolves", async () => {
+    harness.tip = undefined as unknown as bigint;
+    render(<YieldPositionPanel />);
+    await screen.findByText("10 days");
+    expect(harness.client.getBlock).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 /** Server-only lifecycle reads for one BNB Chain redemption, bounded per request and resumable by cursor. */
 import {TransactionReceiptNotFoundError, decodeEventLog, decodeFunctionData, getAddress, parseAbi, toEventSelector, toHex, type Address, type Hex} from "viem";
 import {BRIDGE, STARGATE_ABI, address, hash, recipientWord, uint, type BridgeBindings} from "./bscBridge";
-import {bridgeClients, bridgeReader} from "./bscBuy.server";
+import {bridgeClients, bridgeReader, ensureBridgeClientChainId} from "./bscBuy.server";
 import type {BridgeReader} from "./bscBuyQuote";
 import {deduplicateBridgeReader} from "./dedupBridgeReader.server";
 import type {BscRedeemConfig} from "./bscFeatures.server";
@@ -326,18 +326,12 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
   const effectiveSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000);
   const clients = bridgeClients(config as BscRedeemConfig, effectiveSignal);
   const pick = (chain: "ethereum" | "bsc") => chain === "ethereum" ? clients.ethereum : clients.bsc;
-  let ethChainId: Promise<number> | null = null;
-  let bscChainId: Promise<number> | null = null;
-  const verifyChain = (chain: "ethereum" | "bsc") => {
-    if (chain === "ethereum") return (ethChainId ??= clients.ethereum.getChainId());
-    return (bscChainId ??= clients.bsc.getChainId());
-  };
   return {
     eth: deduplicateBridgeReader(bridgeReader(clients.ethereum)),
     bsc: deduplicateBridgeReader(bridgeReader(clients.bsc)),
     async bscReceipt(tx) {
       try {
-        if (await verifyChain("bsc") !== BRIDGE.bscChain) throw new Error("Wrong BNB Chain network.");
+        await ensureBridgeClientChainId(clients.bsc, BRIDGE.bscChain, "Wrong BNB Chain network.");
         const receipt = await clients.bsc.getTransactionReceipt({hash: tx});
         if (receipt.transactionHash.toLowerCase() !== tx.toLowerCase()) throw new Error("Inconsistent receipt.");
         const [block, rawTx] = await Promise.all([
@@ -372,7 +366,11 @@ export function redeemStatusReader(config: Pick<BscRedeemConfig, "bindings" | "e
       const maxRange = chain === "ethereum" ? ETH_LOG_WINDOW : BSC_LOG_WINDOW;
       if (to < from || to - from >= maxRange) throw new Error("Invalid log range.");
       const client = pick(chain);
-      if (await verifyChain(chain) !== (chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain)) throw new Error("Wrong log network.");
+      await ensureBridgeClientChainId(
+        client,
+        chain === "ethereum" ? BRIDGE.ethereumChain : BRIDGE.bscChain,
+        "Wrong log network.",
+      );
       const rows = await client.request({method: "eth_getLogs", params: [{address: at, fromBlock: toHex(from), toBlock: toHex(to), topics: topics as Hex[]}]});
       return rows.map(l => {
         if (l.removed) throw new Error("Reorged log.");

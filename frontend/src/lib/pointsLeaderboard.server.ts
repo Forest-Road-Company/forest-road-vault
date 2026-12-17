@@ -203,6 +203,7 @@ type RawLog = {
 type Discovery = {key: string; scannedTo: bigint; wallets: Set<string>; curators: Set<string>; hydratedFromStore: boolean};
 
 let discovery: Discovery | null = null;
+let lastDiscoveryKey = "";
 let rebuildAfter = 0;
 let skipSnapshotUntilVerified = false;
 let lastSavedSnapshotBlock = 0n;
@@ -216,14 +217,19 @@ export const ANSWER_STALE_IF_ERROR_MS = 15 * 60_000;
 let lastAnswer: {answer: LeaderboardWire; at: number} | null = null;
 let answerInFlight: Promise<LeaderboardWire> | null = null;
 let observedBlobEtag: string | null = null;
+let clearableBlobEtag: string | null = null;
+const verifiedArchiveChainByUrl = new Set<string>();
 
 /** Clears the per-instance discovery and answers. Tests only. */
 export function resetPointsLeaderboardCache(): void {
   discovery = null;
+  lastDiscoveryKey = "";
   rebuildAfter = 0;
   skipSnapshotUntilVerified = false;
   lastSavedSnapshotBlock = 0n;
   observedBlobEtag = null;
+  clearableBlobEtag = null;
+  verifiedArchiveChainByUrl.clear();
   queue = Promise.resolve();
   lastAnswer = null;
   answerInFlight = null;
@@ -386,21 +392,45 @@ function isBlobConflict(error: unknown): boolean {
   return error instanceof Error && /already exists|precondition/i.test(error.message);
 }
 
-function parseRemoteScannedTo(text: string, expectedKey: string): bigint | null {
+function parseDiscoverySnapshotV1(text: string): DiscoverySnapshot | null {
   try {
     const parsed = JSON.parse(text) as Partial<DiscoverySnapshot>;
     if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
       parsed.version !== 1 ||
-      parsed.key !== expectedKey ||
+      typeof parsed.key !== "string" ||
+      parsed.key.length === 0 ||
       typeof parsed.scannedTo !== "string" ||
-      !/^[1-9][0-9]*$/.test(parsed.scannedTo)
+      !/^[1-9][0-9]*$/.test(parsed.scannedTo) ||
+      !Array.isArray(parsed.wallets) ||
+      !Array.isArray(parsed.curators) ||
+      parsed.wallets.length > MAX_PARTICIPANTS ||
+      parsed.curators.length > MAX_PARTICIPANTS
     ) {
       return null;
     }
-    return BigInt(parsed.scannedTo);
+    if (
+      !parsed.wallets.every((w) => typeof w === "string" && HEX_ADDRESS_LOWER.test(w)) ||
+      !parsed.curators.every((c) => typeof c === "string" && HEX_ADDRESS_LOWER.test(c))
+    ) {
+      return null;
+    }
+    return parsed as DiscoverySnapshot;
   } catch {
     return null;
   }
+}
+
+function parseRemoteScannedTo(
+  text: string,
+  expectedKey: string,
+): {kind: "match"; scannedTo: bigint} | {kind: "different-key"} | {kind: "invalid"} {
+  const parsed = parseDiscoverySnapshotV1(text);
+  if (!parsed) return {kind: "invalid"};
+  if (parsed.key !== expectedKey) return {kind: "different-key"};
+  return {kind: "match", scannedTo: BigInt(parsed.scannedTo)};
 }
 
 /** Private Vercel Blob store for participant discovery snapshots; exported for direct CAS tests. */
@@ -408,40 +438,24 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
   if (!process.env.BLOB_READ_WRITE_TOKEN) return undefined;
   return {
     async load(expectedKey: string): Promise<DiscoverySnapshot | null> {
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
       try {
         const result = await getBlob(SNAPSHOT_BLOB_PATH, {
           access: "private",
           useCache: false,
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
-        if (!result) {
-          observedBlobEtag = null;
-          return null;
-        }
+        if (!result) return null;
         if (result.statusCode !== 200 || !result.stream) return null;
-        observedBlobEtag = result.blob.etag || null;
         const text = await readBoundedBlobText(result.stream, SNAPSHOT_MAX_BYTES);
         if (text === null) return null;
-        const parsed = JSON.parse(text) as Partial<DiscoverySnapshot>;
-        if (
-          parsed.version !== 1 ||
-          parsed.key !== expectedKey ||
-          typeof parsed.scannedTo !== "string" ||
-          !/^[1-9][0-9]*$/.test(parsed.scannedTo) ||
-          !Array.isArray(parsed.wallets) ||
-          !Array.isArray(parsed.curators) ||
-          parsed.wallets.length > MAX_PARTICIPANTS ||
-          parsed.curators.length > MAX_PARTICIPANTS
-        ) {
-          return null;
-        }
-        if (
-          !parsed.wallets.every((w) => typeof w === "string" && HEX_ADDRESS_LOWER.test(w)) ||
-          !parsed.curators.every((c) => typeof c === "string" && HEX_ADDRESS_LOWER.test(c))
-        ) {
-          return null;
-        }
-        return parsed as DiscoverySnapshot;
+        const parsed = parseDiscoverySnapshotV1(text);
+        if (!parsed || parsed.key !== expectedKey) return null;
+        const etag = result.blob.etag || null;
+        observedBlobEtag = etag;
+        clearableBlobEtag = etag;
+        return parsed;
       } catch (error) {
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`leaderboard.snapshot load failed: ${name}`);
@@ -477,10 +491,15 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
         );
       try {
         const saved = await attemptPut(observedBlobEtag);
-        observedBlobEtag = saved.etag || null;
+        const newEtag = saved.etag || null;
+        observedBlobEtag = newEtag;
+        clearableBlobEtag = newEtag;
         return true;
       } catch (error) {
         if (!isBlobConflict(error)) throw error;
+        // Clear superseded ETags immediately so any failed conflict branch leaves no stale ETag.
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
         // One bounded CAS conflict resolution: refresh ETag and compare monotonic scannedTo so
         // concurrent instances or post-timeout/post-clear instances never wedge permanently.
         const remote = await getBlob(SNAPSHOT_BLOB_PATH, {
@@ -489,10 +508,11 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
         if (!remote) {
-          observedBlobEtag = null;
           try {
             const retried = await attemptPut(null);
-            observedBlobEtag = retried.etag || null;
+            const newEtag = retried.etag || null;
+            observedBlobEtag = newEtag;
+            clearableBlobEtag = newEtag;
             return true;
           } catch (retryError) {
             if (isBlobConflict(retryError)) return false;
@@ -501,19 +521,31 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
         }
         if (remote.statusCode !== 200 || !remote.stream) return false;
         const freshEtag = remote.blob.etag || null;
-        observedBlobEtag = freshEtag;
-        const text = await readBoundedBlobText(remote.stream, SNAPSHOT_MAX_BYTES);
-        const remoteScannedTo = text !== null ? parseRemoteScannedTo(text, snapshot.key) : null;
-        if (remoteScannedTo !== null && remoteScannedTo >= BigInt(snapshot.scannedTo)) {
-          if (remoteScannedTo > lastSavedSnapshotBlock) {
-            lastSavedSnapshotBlock = remoteScannedTo;
+        let text: string | null;
+        try {
+          text = await readBoundedBlobText(remote.stream, SNAPSHOT_MAX_BYTES);
+        } catch {
+          // Stream timeout or fatal UTF-8 decode error: fail closed without adopting freshEtag
+          // or overwriting an unread remote Blob.
+          return false;
+        }
+        if (text === null) return false;
+        const remoteInspect = parseRemoteScannedTo(text, snapshot.key);
+        if (remoteInspect.kind === "invalid") return false;
+        if (remoteInspect.kind === "match" && remoteInspect.scannedTo >= BigInt(snapshot.scannedTo)) {
+          if (remoteInspect.scannedTo > lastSavedSnapshotBlock) {
+            lastSavedSnapshotBlock = remoteInspect.scannedTo;
           }
+          observedBlobEtag = freshEtag;
+          clearableBlobEtag = null;
           return true;
         }
         if (!freshEtag) return false;
         try {
           const retried = await attemptPut(freshEtag);
-          observedBlobEtag = retried.etag || null;
+          const newEtag = retried.etag || null;
+          observedBlobEtag = newEtag;
+          clearableBlobEtag = newEtag;
           return true;
         } catch (retryError) {
           if (isBlobConflict(retryError)) return false;
@@ -522,16 +554,21 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
       }
     },
     async clear(): Promise<void> {
-      const etag = observedBlobEtag;
-      if (!etag) return;
+      const etag = clearableBlobEtag;
+      if (!etag) {
+        observedBlobEtag = null;
+        return;
+      }
       try {
         await delBlob(SNAPSHOT_BLOB_PATH, {
           ifMatch: etag,
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
+        if (clearableBlobEtag === etag) clearableBlobEtag = null;
         if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
         if (isBlobConflict(error)) {
+          if (clearableBlobEtag === etag) clearableBlobEtag = null;
           if (observedBlobEtag === etag) observedBlobEtag = null;
           return;
         }
@@ -545,7 +582,7 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
 /** Await a bounded best-effort snapshot save so Vercel Serverless does not freeze and drop it,
  *  advancing `lastSavedSnapshotBlock` only after persistence actually succeeds. */
 async function persistDiscoverySnapshot(deps: LeaderboardDeps, d: Discovery): Promise<void> {
-  if (!deps.snapshotStore || d.scannedTo <= lastSavedSnapshotBlock) return;
+  if (!deps.snapshotStore || d.scannedTo <= lastSavedSnapshotBlock || discovery !== d) return;
   try {
     const saved = await deps.snapshotStore.save({
       version: 1,
@@ -554,6 +591,12 @@ async function persistDiscoverySnapshot(deps: LeaderboardDeps, d: Discovery): Pr
       wallets: [...d.wallets],
       curators: [...d.curators],
     });
+    if (discovery !== d) {
+      if (saved !== false) {
+        await deps.snapshotStore.clear?.().catch(() => undefined);
+      }
+      return;
+    }
     if (saved === false) return;
     if (d.scannedTo > lastSavedSnapshotBlock) {
       lastSavedSnapshotBlock = d.scannedTo;
@@ -573,6 +616,13 @@ function discoveryFor(deps: LeaderboardDeps): Discovery {
   if (deps.now() < rebuildAfter) {
     throw new LeaderboardNotReadyError("leaderboard: rebuilding the participant discovery");
   }
+  if (lastDiscoveryKey && lastDiscoveryKey !== key) {
+    observedBlobEtag = null;
+    clearableBlobEtag = null;
+    lastSavedSnapshotBlock = 0n;
+    skipSnapshotUntilVerified = false;
+  }
+  lastDiscoveryKey = key;
   discovery = {key, scannedTo: 0n, wallets: new Set(), curators: new Set(), hydratedFromStore: false};
   return discovery;
 }
@@ -632,11 +682,11 @@ async function readChunk(
 async function extendDiscovery(deps: LeaderboardDeps, toBlock: bigint, deadline: number): Promise<Discovery> {
   const d = discoveryFor(deps);
   if (d.scannedTo === 0n && !d.hydratedFromStore && !skipSnapshotUntilVerified && deps.snapshotStore) {
-    d.hydratedFromStore = true;
     const snap = await deps.snapshotStore.load(d.key);
     if (snap && discovery === d) {
       const snapBlock = BigInt(snap.scannedTo);
       if (snapBlock >= deps.protocolDeploymentBlock && snap.wallets.length <= MAX_PARTICIPANTS) {
+        d.hydratedFromStore = true;
         for (const wallet of snap.wallets) d.wallets.add(wallet);
         for (const curator of snap.curators) d.curators.add(curator);
         // A finalized snapshot slightly ahead of a lagging RPC replica still contains every
@@ -644,7 +694,14 @@ async function extendDiscovery(deps: LeaderboardDeps, toBlock: bigint, deadline:
         // verify exact tracked-total completeness at `toBlock`.
         d.scannedTo = snapBlock <= toBlock ? snapBlock : toBlock;
         lastSavedSnapshotBlock = snapBlock;
+        if (snapBlock > toBlock) clearableBlobEtag = null;
+      } else {
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
       }
+    } else if (snap) {
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
     }
   }
 
@@ -653,7 +710,7 @@ async function extendDiscovery(deps: LeaderboardDeps, toBlock: bigint, deadline:
   while (from <= toBlock) {
     const pastDeadline = deps.now() > deadline;
     if (!first && pastDeadline) {
-      await persistDiscoverySnapshot(deps, d);
+      if (discovery === d) await persistDiscoverySnapshot(deps, d);
       throw new LeaderboardNotReadyError("leaderboard: still indexing participants");
     }
     first = false;
@@ -679,6 +736,7 @@ async function extendDiscovery(deps: LeaderboardDeps, toBlock: bigint, deadline:
       for (const wallet of chunk.wallets) d.wallets.add(wallet);
       for (const curator of chunk.curators) d.curators.add(curator);
       d.scannedTo = waveRanges[i].to;
+      d.hydratedFromStore = true;
     }
   }
   return d;
@@ -699,8 +757,14 @@ async function checkWiring(
   blockHash?: Hex | null,
 ): Promise<{supportsBscCredits: boolean}> {
   const {client, contracts} = deps;
-  if ((await client.getChainId()) !== EXPECTED_CHAIN.id) {
-    throw new LeaderboardIntegrityError("leaderboard: the archive RPC serves another chain");
+  const rawUrl = (client.transport as unknown as {url?: unknown} | undefined)?.url;
+  const rpcUrl = typeof rawUrl === "string" ? rawUrl : "";
+  const chainCacheKey = rpcUrl ? `${EXPECTED_CHAIN.id}:${rpcUrl}` : null;
+  if (!chainCacheKey || !verifiedArchiveChainByUrl.has(chainCacheKey)) {
+    if ((await client.getChainId()) !== EXPECTED_CHAIN.id) {
+      throw new LeaderboardIntegrityError("leaderboard: the archive RPC serves another chain");
+    }
+    if (chainCacheKey) verifiedArchiveChainByUrl.add(chainCacheKey);
   }
   const cachedWiring = getVerifiedPointsModuleWiring(
     EXPECTED_CHAIN.id,
@@ -1170,8 +1234,14 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
         supportsBscCredits,
         prefetchedOwners,
       );
+      if (discovery !== d) {
+        throw new LeaderboardNotReadyError("leaderboard: the discovery was reset");
+      }
       skipSnapshotUntilVerified = false;
       await persistDiscoverySnapshot(deps, d);
+      if (discovery !== d) {
+        throw new LeaderboardNotReadyError("leaderboard: the discovery was reset");
+      }
     } catch (error) {
       if (error instanceof LeaderboardIntegrityError && discovery === d) {
         discovery = null;

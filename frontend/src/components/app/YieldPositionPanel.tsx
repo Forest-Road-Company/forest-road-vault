@@ -33,7 +33,7 @@ import {
   type ShareBasisState,
 } from "@/lib/yield";
 import {useBookEconomics} from "@/components/app/useBookEconomics";
-import {ACCOUNT_POLL} from "@/lib/polling";
+import {ACCOUNT_POLL, PROTOCOL_POLL} from "@/lib/polling";
 import {
   estimateAnnualYieldUsd,
   formatYieldPercent,
@@ -253,7 +253,7 @@ function savePersistedWalletHistory(
 export function YieldPositionPanel() {
   const {address} = useAccount();
   const publicClient = usePublicClient();
-  const {data: blockNumber} = useBlockNumber({query: POLL});
+  const {data: blockNumber} = useBlockNumber({query: {...POLL, enabled: Boolean(address)}});
   const [protocolHistory, setProtocolHistory] = useState<ProtocolHistoryState>({phase: "loading"});
   const [walletHistory, setWalletHistory] = useState<WalletHistoryState>({phase: "idle"});
   const [manualZeroScanWallet, setManualZeroScanWallet] = useState<string | null>(null);
@@ -263,7 +263,9 @@ export function YieldPositionPanel() {
   const incrementalHistoryInFlight = useRef(false);
   const historyScanEligible = useRef(false);
   const deploymentTimestampCache = useRef<bigint | null>(null);
-  const {projectedSeniorIncome, protocolFeeBps} = useBookEconomics();
+  const protocolHistoryBlockRef = useRef<bigint | undefined>(undefined);
+  const loadProtocolHistoryRef = useRef<(() => void) | null>(null);
+  const {projectedSeniorIncome, protocolFeeBps} = useBookEconomics(undefined, Boolean(address));
   const vault = CONTRACTS.sUSDfr;
   const historyChainId = EXPECTED_CHAIN.id;
 
@@ -323,13 +325,50 @@ export function YieldPositionPanel() {
 
   // Protocol-wide cumulative senior income comes from the CDN/server-cached
   // `/api/transparency/history` route instead of scanning deployment-to-tip WaterfallEngine
-  // logs in every visitor's browser.
+  // logs in every visitor's browser. Starts immediately on mount (no `blockNumber` waterfall),
+  // uses a bounded request timeout so stalled requests never wedge refreshes, retries after 30s
+  // on transient errors, and runs on PROTOCOL_POLL (300s) when idle (plus connected block updates).
   useEffect(() => {
-    if (!publicClient || blockNumber === undefined) return;
-    const client = publicClient;
-    const controller = new AbortController();
+    const HISTORY_FETCH_TIMEOUT_MS = 30_000;
+    const HISTORY_RETRY_DELAY_MS = 30_000;
+    let disposed = false;
+    let inFlight = false;
+    let pendingRefresh = false;
+    let lastFailed = false;
+    let lastAttemptAt = 0;
+    let activeController: AbortController | null = null;
+    let nextTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearNextTimer = () => {
+      if (nextTimer !== null) {
+        clearTimeout(nextTimer);
+        nextTimer = null;
+      }
+    };
+
+    const scheduleAfter = (delayMs: number) => {
+      clearNextTimer();
+      if (disposed) return;
+      nextTimer = setTimeout(() => {
+        nextTimer = null;
+        if (disposed) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        void loadProtocolHistory();
+      }, delayMs);
+    };
 
     async function loadProtocolHistory() {
+      if (disposed || inFlight) return;
+      clearNextTimer();
+      inFlight = true;
+      lastAttemptAt = Date.now();
+      const controller = new AbortController();
+      activeController = controller;
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, HISTORY_FETCH_TIMEOUT_MS);
       try {
         const response = await fetch("/api/transparency/history", {
           headers: {accept: "application/json"},
@@ -337,7 +376,7 @@ export function YieldPositionPanel() {
         });
         if (!response.ok) throw new Error(`history endpoint returned ${response.status}`);
         const parsed = parseTransparencyHistoryResponse(await response.json());
-        if (controller.signal.aborted) return;
+        if (disposed) return;
         let observedSeconds: bigint;
         if (
           parsed.deploymentTimestamp !== undefined &&
@@ -349,6 +388,9 @@ export function YieldPositionPanel() {
               ? parsed.asOfTimestamp - parsed.deploymentTimestamp
               : 0n;
         } else {
+          if (controller.signal.aborted) throw new Error("history fetch timed out");
+          if (!publicClient) throw new Error("public client unavailable for timestamp fallback");
+          const client = publicClient;
           const [startTimestamp, endBlock] = await Promise.all([
             parsed.deploymentTimestamp !== undefined
               ? Promise.resolve(parsed.deploymentTimestamp)
@@ -364,10 +406,11 @@ export function YieldPositionPanel() {
                   .getBlock({blockNumber: parsed.asOfBlock})
                   .catch(() => client.getBlock({blockTag: "latest"})),
           ]);
-          if (controller.signal.aborted) return;
+          if (disposed) return;
           observedSeconds =
             endBlock.timestamp > startTimestamp ? endBlock.timestamp - startTimestamp : 0n;
         }
+        lastFailed = false;
         setProtocolHistory({
           phase: "ready",
           deliveredSeniorIncome: parsed.seniorIncomeBreakdown.totalDelivered,
@@ -376,16 +419,72 @@ export function YieldPositionPanel() {
           observedSeconds,
         });
       } catch {
-        if (controller.signal.aborted) return;
+        if (disposed || (!timedOut && controller.signal.aborted)) return;
+        lastFailed = true;
         setProtocolHistory((prev) => (prev.phase === "ready" ? prev : {phase: "error"}));
+      } finally {
+        clearTimeout(timeoutId);
+        inFlight = false;
+        if (activeController === controller) activeController = null;
+        if (!disposed) {
+          if (pendingRefresh) {
+            pendingRefresh = false;
+            void loadProtocolHistory();
+          } else {
+            scheduleAfter(lastFailed ? HISTORY_RETRY_DELAY_MS : PROTOCOL_POLL.refetchInterval);
+          }
+        }
       }
     }
 
-    void loadProtocolHistory();
-    return () => {
-      controller.abort();
+    loadProtocolHistoryRef.current = () => {
+      if (disposed) return;
+      if (inFlight) {
+        pendingRefresh = true;
+        return;
+      }
+      void loadProtocolHistory();
     };
-  }, [blockNumber, publicClient]);
+    void loadProtocolHistory();
+    const onVisibilityChange = () => {
+      if (disposed || typeof document === "undefined" || document.visibilityState !== "visible") return;
+      const interval = lastFailed ? HISTORY_RETRY_DELAY_MS : PROTOCOL_POLL.refetchInterval;
+      const elapsed = Date.now() - lastAttemptAt;
+      if (elapsed < 0 || elapsed >= interval) {
+        if (inFlight) {
+          pendingRefresh = true;
+        } else {
+          void loadProtocolHistory();
+        }
+      } else if (!inFlight && nextTimer === null) {
+        scheduleAfter(interval - elapsed);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      disposed = true;
+      loadProtocolHistoryRef.current = null;
+      clearNextTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      activeController?.abort();
+    };
+  }, [publicClient]);
+
+  // When a connected wallet's block number advances from one known block to a newer block,
+  // refresh `/api/transparency/history` (CDN-cached) without triggering a duplicate fetch when
+  // `blockNumber` first hydrates from `undefined`.
+  useEffect(() => {
+    if (blockNumber === undefined) return;
+    const prev = protocolHistoryBlockRef.current;
+    protocolHistoryBlockRef.current = blockNumber;
+    if (prev !== undefined && blockNumber !== prev) {
+      loadProtocolHistoryRef.current?.();
+    }
+  }, [blockNumber]);
 
   const readWalletBasisEvents = useCallback(
     async (fromBlock: bigint, toBlock: bigint): Promise<ShareBasisEvent[]> => {

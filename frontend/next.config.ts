@@ -565,6 +565,11 @@ export default function createNextConfig(phase: string): NextConfig {
           destination: "/sectors",
           permanent: true,
         },
+        {
+          source: "/status",
+          destination: "/docs/status",
+          permanent: true,
+        },
       ];
     },
     async headers() {

@@ -251,4 +251,182 @@ describe("Vercel Blob CAS conflict recovery across all three snapshot stores", (
     expect(putBlobMock.mock.calls[0]?.[0]).toMatch(/^transparency-history\/chain-\d+-finalized-v2\.json$/);
     expect(putBlobMock.mock.calls[1]?.[0]).toMatch(/^transparency-history\/chain-\d+-finalized-v2\.json$/);
   });
+
+  it("ownership & fail-closed CAS: never adopts ETag on corrupt/stream-error/oversized remote Blob and never deletes sibling-owned Blob on clear()", async () => {
+    const morphoStore = blobMorphoHistoryStore()!;
+    const leaderboardStore = blobDiscoverySnapshotStore()!;
+    const transparencyStore = blobTransparencySnapshotStore();
+    const morphoKey = "market:100:oracle:pts:100";
+    const lbKey = "u:s:p:c:100";
+    const thKey = "chain-1:v:r:c:f:w";
+    const emptyEvents = {
+      originated: [],
+      funded: [],
+      losses: [],
+      originationFees: [],
+      distributions: [],
+      performanceFees: [],
+      managementFees: [],
+    };
+
+    // 1) Corrupt/wrong-key load() must NOT poison ETag or allow clear() to delete the remote Blob.
+    getBlobMock.mockResolvedValueOnce(blobResponse({version: 1, key: "other-key", epochsScannedTo: "10", scannedTo: "10"}, "E-WRONG"));
+    expect(await morphoStore.load(morphoKey)).toBeNull();
+    await morphoStore.clear?.();
+    expect(delBlobMock).not.toHaveBeenCalled();
+
+    // 2) On 412 conflict where remote stream errors, fail closed without adopting ETag or overwriting.
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    const brokenStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("stream timeout"));
+      },
+    });
+    getBlobMock.mockResolvedValueOnce({statusCode: 200, stream: brokenStream, blob: {etag: "E-UNREAD"}});
+    expect(
+      await morphoStore.save(morphoKey, {
+        epochsScannedTo: 250n,
+        epochs: [],
+        scannedTo: 250n,
+        events: [],
+        owners: [],
+        balances: [],
+      }),
+    ).toBe(false);
+    expect(putBlobMock).toHaveBeenCalledTimes(1);
+    await morphoStore.clear?.();
+    expect(delBlobMock).not.toHaveBeenCalled();
+
+    // 3) On 412 conflict where remote is unknown schema version (v2), fail closed without overwriting.
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(blobResponse({version: 2, key: lbKey, scannedTo: "999", wallets: [], curators: []}, "E-V2"));
+    expect(await leaderboardStore.save({version: 1, key: lbKey, scannedTo: "200", wallets: [], curators: []})).toBe(false);
+    expect(putBlobMock).toHaveBeenCalledTimes(2);
+
+    // 4) On 412 conflict where sibling is ahead, adopt ETag for later writes ONLY, never for clear().
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(
+      blobResponse(
+        {version: 1, key: morphoKey, epochsScannedTo: "400", epochs: [], scannedTo: "400", events: [], owners: [], balances: []},
+        "E-SIBLING",
+      ),
+    );
+    expect(
+      await morphoStore.save(morphoKey, {
+        epochsScannedTo: 300n,
+        epochs: [],
+        scannedTo: 300n,
+        events: [],
+        owners: [],
+        balances: [],
+      }),
+    ).toBe(true);
+    await morphoStore.clear?.();
+    expect(delBlobMock).not.toHaveBeenCalled();
+
+    // 5) Same sibling clear() protection + different-key v1 upgrade recovery on transparencyHistory.
+    if (transparencyStore) {
+      putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+      getBlobMock.mockResolvedValueOnce(blobResponse({version: 1, key: thKey, finalizedBlock: "2000", events: emptyEvents}, "E-TH-SIB"));
+      expect(await transparencyStore.save(thKey, {finalizedBlock: 1500n, events: emptyEvents})).toBe(true);
+      await transparencyStore.clear?.();
+      expect(delBlobMock).not.toHaveBeenCalled();
+
+      // Different v1 deployment key heals cleanly via CAS ifMatch.
+      putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError()).mockResolvedValueOnce({etag: "E-TH-NEW"});
+      getBlobMock.mockResolvedValueOnce(blobResponse({version: 1, key: "old-deployment-key", finalizedBlock: "9999", events: emptyEvents}, "E-TH-OLD"));
+      expect(await transparencyStore.save(thKey, {finalizedBlock: 1600n, events: emptyEvents})).toBe(true);
+      expect(putBlobMock.mock.calls.at(-1)?.[2]).toMatchObject({allowOverwrite: true, ifMatch: "E-TH-OLD"});
+    }
+  });
+
+  it("H-1 / M-2 / M-3: clear() resets observedBlobEtag when sibling-owned, rejects corrupt same-key or malformed different-key on 412, and clears stale ETags on failed 412", async () => {
+    const morphoStore = blobMorphoHistoryStore()!;
+    const morphoKey = "market:100:oracle:pts:100";
+
+    // H-1: Observe sibling-ahead Blob E-SIB (observedBlobEtag = "E-SIB", clearableBlobEtag = null).
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(
+      blobResponse(
+        {version: 1, key: morphoKey, epochsScannedTo: "400", epochs: [], scannedTo: "400", events: [], owners: [], balances: []},
+        "E-SIB",
+      ),
+    );
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 300n, epochs: [], scannedTo: 300n, events: [], owners: [], balances: []}),
+    ).toBe(true);
+    // Integrity reset invokes clear(): must NOT delete sibling Blob AND MUST drop observedBlobEtag so next save uses allowOverwrite: false!
+    await morphoStore.clear?.();
+    expect(delBlobMock).not.toHaveBeenCalled();
+
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(
+      blobResponse(
+        {version: 1, key: morphoKey, epochsScannedTo: "400", epochs: [], scannedTo: "400", events: [], owners: [], balances: []},
+        "E-SIB",
+      ),
+    );
+    await morphoStore.save(morphoKey, {epochsScannedTo: 100n, epochs: [], scannedTo: 0n, events: [], owners: [], balances: []});
+    // The initial put after clear() MUST use allowOverwrite: false (never ifMatch: "E-SIB").
+    expect(putBlobMock.mock.calls[1]?.[2]).toMatchObject({allowOverwrite: false});
+
+    // M-2: Malformed different-key JSON or corrupt same-key v1 body on 412 MUST fail closed without overwriting or adopting ETag.
+    resetMorphoPointsCache();
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(blobResponse({version: 1, key: "other", scannedTo: "bad"}, "E-BAD-DIFF"));
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 200n, epochs: [], scannedTo: 200n, events: [], owners: [], balances: []}),
+    ).toBe(false);
+    expect(putBlobMock).toHaveBeenCalledTimes(3);
+
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(
+      blobResponse(
+        {version: 1, key: morphoKey, epochsScannedTo: "999999", epochs: [], scannedTo: "999999", events: "corrupt", owners: [], balances: []},
+        "E-CORRUPT-SAME",
+      ),
+    );
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 210n, epochs: [], scannedTo: 210n, events: [], owners: [], balances: []}),
+    ).toBe(false);
+
+    // M-3: Failed 412 conflict clears previously owned ETag so a subsequent clear() does NOT delete with a dead ETag.
+    resetMorphoPointsCache();
+    putBlobMock.mockResolvedValueOnce({etag: "E-OWNED"});
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 100n, epochs: [], scannedTo: 100n, events: [], owners: [], balances: []}),
+    ).toBe(true);
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce({statusCode: 500, stream: null, blob: {etag: ""}});
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 120n, epochs: [], scannedTo: 120n, events: [], owners: [], balances: []}),
+    ).toBe(false);
+    await morphoStore.clear?.();
+    expect(delBlobMock).not.toHaveBeenCalled();
+
+    // R2-L2: Non-monotonic epoch start or event timestamp fails closed as invalid on 412 conflict.
+    resetMorphoPointsCache();
+    putBlobMock.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    getBlobMock.mockResolvedValueOnce(
+      blobResponse(
+        {
+          version: 1,
+          key: morphoKey,
+          epochsScannedTo: "999",
+          epochs: [
+            {start: "2000", ratePerUnitDay: "1"},
+            {start: "1000", ratePerUnitDay: "1"},
+          ],
+          scannedTo: "999",
+          events: [],
+          owners: [],
+          balances: [],
+        },
+        "E-BAD-EPOCH-ORDER",
+      ),
+    );
+    expect(
+      await morphoStore.save(morphoKey, {epochsScannedTo: 200n, epochs: [], scannedTo: 200n, events: [], owners: [], balances: []}),
+    ).toBe(false);
+  });
 });

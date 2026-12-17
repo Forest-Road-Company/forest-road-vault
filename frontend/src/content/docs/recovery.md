@@ -60,7 +60,7 @@ the current on-chain preview, not a guaranteed future quote.
 
 ## A later payment is possible, not promised
 
-If actual recovery is better than the assessment used for an earlier fill, governance may fund a
+If actual recovery is better than the zero-recovery mark used for an earlier queued fill, governance may fund a
 separate USDfr top-up distribution for affected request IDs. The distributor cannot mint USDfr or
 withdraw assets from sUSDfr; each round must be fully funded before it is published.
 

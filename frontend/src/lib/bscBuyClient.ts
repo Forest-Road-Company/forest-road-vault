@@ -33,9 +33,30 @@ export function bscReadClient(signal?:AbortSignal){
   }},{retryCount:0})});
 }
 
+const BSC_READ_CHAIN_CACHE_TTL_MS=5*60_000;
+let verifiedBscReadChain:{chainId:number;verifiedAt:number;expiresAt:number}|null=null;
+
+/** Test helper: clears module-level verified BSC read chain cache. */
+export function resetBscBuyClientCacheForTests():void{
+  verifiedBscReadChain=null;
+}
+
 export async function readBscTokenBalance(account:Address,asset:keyof typeof BSC_ASSETS,signal?:AbortSignal):Promise<bigint>{
   const network=getBridgeNetwork(),client=bscReadClient(signal),token=sourceAsset(asset);
-  if(await client.getChainId()!==network.bscChainId)throw new Error("The source balance provider returned the wrong network.");
+  const now=Date.now();
+  if(
+    !verifiedBscReadChain ||
+    verifiedBscReadChain.chainId!==network.bscChainId ||
+    now<verifiedBscReadChain.verifiedAt ||
+    now>=verifiedBscReadChain.expiresAt
+  ){
+    const actual=await client.getChainId();
+    if(actual!==network.bscChainId){
+      verifiedBscReadChain=null;
+      throw new Error("The source balance provider returned the wrong network.");
+    }
+    verifiedBscReadChain={chainId:network.bscChainId,verifiedAt:now,expiresAt:now+BSC_READ_CHAIN_CACHE_TTL_MS};
+  }
   return client.readContract({address:token.token,abi:BRIDGE_VIEW_ABI,functionName:"balanceOf",args:[account]});
 }
 

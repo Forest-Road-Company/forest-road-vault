@@ -168,7 +168,7 @@ export default function CuratorsPage() {
                 <code className="font-mono text-[13px]">curatorMult</code>) and fixed constants
                 (sUSDfr 1× relative weight and the 365-day maturity ramp) are enforced by the on-chain
                 PointsModule, described on the{" "}
-                <Link href="/points" className="text-accent underline-offset-4 hover:underline">
+                <Link href="/points" prefetch={false} className="text-accent underline-offset-4 hover:underline">
                   Points
                 </Link>{" "}
                 page. Positions subscribed through the Solana vault will be scored by the same

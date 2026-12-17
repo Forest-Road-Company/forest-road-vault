@@ -186,7 +186,11 @@ const SECTIONS = [
     ),
   },
 ].filter((section) => section.names.length > 0);
-const COUNT = SECTIONS.reduce((total, section) => total + section.names.length, 0);
+const MAINNET_EXTRA_PROTOCOL_CONTRACTS =
+  IS_MAINNET && SECTIONS.some((section) => section.title === "Loans") ? 1 : 0;
+const COUNT =
+  SECTIONS.reduce((total, section) => total + section.names.length, 0) +
+  MAINNET_EXTRA_PROTOCOL_CONTRACTS;
 
 function AddressLink({address}: {address: string}) {
   return EXPLORER_BASE_URL ? (

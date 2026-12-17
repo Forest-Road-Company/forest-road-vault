@@ -282,21 +282,40 @@ function isBlobConflict(error: unknown): boolean {
   return error instanceof Error && /already exists|precondition/i.test(error.message);
 }
 
-function parseRemoteFinalizedBlock(text: string, expectedKey: string): bigint | null {
+function parseTransparencySnapshotV1(text: string): {key: string; cursor: FinalizedCursor} | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
       parsed.version !== 1 ||
-      parsed.key !== expectedKey ||
+      typeof parsed.key !== "string" ||
+      parsed.key.length === 0 ||
       typeof parsed.finalizedBlock !== "string" ||
       !/^[1-9][0-9]*$/.test(parsed.finalizedBlock)
     ) {
       return null;
     }
-    return BigInt(parsed.finalizedBlock);
+    const events = parseBatch(parsed.events);
+    if (!events) return null;
+    return {
+      key: parsed.key,
+      cursor: {finalizedBlock: BigInt(parsed.finalizedBlock), events},
+    };
   } catch {
     return null;
   }
+}
+
+function parseRemoteFinalizedBlock(
+  text: string,
+  expectedKey: string,
+): {kind: "match"; finalizedBlock: bigint} | {kind: "different-key"} | {kind: "invalid"} {
+  const parsed = parseTransparencySnapshotV1(text);
+  if (!parsed) return {kind: "invalid"};
+  if (parsed.key !== expectedKey) return {kind: "different-key"};
+  return {kind: "match", finalizedBlock: parsed.cursor.finalizedBlock};
 }
 
 /** Private Vercel Blob store for finalized transparency history; exported for direct CAS tests. */
@@ -304,32 +323,24 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
   if (!process.env.BLOB_READ_WRITE_TOKEN || IS_LOCAL_FORK) return undefined;
   return {
     async load(expectedKey: string): Promise<FinalizedCursor | null> {
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
       try {
         const result = await getBlob(SNAPSHOT_BLOB_PATH, {
           access: "private",
           useCache: false,
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
-        if (!result) {
-          observedBlobEtag = null;
-          return null;
-        }
+        if (!result) return null;
         if (result.statusCode !== 200 || !result.stream) return null;
-        observedBlobEtag = result.blob.etag || null;
         const text = await readBoundedStreamText(result.stream, SNAPSHOT_MAX_BYTES);
         if (text === null) return null;
-        const parsed = JSON.parse(text) as Record<string, unknown>;
-        if (
-          parsed.version !== 1 ||
-          parsed.key !== expectedKey ||
-          typeof parsed.finalizedBlock !== "string" ||
-          !/^[1-9][0-9]*$/.test(parsed.finalizedBlock)
-        ) {
-          return null;
-        }
-        const events = parseBatch(parsed.events);
-        if (!events) return null;
-        return {finalizedBlock: BigInt(parsed.finalizedBlock), events};
+        const parsed = parseTransparencySnapshotV1(text);
+        if (!parsed || parsed.key !== expectedKey) return null;
+        const etag = result.blob.etag || null;
+        observedBlobEtag = etag;
+        clearableBlobEtag = etag;
+        return parsed.cursor;
       } catch (error) {
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`transparency.snapshot load failed: ${name}`);
@@ -370,10 +381,15 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
         );
       try {
         const saved = await attemptPut(observedBlobEtag);
-        observedBlobEtag = saved.etag || null;
+        const newEtag = saved.etag || null;
+        observedBlobEtag = newEtag;
+        clearableBlobEtag = newEtag;
         return true;
       } catch (error) {
         if (!isBlobConflict(error)) throw error;
+        // Clear superseded ETags immediately so any failed conflict branch leaves no stale ETag.
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
         // One bounded CAS conflict resolution: refresh ETag and compare monotonic finalizedBlock
         // so concurrent instances or post-timeout/post-clear instances never wedge permanently.
         const remote = await getBlob(SNAPSHOT_BLOB_PATH, {
@@ -382,10 +398,11 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
         if (!remote) {
-          observedBlobEtag = null;
           try {
             const retried = await attemptPut(null);
-            observedBlobEtag = retried.etag || null;
+            const newEtag = retried.etag || null;
+            observedBlobEtag = newEtag;
+            clearableBlobEtag = newEtag;
             return true;
           } catch (retryError) {
             if (isBlobConflict(retryError)) return false;
@@ -394,19 +411,31 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
         }
         if (remote.statusCode !== 200 || !remote.stream) return false;
         const freshEtag = remote.blob.etag || null;
-        observedBlobEtag = freshEtag;
-        const text = await readBoundedStreamText(remote.stream, SNAPSHOT_MAX_BYTES);
-        const remoteFinalized = text !== null ? parseRemoteFinalizedBlock(text, key) : null;
-        if (remoteFinalized !== null && remoteFinalized >= cursor.finalizedBlock) {
-          if (remoteFinalized > lastSavedFinalizedBlock) {
-            lastSavedFinalizedBlock = remoteFinalized;
+        let text: string | null;
+        try {
+          text = await readBoundedStreamText(remote.stream, SNAPSHOT_MAX_BYTES);
+        } catch {
+          // Stream timeout or fatal UTF-8 decode error: fail closed without adopting freshEtag
+          // or overwriting an unread remote Blob.
+          return false;
+        }
+        if (text === null) return false;
+        const remoteInspect = parseRemoteFinalizedBlock(text, key);
+        if (remoteInspect.kind === "invalid") return false;
+        if (remoteInspect.kind === "match" && remoteInspect.finalizedBlock >= cursor.finalizedBlock) {
+          if (remoteInspect.finalizedBlock > lastSavedFinalizedBlock) {
+            lastSavedFinalizedBlock = remoteInspect.finalizedBlock;
           }
+          observedBlobEtag = freshEtag;
+          clearableBlobEtag = null;
           return true;
         }
         if (!freshEtag) return false;
         try {
           const retried = await attemptPut(freshEtag);
-          observedBlobEtag = retried.etag || null;
+          const newEtag = retried.etag || null;
+          observedBlobEtag = newEtag;
+          clearableBlobEtag = newEtag;
           return true;
         } catch (retryError) {
           if (isBlobConflict(retryError)) return false;
@@ -415,16 +444,21 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
       }
     },
     async clear(): Promise<void> {
-      const etag = observedBlobEtag;
-      if (!etag) return;
+      const etag = clearableBlobEtag;
+      if (!etag) {
+        observedBlobEtag = null;
+        return;
+      }
       try {
         await delBlob(SNAPSHOT_BLOB_PATH, {
           ifMatch: etag,
           abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
         });
+        if (clearableBlobEtag === etag) clearableBlobEtag = null;
         if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
         if (isBlobConflict(error)) {
+          if (clearableBlobEtag === etag) clearableBlobEtag = null;
           if (observedBlobEtag === etag) observedBlobEtag = null;
           return;
         }
@@ -673,11 +707,13 @@ function defaultDeps(): TransparencyHistoryDeps {
 
 let verifiedChain = false;
 let cachedDeploymentTimestamp: bigint | null = null;
+let lastSnapshotKey = "";
 let finalizedCursor: FinalizedCursor | null = null;
 let hydratedFromStore = false;
 let skipSnapshotUntilVerified = false;
 let lastSavedFinalizedBlock = 0n;
 let observedBlobEtag: string | null = null;
+let clearableBlobEtag: string | null = null;
 let cachedAnswer: {value: TransparencyHistoryWire; expiresAt: number; staleUntil: number} | null = null;
 let answerInFlight: Promise<TransparencyHistoryWire> | null = null;
 
@@ -685,11 +721,13 @@ let answerInFlight: Promise<TransparencyHistoryWire> | null = null;
 export function resetTransparencyHistoryCacheForTests(): void {
   verifiedChain = false;
   cachedDeploymentTimestamp = null;
+  lastSnapshotKey = "";
   finalizedCursor = null;
   hydratedFromStore = false;
   skipSnapshotUntilVerified = false;
   lastSavedFinalizedBlock = 0n;
   observedBlobEtag = null;
+  clearableBlobEtag = null;
   cachedAnswer = null;
   answerInFlight = null;
 }
@@ -737,6 +775,18 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
     }
   }
 
+  if (deps.snapshotKey) {
+    if (lastSnapshotKey && lastSnapshotKey !== deps.snapshotKey) {
+      finalizedCursor = null;
+      hydratedFromStore = false;
+      skipSnapshotUntilVerified = false;
+      lastSavedFinalizedBlock = 0n;
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
+    }
+    lastSnapshotKey = deps.snapshotKey;
+  }
+
   let cursor = finalizedCursor;
   if (
     !cursor &&
@@ -746,14 +796,23 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
     deps.snapshotKey &&
     finalized >= PROTOCOL_DEPLOYMENT_BLOCK
   ) {
-    hydratedFromStore = true;
     const snap = await deps.snapshotStore.load(deps.snapshotKey);
-    if (snap && snap.finalizedBlock >= PROTOCOL_DEPLOYMENT_BLOCK) {
-      if (snap.finalizedBlock > lastSavedFinalizedBlock) {
-        lastSavedFinalizedBlock = snap.finalizedBlock;
-      }
-      if (snap.finalizedBlock <= finalized) {
-        cursor = snap;
+    if (snap) {
+      if (snap.finalizedBlock >= PROTOCOL_DEPLOYMENT_BLOCK) {
+        if (snap.finalizedBlock > lastSavedFinalizedBlock) {
+          lastSavedFinalizedBlock = snap.finalizedBlock;
+        }
+        if (snap.finalizedBlock <= finalized) {
+          cursor = snap;
+        } else {
+          // Healthy newer sibling Blob from a slightly fresher finality replica: keep observedBlobEtag
+          // for future CAS updates once we advance, never clear the sibling's untouched Blob, and
+          // leave hydratedFromStore = false until a cursor actually commits.
+          clearableBlobEtag = null;
+        }
+      } else {
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
       }
     }
   }
@@ -815,12 +874,18 @@ async function computeTransparencyHistory(deps: TransparencyHistoryDeps): Promis
     hydratedFromStore = false;
     skipSnapshotUntilVerified = true;
     lastSavedFinalizedBlock = 0n;
-    await deps.snapshotStore?.clear?.().catch(() => undefined);
+    if (cursor !== null) {
+      await deps.snapshotStore?.clear?.().catch(() => undefined);
+    } else {
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
+    }
     throw error;
   }
 
   if (cursor) {
     finalizedCursor = cursor;
+    hydratedFromStore = true;
     skipSnapshotUntilVerified = false;
     await persistTransparencySnapshot(deps, cursor);
   }

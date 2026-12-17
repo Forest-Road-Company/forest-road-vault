@@ -245,12 +245,17 @@ export function decodeCollateralLog(
   if (log.blockNumber === null || log.logIndex === null) {
     throw new MorphoPointsIntegrityError("points: pending log in history");
   }
-  const decoded = decodeEventLog({
-    abi: MORPHO_COLLATERAL_ABI,
-    topics: log.topics as [Hex, ...Hex[]],
-    data: log.data,
-    strict: true,
-  });
+  let decoded: ReturnType<typeof decodeEventLog<typeof MORPHO_COLLATERAL_ABI>>;
+  try {
+    decoded = decodeEventLog({
+      abi: MORPHO_COLLATERAL_ABI,
+      topics: log.topics as [Hex, ...Hex[]],
+      data: log.data,
+      strict: true,
+    });
+  } catch {
+    throw new MorphoPointsIntegrityError("points: malformed Morpho collateral log");
+  }
   if (decoded.args.id.toLowerCase() !== marketId.toLowerCase()) {
     throw new MorphoPointsIntegrityError("points: log from another market");
   }
@@ -358,29 +363,161 @@ function isMorphoBlobConflict(error: unknown): boolean {
   return error instanceof Error && /already exists|precondition/i.test(error.message);
 }
 
-function parseRemoteMorphoCursors(
-  text: string,
-  expectedKey: string,
-): {epochsScannedTo: bigint; scannedTo: bigint} | null {
+function validateMorphoSnapshotConsistency(
+  snap: MorphoHistorySnapshot,
+  minFromBlock?: bigint,
+): Map<string, bigint> | null {
+  for (let i = 1; i < snap.epochs.length; i += 1) {
+    if (snap.epochs[i]!.start < snap.epochs[i - 1]!.start) return null;
+  }
+  const derivedBalances = new Map<string, bigint>();
+  let prevBlock = -1n;
+  let prevLogIndex = -1;
+  let prevTimestamp = -1n;
+  for (const event of snap.events) {
+    if (minFromBlock !== undefined && event.blockNumber < minFromBlock) return null;
+    if (event.blockNumber > snap.scannedTo) return null;
+    if (event.blockNumber < prevBlock || (event.blockNumber === prevBlock && event.logIndex <= prevLogIndex)) {
+      return null;
+    }
+    if (event.timestamp < prevTimestamp) return null;
+    prevBlock = event.blockNumber;
+    prevLogIndex = event.logIndex;
+    prevTimestamp = event.timestamp;
+    const owner = event.owner.toLowerCase();
+    const current = derivedBalances.get(owner) ?? 0n;
+    const next = event.kind === "supply" ? current + event.assets : current - event.assets;
+    if (next < 0n) return null;
+    derivedBalances.set(owner, next);
+  }
+  if (derivedBalances.size !== snap.balances.length) return null;
+  const seenBalanceOwners = new Set<string>();
+  for (const [owner, bal] of snap.balances) {
+    if (seenBalanceOwners.has(owner) || derivedBalances.get(owner) !== bal) return null;
+    seenBalanceOwners.add(owner);
+  }
+  const ownerSet = new Set(snap.owners);
+  if (ownerSet.size !== snap.owners.length || ownerSet.size !== derivedBalances.size) return null;
+  for (const owner of derivedBalances.keys()) {
+    if (!ownerSet.has(owner)) return null;
+  }
+  return derivedBalances;
+}
+
+function parseMorphoSnapshotV1(text: string): {key: string; snapshot: MorphoHistorySnapshot} | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
       parsed.version !== 1 ||
-      parsed.key !== expectedKey ||
+      typeof parsed.key !== "string" ||
+      parsed.key.length === 0 ||
       typeof parsed.epochsScannedTo !== "string" ||
       !UINT_STR.test(parsed.epochsScannedTo) ||
       typeof parsed.scannedTo !== "string" ||
-      !UINT_STR.test(parsed.scannedTo)
+      !UINT_STR.test(parsed.scannedTo) ||
+      !Array.isArray(parsed.epochs) ||
+      parsed.epochs.length > MORPHO_SNAPSHOT_MAX_EPOCHS ||
+      !Array.isArray(parsed.events) ||
+      parsed.events.length > MORPHO_SNAPSHOT_MAX_EVENTS ||
+      !Array.isArray(parsed.owners) ||
+      parsed.owners.length > MORPHO_SNAPSHOT_MAX_OWNERS ||
+      !Array.isArray(parsed.balances) ||
+      parsed.balances.length > MORPHO_SNAPSHOT_MAX_OWNERS
     ) {
       return null;
     }
-    return {
+    const epochs: RateEpoch[] = [];
+    for (const rawEpoch of parsed.epochs) {
+      if (!rawEpoch || typeof rawEpoch !== "object" || Array.isArray(rawEpoch)) return null;
+      const e = rawEpoch as Record<string, unknown>;
+      if (
+        typeof e.start !== "string" ||
+        !UINT_STR.test(e.start) ||
+        typeof e.ratePerUnitDay !== "string" ||
+        !UINT_STR.test(e.ratePerUnitDay)
+      ) {
+        return null;
+      }
+      epochs.push({start: BigInt(e.start), ratePerUnitDay: BigInt(e.ratePerUnitDay)});
+    }
+    const events: CollateralEvent[] = [];
+    for (const rawEvent of parsed.events) {
+      if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return null;
+      const ev = rawEvent as Record<string, unknown>;
+      if (
+        (ev.kind !== "supply" && ev.kind !== "withdraw" && ev.kind !== "liquidate") ||
+        typeof ev.blockNumber !== "string" ||
+        !UINT_STR.test(ev.blockNumber) ||
+        typeof ev.logIndex !== "number" ||
+        !Number.isSafeInteger(ev.logIndex) ||
+        ev.logIndex < 0 ||
+        typeof ev.timestamp !== "string" ||
+        !UINT_STR.test(ev.timestamp) ||
+        typeof ev.owner !== "string" ||
+        !isAddress(ev.owner) ||
+        typeof ev.assets !== "string" ||
+        !UINT_STR.test(ev.assets)
+      ) {
+        return null;
+      }
+      events.push({
+        kind: ev.kind,
+        blockNumber: BigInt(ev.blockNumber),
+        logIndex: ev.logIndex,
+        timestamp: BigInt(ev.timestamp),
+        owner: getAddress(ev.owner),
+        assets: BigInt(ev.assets),
+      });
+    }
+    const owners: string[] = [];
+    for (const owner of parsed.owners) {
+      if (typeof owner !== "string" || !LOWER_ADDR.test(owner)) return null;
+      owners.push(owner);
+    }
+    const balances: Array<[string, bigint]> = [];
+    for (const entry of parsed.balances) {
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        typeof entry[0] !== "string" ||
+        !LOWER_ADDR.test(entry[0]) ||
+        typeof entry[1] !== "string" ||
+        !UINT_STR.test(entry[1])
+      ) {
+        return null;
+      }
+      balances.push([entry[0], BigInt(entry[1])]);
+    }
+    const snapshot: MorphoHistorySnapshot = {
       epochsScannedTo: BigInt(parsed.epochsScannedTo),
+      epochs,
       scannedTo: BigInt(parsed.scannedTo),
+      events,
+      owners,
+      balances,
     };
+    if (!validateMorphoSnapshotConsistency(snapshot)) return null;
+    return {key: parsed.key, snapshot};
   } catch {
     return null;
   }
+}
+
+function parseRemoteMorphoCursors(
+  text: string,
+  expectedKey: string,
+): {kind: "match"; epochsScannedTo: bigint; scannedTo: bigint} | {kind: "different-key"} | {kind: "invalid"} {
+  const parsed = parseMorphoSnapshotV1(text);
+  if (!parsed) return {kind: "invalid"};
+  if (parsed.key !== expectedKey) return {kind: "different-key"};
+  return {
+    kind: "match",
+    epochsScannedTo: parsed.snapshot.epochsScannedTo,
+    scannedTo: parsed.snapshot.scannedTo,
+  };
 }
 
 /** Private Vercel Blob store for Morpho history snapshots; exported for direct CAS tests. */
@@ -388,109 +525,24 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
   if (!process.env.BLOB_READ_WRITE_TOKEN) return undefined;
   return {
     async load(expectedKey: string): Promise<MorphoHistorySnapshot | null> {
+      observedBlobEtag = null;
+      clearableBlobEtag = null;
       try {
         const result = await getBlob(MORPHO_SNAPSHOT_BLOB_PATH, {
           access: "private",
           useCache: false,
           abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS),
         });
-        if (!result) {
-          observedBlobEtag = null;
-          return null;
-        }
+        if (!result) return null;
         if (result.statusCode !== 200 || !result.stream) return null;
-        observedBlobEtag = result.blob.etag || null;
         const text = await readBoundedBlobText(result.stream, MORPHO_SNAPSHOT_MAX_BYTES);
         if (text === null) return null;
-        const parsed = JSON.parse(text) as Record<string, unknown>;
-        if (
-          parsed.version !== 1 ||
-          parsed.key !== expectedKey ||
-          typeof parsed.epochsScannedTo !== "string" ||
-          !UINT_STR.test(parsed.epochsScannedTo) ||
-          typeof parsed.scannedTo !== "string" ||
-          !UINT_STR.test(parsed.scannedTo) ||
-          !Array.isArray(parsed.epochs) ||
-          parsed.epochs.length > MORPHO_SNAPSHOT_MAX_EPOCHS ||
-          !Array.isArray(parsed.events) ||
-          parsed.events.length > MORPHO_SNAPSHOT_MAX_EVENTS ||
-          !Array.isArray(parsed.owners) ||
-          parsed.owners.length > MORPHO_SNAPSHOT_MAX_OWNERS ||
-          !Array.isArray(parsed.balances) ||
-          parsed.balances.length > MORPHO_SNAPSHOT_MAX_OWNERS
-        ) {
-          return null;
-        }
-        const epochs: RateEpoch[] = [];
-        for (const rawEpoch of parsed.epochs) {
-          if (!rawEpoch || typeof rawEpoch !== "object" || Array.isArray(rawEpoch)) return null;
-          const e = rawEpoch as Record<string, unknown>;
-          if (
-            typeof e.start !== "string" ||
-            !UINT_STR.test(e.start) ||
-            typeof e.ratePerUnitDay !== "string" ||
-            !UINT_STR.test(e.ratePerUnitDay)
-          ) {
-            return null;
-          }
-          epochs.push({start: BigInt(e.start), ratePerUnitDay: BigInt(e.ratePerUnitDay)});
-        }
-        const events: CollateralEvent[] = [];
-        for (const rawEvent of parsed.events) {
-          if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return null;
-          const ev = rawEvent as Record<string, unknown>;
-          if (
-            (ev.kind !== "supply" && ev.kind !== "withdraw" && ev.kind !== "liquidate") ||
-            typeof ev.blockNumber !== "string" ||
-            !UINT_STR.test(ev.blockNumber) ||
-            typeof ev.logIndex !== "number" ||
-            !Number.isSafeInteger(ev.logIndex) ||
-            ev.logIndex < 0 ||
-            typeof ev.timestamp !== "string" ||
-            !UINT_STR.test(ev.timestamp) ||
-            typeof ev.owner !== "string" ||
-            !isAddress(ev.owner) ||
-            typeof ev.assets !== "string" ||
-            !UINT_STR.test(ev.assets)
-          ) {
-            return null;
-          }
-          events.push({
-            kind: ev.kind,
-            blockNumber: BigInt(ev.blockNumber),
-            logIndex: ev.logIndex,
-            timestamp: BigInt(ev.timestamp),
-            owner: getAddress(ev.owner),
-            assets: BigInt(ev.assets),
-          });
-        }
-        const owners: string[] = [];
-        for (const owner of parsed.owners) {
-          if (typeof owner !== "string" || !LOWER_ADDR.test(owner)) return null;
-          owners.push(owner);
-        }
-        const balances: Array<[string, bigint]> = [];
-        for (const entry of parsed.balances) {
-          if (
-            !Array.isArray(entry) ||
-            entry.length !== 2 ||
-            typeof entry[0] !== "string" ||
-            !LOWER_ADDR.test(entry[0]) ||
-            typeof entry[1] !== "string" ||
-            !UINT_STR.test(entry[1])
-          ) {
-            return null;
-          }
-          balances.push([entry[0], BigInt(entry[1])]);
-        }
-        return {
-          epochsScannedTo: BigInt(parsed.epochsScannedTo),
-          epochs,
-          scannedTo: BigInt(parsed.scannedTo),
-          events,
-          owners,
-          balances,
-        };
+        const parsed = parseMorphoSnapshotV1(text);
+        if (!parsed || parsed.key !== expectedKey) return null;
+        const etag = result.blob.etag || null;
+        observedBlobEtag = etag;
+        clearableBlobEtag = etag;
+        return parsed.snapshot;
       } catch (error) {
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`morpho.snapshot load failed: ${name}`);
@@ -545,10 +597,15 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
         );
       try {
         const saved = await attemptPut(observedBlobEtag);
-        observedBlobEtag = saved.etag || null;
+        const newEtag = saved.etag || null;
+        observedBlobEtag = newEtag;
+        clearableBlobEtag = newEtag;
         return true;
       } catch (error) {
         if (!isMorphoBlobConflict(error)) throw error;
+        // Clear superseded ETags immediately so any failed conflict branch leaves no stale ETag.
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
         // One bounded CAS conflict resolution: refresh ETag and compare monotonic cursors so a
         // warm instance never wedges after another lambda updates, creates, or clears the Blob.
         const remote = await getBlob(MORPHO_SNAPSHOT_BLOB_PATH, {
@@ -557,10 +614,11 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
           abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS),
         });
         if (!remote) {
-          observedBlobEtag = null;
           try {
             const retried = await attemptPut(null);
-            observedBlobEtag = retried.etag || null;
+            const newEtag = retried.etag || null;
+            observedBlobEtag = newEtag;
+            clearableBlobEtag = newEtag;
             return true;
           } catch (retryError) {
             if (isMorphoBlobConflict(retryError)) return false;
@@ -569,33 +627,47 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
         }
         if (remote.statusCode !== 200 || !remote.stream) return false;
         const freshEtag = remote.blob.etag || null;
-        observedBlobEtag = freshEtag;
-        const text = await readBoundedBlobText(remote.stream, MORPHO_SNAPSHOT_MAX_BYTES);
-        const remoteCursors = text !== null ? parseRemoteMorphoCursors(text, key) : null;
-        if (remoteCursors) {
-          if (remoteCursors.epochsScannedTo > observedRemoteEpochsTo) {
-            observedRemoteEpochsTo = remoteCursors.epochsScannedTo;
+        let text: string | null;
+        try {
+          text = await readBoundedBlobText(remote.stream, MORPHO_SNAPSHOT_MAX_BYTES);
+        } catch {
+          // Stream timeout or fatal UTF-8 decode error: fail closed without adopting freshEtag
+          // or overwriting an unread remote Blob.
+          return false;
+        }
+        if (text === null) return false;
+        const remoteInspect = parseRemoteMorphoCursors(text, key);
+        if (remoteInspect.kind === "invalid") return false;
+        if (remoteInspect.kind === "match") {
+          if (remoteInspect.epochsScannedTo > observedRemoteEpochsTo) {
+            observedRemoteEpochsTo = remoteInspect.epochsScannedTo;
           }
-          if (remoteCursors.scannedTo > observedRemoteScannedTo) {
-            observedRemoteScannedTo = remoteCursors.scannedTo;
+          if (remoteInspect.scannedTo > observedRemoteScannedTo) {
+            observedRemoteScannedTo = remoteInspect.scannedTo;
           }
           if (
-            remoteCursors.epochsScannedTo >= snapshot.epochsScannedTo &&
-            remoteCursors.scannedTo >= snapshot.scannedTo
+            remoteInspect.epochsScannedTo >= snapshot.epochsScannedTo &&
+            remoteInspect.scannedTo >= snapshot.scannedTo
           ) {
+            observedBlobEtag = freshEtag;
+            clearableBlobEtag = null;
             return true;
           }
           if (
-            snapshot.epochsScannedTo < remoteCursors.epochsScannedTo ||
-            snapshot.scannedTo < remoteCursors.scannedTo
+            snapshot.epochsScannedTo < remoteInspect.epochsScannedTo ||
+            snapshot.scannedTo < remoteInspect.scannedTo
           ) {
+            observedBlobEtag = freshEtag;
+            clearableBlobEtag = null;
             return false;
           }
         }
         if (!freshEtag) return false;
         try {
           const retried = await attemptPut(freshEtag);
-          observedBlobEtag = retried.etag || null;
+          const newEtag = retried.etag || null;
+          observedBlobEtag = newEtag;
+          clearableBlobEtag = newEtag;
           return true;
         } catch (retryError) {
           if (isMorphoBlobConflict(retryError)) return false;
@@ -604,16 +676,21 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
       }
     },
     async clear(): Promise<void> {
-      const etag = observedBlobEtag;
-      if (!etag) return;
+      const etag = clearableBlobEtag;
+      if (!etag) {
+        observedBlobEtag = null;
+        return;
+      }
       try {
         await delBlob(MORPHO_SNAPSHOT_BLOB_PATH, {
           ifMatch: etag,
           abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS),
         });
+        if (clearableBlobEtag === etag) clearableBlobEtag = null;
         if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
         if (isMorphoBlobConflict(error)) {
+          if (clearableBlobEtag === etag) clearableBlobEtag = null;
           if (observedBlobEtag === etag) observedBlobEtag = null;
           return;
         }
@@ -625,10 +702,12 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
 }
 
 let history: History | null = null;
+let lastHistoryKey = "";
 let rebuildAfter = 0;
 let skipHistorySnapshotUntilVerified = false;
 let lastSavedHistoryCursor = "";
 let observedBlobEtag: string | null = null;
+let clearableBlobEtag: string | null = null;
 let observedRemoteEpochsTo = 0n;
 let observedRemoteScannedTo = 0n;
 let queue: Promise<unknown> = Promise.resolve();
@@ -640,10 +719,12 @@ const walletAnswerInFlight = new Map<string, Promise<MorphoPointsWire>>();
 /** Clears the per-instance cache. Tests only. */
 export function resetMorphoPointsCache(): void {
   history = null;
+  lastHistoryKey = "";
   rebuildAfter = 0;
   skipHistorySnapshotUntilVerified = false;
   lastSavedHistoryCursor = "";
   observedBlobEtag = null;
+  clearableBlobEtag = null;
   observedRemoteEpochsTo = 0n;
   observedRemoteScannedTo = 0n;
   queue = Promise.resolve();
@@ -677,6 +758,7 @@ async function persistHistorySnapshot(deps: MorphoPointsDeps, h: History): Promi
       }
       h.epochsVerifiedTo = h.epochsScannedTo;
     }
+    if (history !== h) return;
     const saved = await deps.snapshotStore.save(h.key, {
       epochsScannedTo: h.epochsScannedTo,
       epochs: [...h.epochs],
@@ -685,6 +767,12 @@ async function persistHistorySnapshot(deps: MorphoPointsDeps, h: History): Promi
       owners: [...h.owners],
       balances: [...h.balances.entries()],
     });
+    if (history !== h) {
+      if (saved !== false) {
+        await deps.snapshotStore.clear?.().catch(() => undefined);
+      }
+      return;
+    }
     if (saved === false) return;
     lastSavedHistoryCursor = cursor;
     if (h.epochsScannedTo > observedRemoteEpochsTo) observedRemoteEpochsTo = h.epochsScannedTo;
@@ -696,8 +784,8 @@ async function persistHistorySnapshot(deps: MorphoPointsDeps, h: History): Promi
 }
 
 /** Drops `h` after an integrity failure, unless a newer history has already replaced it. */
-function dropHistory(deps: MorphoPointsDeps, h: History): void {
-  if (history !== h) return;
+function dropHistory(deps: MorphoPointsDeps, h: History): boolean {
+  if (history !== h) return false;
   history = null;
   skipHistorySnapshotUntilVerified = true;
   lastSavedHistoryCursor = "";
@@ -706,6 +794,7 @@ function dropHistory(deps: MorphoPointsDeps, h: History): void {
   blockHeaderCache.clear();
   walletAnswerCache.clear();
   rebuildAfter = deps.now() + REBUILD_BACKOFF_MS;
+  return true;
 }
 
 function historyFor(deps: MorphoPointsDeps): History {
@@ -720,6 +809,15 @@ function historyFor(deps: MorphoPointsDeps): History {
   if (deps.now() < rebuildAfter) {
     throw new MorphoPointsNotReadyError("points: rebuilding history after an integrity failure");
   }
+  if (lastHistoryKey && lastHistoryKey !== key) {
+    observedBlobEtag = null;
+    clearableBlobEtag = null;
+    observedRemoteEpochsTo = 0n;
+    observedRemoteScannedTo = 0n;
+    lastSavedHistoryCursor = "";
+    skipHistorySnapshotUntilVerified = false;
+  }
+  lastHistoryKey = key;
   history = {
     key,
     verified: false,
@@ -746,10 +844,13 @@ function answerTooLarge(error: unknown): boolean {
 }
 
 function logMatchesTopics(log: RawLog, topics: (Hex | Hex[] | null)[]): boolean {
+  if (!log || typeof log !== "object" || !Array.isArray(log.topics)) return false;
   for (let i = 0; i < topics.length; i += 1) {
     const expected = topics[i];
     if (expected === null || expected === undefined) continue;
-    const actual = log.topics?.[i]?.toLowerCase();
+    const raw = log.topics[i];
+    if (typeof raw !== "string") return false;
+    const actual = raw.toLowerCase();
     if (!actual) return false;
     if (Array.isArray(expected)) {
       if (!expected.some((candidate) => candidate.toLowerCase() === actual)) return false;
@@ -784,10 +885,13 @@ async function blockLogs(
       throw new MorphoPointsIntegrityError("points: a receipt carries no log list");
     }
     for (const log of receipt.logs) {
-      if (log.removed || BigInt(log.blockNumber) !== block) {
+      if (!log || typeof log !== "object") {
+        throw new MorphoPointsIntegrityError("points: malformed receipt log entry");
+      }
+      if (log.removed || parseLogHexBigInt(log.blockNumber, "blockNumber") !== block) {
         throw new MorphoPointsIntegrityError("points: a receipt log is not from the requested block");
       }
-      if (log.address?.toLowerCase() === targetAddress && logMatchesTopics(log, topics)) {
+      if (typeof log.address === "string" && log.address.toLowerCase() === targetAddress && logMatchesTopics(log, topics)) {
         out.push(log);
       }
     }
@@ -845,8 +949,18 @@ async function getLogs(
     throw new MorphoPointsIntegrityError("points: the RPC's log answer is not a list");
   }
   for (const log of logs) {
+    if (!log || typeof log !== "object") {
+      throw new MorphoPointsIntegrityError("points: the RPC returned a malformed log entry");
+    }
     const n = parseLogHexBigInt(log.blockNumber, "blockNumber");
-    if (log.removed || n < from || n > to || log.address?.toLowerCase() !== address.toLowerCase()) {
+    if (
+      log.removed ||
+      n < from ||
+      n > to ||
+      typeof log.address !== "string" ||
+      log.address.toLowerCase() !== address.toLowerCase() ||
+      !logMatchesTopics(log, topics)
+    ) {
       throw new MorphoPointsIntegrityError("points: the RPC returned a log outside the requested filter");
     }
   }
@@ -871,7 +985,9 @@ async function headers(
     const slice = missing.slice(i, i + HEADER_CONCURRENCY);
     const blocks = await Promise.all(slice.map((blockNumber) => deps.client.getBlock({blockNumber})));
     blocks.forEach((block, j) => {
-      if (block.hash === null) throw new MorphoPointsIntegrityError("points: a pending block in history");
+      if (!block || typeof block.hash !== "string") {
+        throw new MorphoPointsIntegrityError("points: a pending block in history");
+      }
       const entry = {hash: block.hash, timestamp: block.timestamp};
       out.set(slice[j], entry);
       if (useCache) {
@@ -887,8 +1003,12 @@ async function headers(
 }
 
 function headerFor(map: Map<bigint, {hash: Hex; timestamp: bigint}>, log: RawLog): bigint {
-  const header = map.get(BigInt(log.blockNumber));
-  if (!header || header.hash.toLowerCase() !== log.blockHash.toLowerCase()) {
+  const header = map.get(parseLogHexBigInt(log.blockNumber, "blockNumber"));
+  if (
+    !header ||
+    typeof log.blockHash !== "string" ||
+    header.hash.toLowerCase() !== log.blockHash.toLowerCase()
+  ) {
     throw new MorphoPointsIntegrityError("points: a log's block is not the canonical block the RPC reports");
   }
   return header.timestamp;
@@ -1124,20 +1244,25 @@ async function extendCollateral(
     const logs = await getLogs(deps, MORPHO_BLUE, [collateralTopics, config.marketId], from, to);
     const map = await headers(
       deps,
-      logs.map((log) => BigInt(log.blockNumber)),
+      logs.map((log) => parseLogHexBigInt(log.blockNumber, "blockNumber")),
     );
-    const decoded = logs.map((log) =>
-      decodeCollateralLog(
+    const decoded = logs.map((log) => {
+      const blockNumber = parseLogHexBigInt(log.blockNumber, "blockNumber");
+      const rawLogIndex = parseLogHexBigInt(log.logIndex, "logIndex");
+      if (rawLogIndex > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new MorphoPointsIntegrityError("points: the RPC returned a malformed log logIndex");
+      }
+      return decodeCollateralLog(
         {
           topics: log.topics,
           data: log.data,
-          blockNumber: BigInt(log.blockNumber),
-          logIndex: Number(BigInt(log.logIndex)),
+          blockNumber,
+          logIndex: Number(rawLogIndex),
         },
         config.marketId,
         headerFor(map, log),
-      ),
-    );
+      );
+    });
     decoded.sort((a, b) =>
       a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1,
     );
@@ -1236,56 +1361,18 @@ async function buildSnapshot(
       !skipHistorySnapshotUntilVerified &&
       deps.snapshotStore
     ) {
-      h.hydratedFromStore = true;
       const snap = await deps.snapshotStore.load(h.key);
       if (snap && history === h) {
+        let hydratedValid = false;
+        let skippedHealthyNewer = false;
         if (
           (snap.epochsScannedTo === 0n || snap.epochsScannedTo >= deps.protocolDeploymentBlock) &&
           (snap.scannedTo === 0n || snap.scannedTo >= deps.config.fromBlock)
         ) {
           // Verify internal event bounds, balance uniqueness, and owner-set parity before updating
           // remote watermarks or hydrating (so a corrupt Blob with inflated cursors never blocks healing).
-          const derivedBalances = new Map<string, bigint>();
-          let consistent = true;
-          for (const event of snap.events) {
-            if (event.blockNumber < deps.config.fromBlock || event.blockNumber > snap.scannedTo) {
-              consistent = false;
-              break;
-            }
-            const owner = event.owner.toLowerCase();
-            const current = derivedBalances.get(owner) ?? 0n;
-            const next = event.kind === "supply" ? current + event.assets : current - event.assets;
-            if (next < 0n) {
-              consistent = false;
-              break;
-            }
-            derivedBalances.set(owner, next);
-          }
-          if (consistent && derivedBalances.size === snap.balances.length) {
-            const seenBalanceOwners = new Set<string>();
-            for (const [owner, bal] of snap.balances) {
-              if (seenBalanceOwners.has(owner) || derivedBalances.get(owner) !== bal) {
-                consistent = false;
-                break;
-              }
-              seenBalanceOwners.add(owner);
-            }
-          } else {
-            consistent = false;
-          }
-          const ownerSet = new Set(snap.owners);
-          if (consistent && (ownerSet.size !== snap.owners.length || ownerSet.size !== derivedBalances.size)) {
-            consistent = false;
-          }
-          if (consistent) {
-            for (const owner of derivedBalances.keys()) {
-              if (!ownerSet.has(owner)) {
-                consistent = false;
-                break;
-              }
-            }
-          }
-          if (consistent) {
+          const derivedBalances = validateMorphoSnapshotConsistency(snap, deps.config.fromBlock);
+          if (derivedBalances) {
             if (snap.epochsScannedTo > observedRemoteEpochsTo) observedRemoteEpochsTo = snap.epochsScannedTo;
             if (snap.scannedTo > observedRemoteScannedTo) observedRemoteScannedTo = snap.scannedTo;
             if (snap.epochsScannedTo <= asOf.number && snap.scannedTo <= asOf.number) {
@@ -1298,10 +1385,26 @@ async function buildSnapshot(
               for (const [owner, bal] of derivedBalances) h.balances.set(owner, bal);
               h.scannedTo = snap.scannedTo;
               h.needsFullReconcile = true;
+              h.hydratedFromStore = true;
               lastSavedHistoryCursor = historyCursorKey(h);
+              hydratedValid = true;
+            } else {
+              // Healthy newer sibling Blob from a slightly fresher finality replica: keep observedBlobEtag
+              // for future CAS updates once we advance, never clear the sibling's untouched Blob, and
+              // leave hydratedFromStore = false so a transient error before scanning can retry load().
+              skippedHealthyNewer = true;
+              clearableBlobEtag = null;
             }
           }
         }
+        if (!hydratedValid && !skippedHealthyNewer) {
+          observedBlobEtag = null;
+          clearableBlobEtag = null;
+        }
+      } else if (snap) {
+        // Discarded load because a concurrent request replaced `history`: clear mutated module ETags.
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
       }
     }
     if (!h.verified) {
@@ -1311,6 +1414,7 @@ async function buildSnapshot(
     await checkLedgerWiring(deps, asOf.number, asOf.hash);
     await extendEpochs(deps, h, asOf.number, deadline);
     const reconciledAt = await extendCollateral(deps, h, asOf.number, deadline);
+    if (h.epochsScannedTo > 0n || h.scannedTo > 0n) h.hydratedFromStore = true;
     const owners = replayCollateralPoints(h.events, h.epochs, asOf.timestamp);
     // The last chunk was just reconciled at this very block (MORPHO-31); a history that hydrated
     // from Blob (even across multiple catch-up requests) or scanned no chunk up to `asOf.number`
@@ -1319,8 +1423,14 @@ async function buildSnapshot(
       await reconcileAt(deps, [...h.owners], (owner) => owners.get(owner)?.collateral ?? 0n, asOf.number);
       h.needsFullReconcile = false;
     }
+    if (history !== h) {
+      throw new MorphoPointsNotReadyError("points: history was reset during snapshot build");
+    }
     skipHistorySnapshotUntilVerified = false;
     await persistHistorySnapshot(deps, h);
+    if (history !== h) {
+      throw new MorphoPointsNotReadyError("points: history was reset during snapshot build");
+    }
     h.snapshot = {
       asOfBlock: asOf.number,
       asOfTimestamp: asOf.timestamp,
@@ -1334,8 +1444,9 @@ async function buildSnapshot(
     if (error instanceof MorphoPointsNotReadyError && history === h) {
       await persistHistorySnapshot(deps, h);
     } else if (error instanceof MorphoPointsIntegrityError) {
-      dropHistory(deps, h);
-      await deps.snapshotStore?.clear?.().catch(() => undefined);
+      if (dropHistory(deps, h)) {
+        await deps.snapshotStore?.clear?.().catch(() => undefined);
+      }
     }
     throw error;
   }
@@ -1500,8 +1611,9 @@ export async function loadMorphoCollateralPoints(
     const mine = snapshot.owners.get(owner);
     const collateral = mine?.collateral ?? 0n;
     if (position[2] !== collateral) {
-      dropHistory(deps, snapshot.history);
-      await deps.snapshotStore?.clear?.().catch(() => undefined);
+      if (dropHistory(deps, snapshot.history)) {
+        await deps.snapshotStore?.clear?.().catch(() => undefined);
+      }
       throw new MorphoPointsIntegrityError("points: replayed collateral disagrees with Morpho Blue");
     }
     const base = {
@@ -1634,8 +1746,9 @@ export async function loadMorphoCollateralLeaderboard(
           bigint,
         ];
         if (position[2] !== entry.collateral) {
-          dropHistory(deps, snapshot.history);
-          await deps.snapshotStore?.clear?.().catch(() => undefined);
+          if (dropHistory(deps, snapshot.history)) {
+            await deps.snapshotStore?.clear?.().catch(() => undefined);
+          }
           throw new MorphoPointsIntegrityError("points: replayed collateral disagrees with Morpho Blue");
         }
         const ownerLower = entry.owner.toLowerCase();

@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 14 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 17 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -30,7 +30,7 @@ post-Stage-2 Ethereum governance proposals executed atomically on mainnet: **`FR
 and `DefaultManager`), **`FRV-YN-STEP0-01`** (upgrading `sUSDfr` to `0x00Be...A3f2` with live
 `accountingIndices()`), and **`FRV-YN-EXEMPT-01`**. Following execution, the BSC 1:1 Primary Mint
 policy was re-pinned to the upgraded `ReserveManager` and `sUSDfr` implementations (`PR #146`), and
-**Yield Network Vault v5.0 Option A** (collar-free one-way 90-day floor with 100% upside
+**Yield Network Vault v5.0 Option A** (one-way 90-day floor with 100% upside
 pass-through) completed **Corrovera Round-2 Re-Audit `GO` (`0 C / 0 H / 0 M / 0 L`, `11/11` prior
 findings closed on `0023e07c`)**, merged onto `main` (`PR #149`, `acfb8fec`), and **deployed LIVE on
 Ethereum mainnet on 13 December 2026** (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`,
@@ -39,7 +39,7 @@ the permanently dormant v4.5 vault `0xfA44...B6d7` at `tvlCapUsdc = 0`). The sam
 policy signer and Railway `yn-checkpoint-keeper` entered active send mode targeting `0xc995...DEd5`,
 `OperationsSafe` enabled compliance and depositor allowlisting (`allowlistEnabled = true`),
 `TreasurySafe` set the initial `$100,000,000 USDC` TVL cap and proposed `FRV-YN-EXEMPT-02`
-(`Pending`, voting opens 14 Dec `17:41:23 UTC`, earliest execution 18 Dec `17:41:24 UTC`), and
+(voted **FOR** and **Queued** on Ethereum mainnet with Timelock ETA `2026-12-18T20:56:23Z`), and
 **[/yn](/yn) opened live in Option A Phase 1** (`YN_POINTS_ENABLED=false` during the 5-day
 exemption window, with full retroactive Day-0 points credited on Phase-2 cutover).
 All protocol, loan-book, collateral, queue, and Morpho figures below reflect a single pinned
@@ -292,6 +292,7 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 16–17 Dec | **`FRV-YN-EXEMPT-02` queued on Ethereum mainnet** (Timelock ETA `2026-12-18T20:56:23Z` ahead of Yield Network Vault v5.0 Phase-2 retroactive points cutover). Deployed website reliability and UX updates to `forestroadvault.com`: automatic wallet chain switching across multi-chain tabs, expandable FIFO redemption queue diagnostics and guardian-pause handling on `/app` and `/transparency`, live APY stale-if-error backoff hardening, and direct single-call pre-flight simulation for external institutional Safes on `/markets`. |
 | 14 Dec | **Corrovera Core Smart-Contract & 4-Chain Verification Brief published** ([Audit Register entry](/docs/audit/2026-12-14-core-verification-brief-corrovera) and public repo `audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`): automated verification across live production core contracts, `YieldNetworkVault v5.0`, `sGROVE`, and 4-chain LayerZero v2 bridge recorded `0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regression tests (`1,378,304` calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822`, `0` reverts), exact `0`-wei 4-chain `sUSDfr` bridge conservation (`100,787.172802 sUSDfr`), `17/17` runtime bytecode parity, `48h` Ethereum / `5-day` Solana timelocks, and `0/4` deployer admin roles. |
 | 13 Dec | **`FRV-30360-01`, `FRV-YN-STEP0-01`, and `FRV-YN-EXEMPT-01` executed on Ethereum mainnet** (`06:36:35 UTC`, block `26,619,580`), activating US 30/360 linearized accrual across `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, and `DefaultManager` and upgrading `sUSDfr` (`0x00Be...A3f2`) with live `accountingIndices()`. BSC 1:1 Primary Mint re-pinned post-upgrade (`PR #146`). **Yield Network Vault v5.0 Option A deployed LIVE on Ethereum mainnet and opened on [/yn](/yn) (Phase 1):** cleared Corrovera Round-2 `GO` (`0 C / 0 H / 0 M / 0 L`, `11/11` closed on `0023e07c`), deployed `YieldNetworkVaultMath` (`0x891c...49C1`, block `26,622,820`, [`0xa77f...a92a`](https://etherscan.io/tx/0xa77fbe8d78c9609e3177c3056700d0ef0123484cabd4737bbdbce43a7263a92a)) and `YieldNetworkVault` (`0xc995...DEd5`, block `26,622,821`, [`0xb29c...977f`](https://etherscan.io/tx/0xb29ca1afed92aab59d09b3d708101580e22e0fcfbee2ea76f899c7089aea977f)), launched `yn-checkpoint-keeper` in active send mode, enabled compliance and depositor allowlisting ([`0x9ffb...d859a`](https://etherscan.io/tx/0x9ffb78e04aa6cd97bb50d1bbf84bc54fd13107b91f90170b34b4c0355a3d859a)), proposed `FRV-YN-EXEMPT-02` ([`0x0688...f7da8`](https://etherscan.io/tx/0x0688141b244fe1102b9baf6dd1e818d968d359a69eba069222b259dd1adf7da8), voting opens 14 Dec `17:41:23 UTC`, earliest execute 18 Dec `17:41:24 UTC`), set the initial `$100,000,000 USDC` TVL cap ([`0x74af...afa5`](https://etherscan.io/tx/0x74af0362c0e90aafde2a164ced88c3ba4a0d652fee44c6fa9d6012a0ec63afa5)), and enabled `/yn` in Phase 1 (`YN_POINTS_ENABLED=false` until Day-5 retroactive points cutover). |
 | 11 Dec | **BNB Smart Chain LIVE on `forestroadvault.com`:** Seeded the native BSC Curve `sUSDfr/USDT` pool (`0x0926…27ec`, `25,205.77 USDT` + `51,687.65 sUSDfr`), activated the Phase 2 BSC deployment manifest, and enabled BNB Chain Buy, Curve instant swaps, 1:1 Primary Mint, 1:1 Redeem (`BscRedeemComposer`), and Morpho Blue USDT Lending (`0x4392…de8d`; Morpho Borrowing held off pending USDT liquidity). All three 12-13 December governance proposals (`FRV-30360-01`, `FRV-YN-STEP0-01`, `FRV-YN-EXEMPT-01`) are queued on-chain. |

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {inspect} from "node:util";
-import {toFunctionSelector} from "viem";
+import {encodeFunctionData, parseAbi, toFunctionSelector} from "viem";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT} from "./route";
 import {
@@ -1577,5 +1577,77 @@ describe("safe read micro-caching", () => {
     ]);
     const latestForwarded = forwardedPayloads()[forwardedBefore] as unknown[];
     expect(latestForwarded).toHaveLength(1);
+  });
+
+  it("raises gas ceiling to 6M strictly for mainnet BscRedeemComposer.completeWithMarketFallback(bytes32) at depth 0 while holding 5M everywhere else", async () => {
+    upstream.chain = "0x1";
+    const composer = "0x3bbef9a3dd57861cdae35e1c88254bc5bf91530c";
+    const guid = `0x${"ab".repeat(32)}` as const;
+    const marketFallbackData = encodeFunctionData({
+      abi: parseAbi(["function completeWithMarketFallback(bytes32 guid)"]),
+      functionName: "completeWithMarketFallback",
+      args: [guid],
+    });
+    const completeParData = encodeFunctionData({
+      abi: parseAbi(["function complete(bytes32 guid)"]),
+      functionName: "complete",
+      args: [guid],
+    });
+
+    // 1) Explicit 6,000,000 gas (0x5b8d80) on completeWithMarketFallback(bytes32) succeeds.
+    const ok6m = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_call", [{to: composer, data: marketFallbackData, gas: "0x5b8d80"}, "latest"], 1)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(ok6m.status).toBe(200);
+    expect(ok6m.body).toEqual({jsonrpc: "2.0", id: 1, result: "ok:eth_call:1"});
+
+    // 2) Omitted gas on completeWithMarketFallback(bytes32) injects default 0x5b8d80 (6,000,000).
+    const beforeDefault = forwardedPayloads().length;
+    const default6m = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_estimateGas", [{to: composer, data: marketFallbackData}, "latest"], 2)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(default6m.status).toBe(200);
+    expect(default6m.body).toEqual({jsonrpc: "2.0", id: 2, result: "ok:eth_estimateGas:1"});
+    const forwardedEntry = forwardedPayloads()[beforeDefault] as {params?: Array<{gas?: string}>};
+    expect(forwardedEntry?.params?.[0]?.gas).toBe("0x5b8d80");
+
+    // 3) 6,000,001 gas (0x5b8d81) on completeWithMarketFallback(bytes32) is still rejected.
+    const over6m = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_call", [{to: composer, data: marketFallbackData, gas: "0x5b8d81"}, "latest"], 3)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(over6m.body).toMatchObject({id: 3, error: {code: -32602}});
+
+    // 4) Other selector on BscRedeemComposer (complete(bytes32)) stays strictly capped at 5,000,000.
+    const parOver5m = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_call", [{to: composer, data: completeParData, gas: "0x4c4b41"}, "latest"], 4)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(parOver5m.body).toMatchObject({id: 4, error: {code: -32602}});
+
+    // 5) Nested inside Multicall3.aggregate3 (depth > 0), completeWithMarketFallback remains refused.
+    const multicall3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
+    const nested = encodeFunctionData({
+      abi: parseAbi(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls)"]),
+      functionName: "aggregate3",
+      args: [[{target: composer, allowFailure: false, callData: marketFallbackData}]],
+    });
+    const nestedRes = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_call", [{to: multicall3, data: nested}, "latest"], 5)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(nestedRes.body).toMatchObject({id: 5, error: {code: -32602}});
   });
 });

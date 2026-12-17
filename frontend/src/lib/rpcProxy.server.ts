@@ -93,6 +93,16 @@ export const RPC_PROXY_MAX_MORPHO_LOG_BLOCK_SPAN = 10_000n;
 /** CRV-FC-02: reject gas < 21,000 (including "0x0", which Geth/Alchemy treat as uncapped) and cap at 5,000,000. */
 export const RPC_PROXY_MIN_CALL_GAS = 21_000n;
 export const RPC_PROXY_MAX_CALL_GAS = 5_000_000n;
+/**
+ * Targeted ceiling strictly for Ethereum mainnet `BscRedeemComposer.completeWithMarketFallback(bytes32)`
+ * at depth === 0: par attempt (3M) + market fallback legs require ~5.2M gas (`REDEEM.marketEntryGas = 6_000_000n`).
+ * All other contracts and selectors remain strictly capped at `RPC_PROXY_MAX_CALL_GAS` (5,000,000).
+ */
+export const RPC_PROXY_BSC_REDEEM_MARKET_FALLBACK_MAX_GAS = 6_000_000n;
+const BSC_REDEEM_COMPOSER_MAINNET = "0x3bbef9a3dd57861cdae35e1c88254bc5bf91530c";
+const COMPLETE_WITH_MARKET_FALLBACK_SELECTOR = toFunctionSelector(
+  "completeWithMarketFallback(bytes32)",
+).toLowerCase();
 export const RPC_PROXY_MAX_CALL_DATA_BYTES = 32_768;
 /** Covers up to 36 facilities in useBookFacilities' single atomic aggregate3 read (within 32 KiB calldata cap). */
 export const RPC_PROXY_MAX_MULTICALL_CALLS = 160;
@@ -123,7 +133,7 @@ const MAINNET_BRIDGE_CALL_ADDRESSES: readonly string[] = [
   "0x035297eff0e3512353ce14603ad5d058d6a208c8",
   "0x7756a05d04ff368e8a3fc46d97395db7e5306de1",
   "0xaeb2bb8604315143b86a5a9518655b3a3a0a67e7",
-  "0x3bbef9a3dd57861cdae35e1c88254bc5bf91530c",
+  BSC_REDEEM_COMPOSER_MAINNET,
   "0x47037b3e051f1b2162e79cde52ab83b877ed0347",
   "0xca76b0d8b90e7ea867e41a9921e4dd98f69e74cc",
   "0x4b028316499e4af5a668759183cc652812f9b266",
@@ -1577,6 +1587,22 @@ function targetCallDataAllowed(
   return true;
 }
 
+function maxCallGasForTransaction(
+  chainId: number | undefined,
+  target: string,
+  hexData: string,
+): bigint {
+  if (
+    (chainId ?? CHAIN_ID) === 1 &&
+    target.toLowerCase() === BSC_REDEEM_COMPOSER_MAINNET &&
+    hexData.length === 74 &&
+    hexData.slice(0, 10).toLowerCase() === COMPLETE_WITH_MARKET_FALLBACK_SELECTOR
+  ) {
+    return RPC_PROXY_BSC_REDEEM_MARKET_FALLBACK_MAX_GAS;
+  }
+  return RPC_PROXY_MAX_CALL_GAS;
+}
+
 function callShapeRefusal(
   method: "eth_call" | "eth_estimateGas",
   params: unknown[] | undefined,
@@ -1596,8 +1622,9 @@ function callShapeRefusal(
   if (transaction.gas !== undefined) {
     if (typeof transaction.gas !== "string" || !QUANTITY.test(transaction.gas)) return {...ENTRY_REFUSALS.callShape};
     const gas = BigInt(transaction.gas);
-    // CRV-FC-02: reject gas < 21_000n (including "0x0") and gas > 5_000_000n.
-    if (gas < RPC_PROXY_MIN_CALL_GAS || gas > RPC_PROXY_MAX_CALL_GAS) return {...ENTRY_REFUSALS.callShape};
+    const maxCallGas = maxCallGasForTransaction(chainId, transaction.to, hexData);
+    // CRV-FC-02: reject gas < 21_000n (including "0x0") and gas > maxCallGas (5M globally; 6M strictly for BscRedeemComposer.completeWithMarketFallback).
+    if (gas < RPC_PROXY_MIN_CALL_GAS || gas > maxCallGas) return {...ENTRY_REFUSALS.callShape};
   }
   if (params.length === 2 && !isBlockSpec(block, chainId)) {
     return {...ENTRY_REFUSALS.callShape};
@@ -2568,7 +2595,6 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   if (fullBlockCount > RPC_PROXY_MAX_FULL_BLOCKS_PER_BATCH) {
     return failure("tooManyFullBlocks", {entries, refusals, asBatch});
   }
-  const DEFAULT_PUBLIC_CALL_GAS = `0x${RPC_PROXY_MAX_CALL_GAS.toString(16)}`;
   // CRV-FC2-01: Cryptographically verify EIP-712 signer === call.from for UniversalRouter `0x8a10`
   // BEFORE contacting upstream, then confirm `eth_getCode(from, blockTag) === "0x"` (pure EOA,
   // excluding both smart contracts and EIP-7702 delegated EOAs) so Permit2 never executes IERC1271.
@@ -2605,7 +2631,10 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
         isPlainObject(entry.params[0]) &&
         entry.params[0].gas === undefined
       ) {
-        const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
+        const target = typeof entry.params[0].to === "string" ? entry.params[0].to : "";
+        const hexData = callDataHex(entry.params[0]) ?? "";
+        const defaultGas = `0x${maxCallGasForTransaction(chainId, target, hexData).toString(16)}`;
+        const nextParams = [{...entry.params[0], gas: defaultGas}, ...entry.params.slice(1)];
         return {...entry, params: nextParams};
       }
       return entry;
@@ -2765,7 +2794,10 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
               isPlainObject(entry.params[0]) &&
               entry.params[0].gas === undefined
             ) {
-              const nextParams = [{...entry.params[0], gas: DEFAULT_PUBLIC_CALL_GAS}, ...entry.params.slice(1)];
+              const target = typeof entry.params[0].to === "string" ? entry.params[0].to : "";
+              const hexData = callDataHex(entry.params[0]) ?? "";
+              const defaultGas = `0x${maxCallGasForTransaction(chainId, target, hexData).toString(16)}`;
+              const nextParams = [{...entry.params[0], gas: defaultGas}, ...entry.params.slice(1)];
               return {...entry, params: nextParams};
             }
             return entry;
