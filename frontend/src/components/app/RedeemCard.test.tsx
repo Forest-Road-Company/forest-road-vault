@@ -431,6 +431,7 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
       head: 0n,
       totalRequests: 3n,
       availableLiquidity: 2_562n * 10n ** 18n,
+      previewRedeem: 1_054_254_000_000_000_000n,
       __positions: [
         {result: [OTHER, 4_703n * S, 0n, 14n, BigInt(NOW - 23 * DAY)]},
         {result: [OTHER, 1n * S, 0n, 15n, BigInt(NOW - 22 * DAY)]},
@@ -445,7 +446,10 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
     expect(
       screen.getByText(/2 requests are ahead of you in strict FIFO order \(#0, #1\), totaling 4,704 sUSDfr/i),
     ).toBeInTheDocument();
-    expect(screen.getByText(/2,562 USDfr/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/exceed the current epoch budget \(2,562 USDfr\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/2,562 USDfr/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/Read RedemptionQueue on Etherscan/i)).toBeInTheDocument();
   });
 });

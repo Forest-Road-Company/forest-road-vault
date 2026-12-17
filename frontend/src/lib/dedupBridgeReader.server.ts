@@ -88,9 +88,11 @@ export function deduplicateBridgeReader(inner: BridgeReader): BridgeReader {
       inFlightHead = promise;
       return promise;
     },
-    code(at: Address, block: bigint): Promise<Hex | undefined> {
+    code(at: Address, block: bigint, options?: {skipCache?: boolean}): Promise<Hex | undefined> {
       const hashTag = knownBlockHashes.get(block.toString()) ?? "";
-      return cached(codeCache, `${at.toLowerCase()}@${block.toString()}:${hashTag}`, () => inner.code(at, block));
+      return cached(codeCache, `${at.toLowerCase()}@${block.toString()}:${hashTag}`, () =>
+        inner.code(at, block, options),
+      );
     },
     ...(inner.storage
       ? {

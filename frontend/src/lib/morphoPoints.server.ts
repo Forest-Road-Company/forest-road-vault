@@ -604,17 +604,19 @@ export function blobMorphoHistoryStore(): MorphoHistorySnapshotStore | undefined
       }
     },
     async clear(): Promise<void> {
+      const etag = observedBlobEtag;
+      if (!etag) return;
       try {
-        const etag = observedBlobEtag;
-        observedBlobEtag = null;
-        await delBlob(
-          MORPHO_SNAPSHOT_BLOB_PATH,
-          etag
-            ? {ifMatch: etag, abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS)}
-            : {abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS)},
-        );
+        await delBlob(MORPHO_SNAPSHOT_BLOB_PATH, {
+          ifMatch: etag,
+          abortSignal: AbortSignal.timeout(MORPHO_SNAPSHOT_IO_TIMEOUT_MS),
+        });
+        if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
-        if (isMorphoBlobConflict(error)) return;
+        if (isMorphoBlobConflict(error)) {
+          if (observedBlobEtag === etag) observedBlobEtag = null;
+          return;
+        }
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`morpho.snapshot clear failed: ${name}`);
       }
@@ -796,6 +798,13 @@ async function blockLogs(
   return out;
 }
 
+function parseLogHexBigInt(value: unknown, field: string): bigint {
+  if (typeof value !== "string" || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,63})$/.test(value)) {
+    throw new MorphoPointsIntegrityError(`points: the RPC returned a malformed log ${field}`);
+  }
+  return BigInt(value);
+}
+
 /**
  * `eth_getLogs` over one range, refusing anything outside the filter. An answer of
  * LOG_RESULT_LIMIT entries or more, or a provider "too large" refusal, is halved (bounded by
@@ -836,7 +845,7 @@ async function getLogs(
     throw new MorphoPointsIntegrityError("points: the RPC's log answer is not a list");
   }
   for (const log of logs) {
-    const n = BigInt(log.blockNumber);
+    const n = parseLogHexBigInt(log.blockNumber, "blockNumber");
     if (log.removed || n < from || n > to || log.address?.toLowerCase() !== address.toLowerCase()) {
       throw new MorphoPointsIntegrityError("points: the RPC returned a log outside the requested filter");
     }
@@ -1019,19 +1028,40 @@ async function extendEpochs(deps: MorphoPointsDeps, h: History, toBlock: bigint,
       waveRanges.map((range) => getLogs(deps, deps.contracts.points, [RATE_EPOCH_TOPIC], range.from, range.to)),
     );
     for (let i = 0; i < waveLogs.length; i += 1) {
-      const logs = waveLogs[i];
+      const logs = waveLogs[i]
+        .map((log) => ({
+          log,
+          blockNumber: parseLogHexBigInt(log.blockNumber, "blockNumber"),
+          logIndex: parseLogHexBigInt(log.logIndex, "logIndex"),
+        }))
+        .sort((a, b) =>
+          a.blockNumber === b.blockNumber
+            ? a.logIndex < b.logIndex
+              ? -1
+              : a.logIndex > b.logIndex
+                ? 1
+                : 0
+            : a.blockNumber < b.blockNumber
+              ? -1
+              : 1,
+        );
       const map = await headers(
         deps,
-        logs.map((log) => BigInt(log.blockNumber)),
+        logs.map((entry) => entry.blockNumber),
       );
       const added: RateEpoch[] = [];
-      for (const log of logs) {
-        const decoded = decodeEventLog({
-          abi: POINTS_HISTORY_ABI,
-          topics: log.topics as [Hex, ...Hex[]],
-          data: log.data,
-          strict: true,
-        });
+      for (const {log} of logs) {
+        let decoded;
+        try {
+          decoded = decodeEventLog({
+            abi: POINTS_HISTORY_ABI,
+            topics: log.topics as [Hex, ...Hex[]],
+            data: log.data,
+            strict: true,
+          });
+        } catch {
+          throw new MorphoPointsIntegrityError("points: the RPC returned a malformed RateEpochAppended log");
+        }
         if (decoded.args.index !== BigInt(h.epochs.length + added.length)) {
           throw new MorphoPointsIntegrityError("points: rate epochs are not contiguous");
         }

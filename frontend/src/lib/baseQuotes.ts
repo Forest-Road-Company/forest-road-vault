@@ -755,8 +755,8 @@ export async function prepareBaseRedeemQuote(
     eth.code(bindings.adapter, e.number),
     base.code(bindings.oft, b.number),
     eth.code(BASE_BRIDGE.vault, e.number),
-    base.code(input.account, b.number),
-    eth.code(input.account, e.number),
+    base.code(input.account, b.number, {skipCache: true}),
+    eth.code(input.account, e.number, {skipCache: true}),
   ]);
   requireThat(composerCode && composerCode !== "0x" && same(keccak256(composerCode), redeem.composerCodeHash), "BaseRedeemComposer code changed.");
   requireThat(adapterCode && adapterCode !== "0x" && same(keccak256(adapterCode), bindings.codeHashes.adapter), "Share adapter code changed.");

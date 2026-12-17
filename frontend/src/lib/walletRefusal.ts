@@ -4,13 +4,38 @@
  * (`viem/utils/buildRequest.ts`), and some wallets reject with only the text. The `cause` chain is walked as viem nests
  * errors, up to 8 levels. Used by the BNB Chain flows only; the Ethereum write flow is unchanged.
  */
+const REFUSAL_TEXT = /user rejected|user denied|user cancel(?:led|ed)|rejected the request/i;
+
 export function isWalletRefusal(error: unknown): boolean {
-  let current = error;
+  let current: unknown = error;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const e = current as {code?: unknown; message?: unknown; shortMessage?: unknown; cause?: unknown};
-    if (e.code === 4001 || e.code === 5000) return true;
-    if ((typeof e.message === "string" && /user rejected/i.test(e.message)) || (typeof e.shortMessage === "string" && /user rejected/i.test(e.shortMessage))) return true;
-    current = e.cause;
+    const e = current as {
+      code?: unknown;
+      message?: unknown;
+      shortMessage?: unknown;
+      cause?: unknown;
+      error?: unknown;
+      data?: {code?: unknown; originalError?: unknown};
+    };
+    if (
+      e.code === 4001 ||
+      e.code === "4001" ||
+      e.code === 5000 ||
+      e.code === "5000" ||
+      e.data?.code === 4001 ||
+      e.data?.code === "4001" ||
+      e.data?.code === 5000 ||
+      e.data?.code === "5000"
+    ) {
+      return true;
+    }
+    if (
+      (typeof e.message === "string" && REFUSAL_TEXT.test(e.message)) ||
+      (typeof e.shortMessage === "string" && REFUSAL_TEXT.test(e.shortMessage))
+    ) {
+      return true;
+    }
+    current = e.cause ?? e.error ?? e.data?.originalError;
   }
-  return typeof error === "string" && /user rejected/i.test(error);
+  return typeof error === "string" && REFUSAL_TEXT.test(error);
 }

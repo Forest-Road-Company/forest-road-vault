@@ -522,17 +522,19 @@ export function blobDiscoverySnapshotStore(): DiscoverySnapshotStore | undefined
       }
     },
     async clear(): Promise<void> {
+      const etag = observedBlobEtag;
+      if (!etag) return;
       try {
-        const etag = observedBlobEtag;
-        observedBlobEtag = null;
-        await delBlob(
-          SNAPSHOT_BLOB_PATH,
-          etag
-            ? {ifMatch: etag, abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS)}
-            : {abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS)},
-        );
+        await delBlob(SNAPSHOT_BLOB_PATH, {
+          ifMatch: etag,
+          abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
+        });
+        if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
-        if (isBlobConflict(error)) return;
+        if (isBlobConflict(error)) {
+          if (observedBlobEtag === etag) observedBlobEtag = null;
+          return;
+        }
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`leaderboard.snapshot clear failed: ${name}`);
       }
@@ -1046,6 +1048,32 @@ export function leaderboardVenues(
       address: CANONICAL_YN_V5_VAULT_ADDRESS,
       note: ynNote(!configuredVault),
     });
+  }
+
+  // Optional comma-separated pooled custody vaults excluded from individual user rankings
+  // (for example newly deployed wrapper vaults during a pre-exemption governance window).
+  const extraRaw = (env.POINTS_EXCLUDED_CUSTODY_VENUES ?? "").trim();
+  if (extraRaw) {
+    let extraIndex = 0;
+    for (const part of extraRaw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed || !isAddress(trimmed) || trimmed.toLowerCase() === ZERO) {
+        throw new LeaderboardIntegrityError(
+          "leaderboard: POINTS_EXCLUDED_CUSTODY_VENUES contains an invalid address",
+        );
+      }
+      const normalized = getAddress(trimmed);
+      const lower = normalized.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      extraIndex += 1;
+      venues.push({
+        key: `custody-vault-${extraIndex}`,
+        label: extraIndex === 1 ? "Pooled Custody Vault" : `Pooled Custody Vault #${extraIndex}`,
+        address: normalized,
+        note: "sUSDfr held through a Forest Road pooled custody vault; excluded from individual participant rankings.",
+      });
+    }
   }
   return venues;
 }

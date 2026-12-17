@@ -79,7 +79,8 @@ const verifiedBscChainByUrl=new Set<string>();
 const pendingBscChainChecks=new Map<string,Promise<void>>();
 const verifiedBridgeChainByUrl=new Set<string>();
 const MAX_BRIDGE_CODE_CACHE=256;
-const cachedBridgeContractCode=new Map<string,Hex>();
+const BRIDGE_CODE_CACHE_TTL_MS=5*60_000;
+const cachedBridgeContractCode=new Map<string,{code:Hex;expiresAt:number}>();
 
 /** Test helper: clears module-level verified chainId and immutable contract code caches. */
 export function resetBscReaderCacheForTests():void{
@@ -94,13 +95,20 @@ function bridgeClientUrl(client:{transport?:{url?:unknown}}):string|null{
   return typeof u==="string"&&u.length>0?u:null;
 }
 
-function setBoundedBridgeCode(key:string,code:Hex):void{
+function getBoundedBridgeCode(key:string,now=Date.now()):Hex|undefined{
+  const entry=cachedBridgeContractCode.get(key);
+  if(!entry)return undefined;
+  if(now>=entry.expiresAt){cachedBridgeContractCode.delete(key);return undefined;}
+  return entry.code;
+}
+
+function setBoundedBridgeCode(key:string,code:Hex,now=Date.now()):void{
   cachedBridgeContractCode.delete(key);
   if(cachedBridgeContractCode.size>=MAX_BRIDGE_CODE_CACHE){
     const oldest=cachedBridgeContractCode.keys().next().value;
     if(oldest!==undefined)cachedBridgeContractCode.delete(oldest);
   }
-  cachedBridgeContractCode.set(key,code);
+  cachedBridgeContractCode.set(key,{code,expiresAt:now+BRIDGE_CODE_CACHE_TTL_MS});
 }
 
 /** Verifies and caches upstream `eth_chainId` once per BSC RPC URL so mispointed providers fail closed. */
@@ -146,15 +154,16 @@ export function bridgeReader(client:ReturnType<typeof bridgeClients>["ethereum"]
       if(actual!==client.chain.id || block.number===null || !block.hash || (number!==undefined && block.number!==number))throw new BridgeUnavailable("A bridge provider returned the wrong network or block.");
       return {number:block.number,hash:block.hash,timestamp:block.timestamp};
     },
-    async code(at,block){
+    async code(at,block,options){
       const codeKey=rpcUrl?`${client.chain.id}:${rpcUrl}:${at.toLowerCase()}`:null;
-      if(codeKey){
-        const cached=cachedBridgeContractCode.get(codeKey);
+      if(codeKey&&!options?.skipCache){
+        const cached=getBoundedBridgeCode(codeKey);
         if(cached!==undefined)return cached;
       }
       const result=await client.getCode({address:at,blockNumber:block});
-      // Only cache non-empty deployed contract runtime code; never cache "0x" EOAs or empty responses.
-      if(codeKey&&result&&result!=="0x")setBoundedBridgeCode(codeKey,result);
+      // Only cache non-empty deployed contract runtime code with a bounded TTL; never cache
+      // user account probes (skipCache), "0x" EOAs, or revocable EIP-7702 delegation designators.
+      if(codeKey&&!options?.skipCache&&result&&result!=="0x"&&!/^0xef0100/i.test(result))setBoundedBridgeCode(codeKey,result);
       return result;
     },
     storage:(at,slot,block)=>client.getStorageAt({address:at,slot,blockNumber:block}),

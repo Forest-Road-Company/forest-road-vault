@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {analyzeQueuePosition, queueSettlementStatus} from "./queue";
+import {analyzeQueuePosition, formatSafeUtcMinute, queueSettlementStatus} from "./queue";
 
 describe("queue settlement status", () => {
   it("reports the independent head cooldown after the epoch has ended", () => {
@@ -119,8 +119,129 @@ describe("analyzeQueuePosition", () => {
       reserveLossExitsLocked: false,
     });
     expect(diag.scanTruncatedBeforeHead).toBe(true);
+    expect(diag.scanIncomplete).toBe(false);
     expect(diag.requestsAheadCount).toBeNull();
     expect(diag.sharesAhead).toBeNull();
     expect(diag.primaryReason).toBe("fifo-ahead");
+  });
+
+  it("handles queue paused, settling budget vs minRedemptionValue, head skew, incomplete scan, and timing estimates", () => {
+    const rate = 1_050_000_000_000_000_000n; // 1.05 USDfr/sUSDfr
+    const minVal = 1n * 10n ** 18n;
+
+    // Paused queue overrides everything except recently-settled.
+    const paused = analyzeQueuePosition({
+      request: {id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [{id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)}],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW - 10),
+      availableLiquidity: 10_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+      paused: true,
+      exitPricePerShareUsdfr: rate,
+    });
+    expect(paused.primaryReason).toBe("queue-paused");
+    expect(paused.timingEstimate).toEqual({kind: "paused-or-frozen"});
+
+    // Active multi-chunk settling uses settlementBudgetRemaining, and sub-floor budget reports no-liquidity.
+    const settlingShort = analyzeQueuePosition({
+      request: {id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [{id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)}],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW - 10),
+      availableLiquidity: 10_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+      isSettling: true,
+      settlementBudgetRemaining: 5n * 10n ** 17n, // $0.50 < $1 minRedemptionValue
+      minRedemptionValue: minVal,
+      exitPricePerShareUsdfr: rate,
+    });
+    expect(settlingShort.primaryReason).toBe("no-liquidity");
+    expect(settlingShort.effectiveEpochBudget).toBe(5n * 10n ** 17n);
+    expect(settlingShort.timingEstimate.kind).toBe("below-settlement-minimum");
+
+    // Cross-query skew: head already advanced past request.id -> recently-settled.
+    const skew = analyzeQueuePosition({
+      request: {id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 19n,
+      scanFrom: 0n,
+      scannedEntries: [{id: 18n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)}],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW + 3_600),
+      availableLiquidity: 10_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+    });
+    expect(skew.primaryReason).toBe("recently-settled");
+    expect(skew.timingEstimate).toEqual({kind: "recently-settled"});
+
+    // Missing entry within scan window sets scanIncomplete (not scanTruncatedBeforeHead).
+    const incomplete = analyzeQueuePosition({
+      request: {id: 20n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [{id: 20n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)}],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW + 3_600),
+      availableLiquidity: 10_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+    });
+    expect(incomplete.scanTruncatedBeforeHead).toBe(false);
+    expect(incomplete.scanIncomplete).toBe(true);
+    expect(incomplete.primaryReason).toBe("loading");
+
+    // Timing estimate: fits-next-window vs exceeds-epoch-budget.
+    const fits = analyzeQueuePosition({
+      request: {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [
+        {id: 18n, sharesRemaining: 100n * S, requestedAt: BigInt(NOW - 25 * DAY)},
+        {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      ],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW + 3_600),
+      availableLiquidity: 1_000n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+      minRedemptionValue: minVal,
+      exitPricePerShareUsdfr: rate,
+    });
+    expect(fits.timingEstimate.kind).toBe("fits-next-window");
+
+    const exceeds = analyzeQueuePosition({
+      request: {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      head: 18n,
+      scanFrom: 0n,
+      scannedEntries: [
+        {id: 18n, sharesRemaining: 4_700n * S, requestedAt: BigInt(NOW - 25 * DAY)},
+        {id: 19n, sharesRemaining: 50n * S, requestedAt: BigInt(NOW - 22 * DAY)},
+      ],
+      redeemCooldown: COOLDOWN,
+      nowSeconds: NOW,
+      epochEndsAt: BigInt(NOW + 3_600),
+      availableLiquidity: 100n * 10n ** 18n,
+      unresolvedPastDueExposure: 0n,
+      reserveLossExitsLocked: false,
+      minRedemptionValue: minVal,
+      exitPricePerShareUsdfr: rate,
+    });
+    expect(exceeds.timingEstimate.kind).toBe("exceeds-epoch-budget");
+
+    // Safe timestamp formatting never throws on out-of-range uint64 timestamps.
+    expect(formatSafeUtcMinute(18_446_744_073_709_551_615n)).toBeNull();
+    expect(formatSafeUtcMinute(1_797_494_400n)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
   });
 });

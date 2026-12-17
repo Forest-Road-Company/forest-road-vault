@@ -415,17 +415,19 @@ export function blobTransparencySnapshotStore(): TransparencyHistorySnapshotStor
       }
     },
     async clear(): Promise<void> {
+      const etag = observedBlobEtag;
+      if (!etag) return;
       try {
-        const etag = observedBlobEtag;
-        observedBlobEtag = null;
-        await delBlob(
-          SNAPSHOT_BLOB_PATH,
-          etag
-            ? {ifMatch: etag, abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS)}
-            : {abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS)},
-        );
+        await delBlob(SNAPSHOT_BLOB_PATH, {
+          ifMatch: etag,
+          abortSignal: AbortSignal.timeout(SNAPSHOT_IO_TIMEOUT_MS),
+        });
+        if (observedBlobEtag === etag) observedBlobEtag = null;
       } catch (error) {
-        if (isBlobConflict(error)) return;
+        if (isBlobConflict(error)) {
+          if (observedBlobEtag === etag) observedBlobEtag = null;
+          return;
+        }
         const name = error instanceof Error ? error.name : "UnknownError";
         console.error(`transparency.snapshot clear failed: ${name}`);
       }

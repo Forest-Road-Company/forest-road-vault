@@ -27,24 +27,43 @@ function parseWalletChainId(value: unknown): bigint | null {
 function errorHasCode4902(err: unknown): boolean {
   let current: unknown = err;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const e = current as {code?: unknown; cause?: unknown; error?: unknown; data?: {originalError?: unknown}};
-    if (e.code === 4902 || e.code === "4902") return true;
+    const e = current as {
+      code?: unknown;
+      cause?: unknown;
+      error?: unknown;
+      data?: {code?: unknown; originalError?: unknown};
+    };
+    if (e.code === 4902 || e.code === "4902" || e.data?.code === 4902 || e.data?.code === "4902") {
+      return true;
+    }
     current = e.cause ?? e.error ?? e.data?.originalError;
   }
   return false;
+}
+
+function configuredEthereumChainId(): number | null {
+  const raw = process.env.NEXT_PUBLIC_CHAIN_ID?.trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (parsed === 1 || parsed === 11155111 || parsed === 31337) return parsed;
+  return null;
 }
 
 export function targetChainIdForNetwork(target: EvmSurfaceNetwork): number {
   const bridge = getBridgeNetwork();
   if (target === "bsc") return bridge.bscChainId;
   if (target === "base") return BASE_CHAIN_ID;
-  return bridge.ethereumChainId;
+  return configuredEthereumChainId() ?? bridge.ethereumChainId;
 }
 
 export function networkLabelForSwitch(target: EvmSurfaceNetwork): string {
   const bridge = getBridgeNetwork();
   if (target === "bsc") return bridge.bscLabel;
   if (target === "base") return "Base";
+  const ethId = configuredEthereumChainId();
+  if (ethId === 31337) return process.env.NEXT_PUBLIC_NETWORK_NAME?.trim() || "local Sepolia fork";
+  if (ethId === 11155111) return "Sepolia testnet";
+  if (ethId === 1) return "Ethereum mainnet";
   return bridge.testnet ? "Sepolia testnet" : "Ethereum mainnet";
 }
 

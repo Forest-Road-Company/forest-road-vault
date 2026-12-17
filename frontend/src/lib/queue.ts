@@ -76,6 +76,17 @@ export function queueSettlementStatus(
   return {kind: "settlement-due"};
 }
 
+const MAX_SAFE_UTC_EPOCH_SECONDS = 8_640_000_000_000n;
+const ONE_SHARE_UNIT = 10n ** 24n;
+
+/** Formats a Unix timestamp in seconds as `YYYY-MM-DD HH:MM UTC`, failing closed to null if out of Date bounds. */
+export function formatSafeUtcMinute(epochSeconds: bigint): string | null {
+  if (epochSeconds < 0n || epochSeconds > MAX_SAFE_UTC_EPOCH_SECONDS) return null;
+  const date = new Date(Number(epochSeconds) * 1_000);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 export type ScannedQueueEntry = {
   id: bigint;
   sharesRemaining: bigint;
@@ -83,29 +94,43 @@ export type ScannedQueueEntry = {
 };
 
 export type QueuePositionBlocker =
+  | "queue-paused"
   | "reserve-loss-locked"
   | "past-due-frozen"
+  | "recently-settled"
   | "own-cooldown"
   | "fifo-ahead"
-  | "head-cooldown"
   | "epoch-waiting"
   | "no-liquidity"
   | "awaiting-keeper"
   | "loading";
 
+export type QueueTimingEstimate =
+  | {kind: "paused-or-frozen"}
+  | {kind: "recently-settled"}
+  | {kind: "cooldown"}
+  | {kind: "fits-next-window"; totalNeededUsdfr: bigint; budgetUsdfr: bigint}
+  | {kind: "exceeds-epoch-budget"; totalNeededUsdfr: bigint; budgetUsdfr: bigint}
+  | {kind: "below-settlement-minimum"; budgetUsdfr: bigint; minRedemptionValue?: bigint}
+  | {kind: "unavailable"};
+
 export type QueuePositionDiagnosis = {
   requestsAheadCount: number | null;
   aheadIdsPreview: bigint[];
   sharesAhead: bigint | null;
-  headStillInCooldown: boolean;
-  headCooldownRemainingSeconds: number | null;
+  sharesAheadUsdfr: bigint | null;
+  ownSharesUsdfr: bigint | null;
+  totalNeededUsdfr: bigint | null;
+  effectiveEpochBudget: bigint | undefined;
   primaryReason: QueuePositionBlocker;
+  timingEstimate: QueueTimingEstimate;
   scanTruncatedBeforeHead: boolean;
+  scanIncomplete: boolean;
 };
 
 /**
- * Computes live, position-specific FIFO settlement diagnostics for a queued request from
- * already-fetched RedemptionQueue state. Fails closed (returns null counts) whenever the
+ * Computes live, position-specific FIFO settlement diagnostics and non-guaranteed timing estimates
+ * for a queued request from RedemptionQueue state. Fails closed (returns null counts) whenever the
  * bounded request scan does not cover every ID between `head` and `request.id`.
  */
 export function analyzeQueuePosition(args: {
@@ -119,6 +144,11 @@ export function analyzeQueuePosition(args: {
   availableLiquidity: bigint | undefined;
   unresolvedPastDueExposure: bigint | undefined;
   reserveLossExitsLocked: boolean | undefined;
+  paused?: boolean;
+  isSettling?: boolean;
+  settlementBudgetRemaining?: bigint;
+  minRedemptionValue?: bigint;
+  exitPricePerShareUsdfr?: bigint;
 }): QueuePositionDiagnosis {
   const {
     request,
@@ -131,18 +161,26 @@ export function analyzeQueuePosition(args: {
     availableLiquidity,
     unresolvedPastDueExposure,
     reserveLossExitsLocked,
+    paused,
+    isSettling,
+    settlementBudgetRemaining,
+    minRedemptionValue,
+    exitPricePerShareUsdfr,
   } = args;
 
   const ownRemaining = secondsUntilEligible(request.requestedAt, redeemCooldown, nowSeconds);
   const byId = new Map<bigint, ScannedQueueEntry>();
   for (const entry of scannedEntries) byId.set(entry.id, entry);
 
+  const effectiveEpochBudget =
+    isSettling === true ? settlementBudgetRemaining : availableLiquidity;
+  const recentlySettled = head !== undefined && head > request.id;
+
   let requestsAheadCount: number | null = null;
   const aheadIdsPreview: bigint[] = [];
   let sharesAhead: bigint | null = null;
-  let headStillInCooldown = false;
-  let headCooldownRemainingSeconds: number | null = null;
   let scanTruncatedBeforeHead = false;
+  let scanIncomplete = false;
 
   if (head !== undefined) {
     if (head >= request.id) {
@@ -170,22 +208,39 @@ export function analyzeQueuePosition(args: {
         requestsAheadCount = count;
         sharesAhead = sumShares;
       } else {
-        scanTruncatedBeforeHead = true;
-      }
-    }
-
-    const headEntry = byId.get(head);
-    if (headEntry && headEntry.sharesRemaining > 0n) {
-      const headRem = secondsUntilEligible(headEntry.requestedAt, redeemCooldown, nowSeconds);
-      if (headRem !== null && headRem > 0) {
-        headStillInCooldown = true;
-        headCooldownRemainingSeconds = headRem;
+        scanIncomplete = true;
       }
     }
   }
 
+  const positiveExitRate =
+    exitPricePerShareUsdfr !== undefined && exitPricePerShareUsdfr > 0n
+      ? exitPricePerShareUsdfr
+      : undefined;
+  const sharesAheadUsdfr =
+    sharesAhead !== null && positiveExitRate !== undefined
+      ? (sharesAhead * positiveExitRate) / ONE_SHARE_UNIT
+      : null;
+  const ownSharesUsdfr =
+    positiveExitRate !== undefined
+      ? (request.sharesRemaining * positiveExitRate) / ONE_SHARE_UNIT
+      : null;
+  const totalNeededUsdfr =
+    sharesAheadUsdfr !== null && ownSharesUsdfr !== null
+      ? sharesAheadUsdfr + ownSharesUsdfr
+      : null;
+
+  const budgetBelowMinimum =
+    effectiveEpochBudget !== undefined &&
+    (effectiveEpochBudget === 0n ||
+      (minRedemptionValue !== undefined && effectiveEpochBudget < minRedemptionValue));
+
   let primaryReason: QueuePositionBlocker;
-  if (reserveLossExitsLocked === true) {
+  if (recentlySettled) {
+    primaryReason = "recently-settled";
+  } else if (paused === true) {
+    primaryReason = "queue-paused";
+  } else if (reserveLossExitsLocked === true) {
     primaryReason = "reserve-loss-locked";
   } else if (unresolvedPastDueExposure !== undefined && unresolvedPastDueExposure > 0n) {
     primaryReason = "past-due-frozen";
@@ -193,33 +248,69 @@ export function analyzeQueuePosition(args: {
     primaryReason = "loading";
   } else if (ownRemaining > 0) {
     primaryReason = "own-cooldown";
+  } else if (scanIncomplete) {
+    primaryReason = "loading";
   } else if ((requestsAheadCount !== null && requestsAheadCount > 0) || scanTruncatedBeforeHead) {
     primaryReason = "fifo-ahead";
-  } else if (headStillInCooldown) {
-    primaryReason = "head-cooldown";
-  } else if (epochEndsAt !== undefined && nowSeconds !== null && Number(epochEndsAt) > nowSeconds) {
+  } else if (
+    isSettling !== true &&
+    epochEndsAt !== undefined &&
+    nowSeconds !== null &&
+    Number(epochEndsAt) > nowSeconds
+  ) {
     primaryReason = "epoch-waiting";
-  } else if (availableLiquidity !== undefined && availableLiquidity === 0n) {
+  } else if (budgetBelowMinimum) {
     primaryReason = "no-liquidity";
   } else if (
     head === undefined ||
     epochEndsAt === undefined ||
     nowSeconds === null ||
     unresolvedPastDueExposure === undefined ||
-    reserveLossExitsLocked === undefined
+    reserveLossExitsLocked === undefined ||
+    (isSettling === true && settlementBudgetRemaining === undefined)
   ) {
     primaryReason = "loading";
   } else {
     primaryReason = "awaiting-keeper";
   }
 
+  let timingEstimate: QueueTimingEstimate;
+  if (primaryReason === "recently-settled") {
+    timingEstimate = {kind: "recently-settled"};
+  } else if (
+    primaryReason === "queue-paused" ||
+    primaryReason === "reserve-loss-locked" ||
+    primaryReason === "past-due-frozen"
+  ) {
+    timingEstimate = {kind: "paused-or-frozen"};
+  } else if (primaryReason === "own-cooldown") {
+    timingEstimate = {kind: "cooldown"};
+  } else if (budgetBelowMinimum && effectiveEpochBudget !== undefined) {
+    timingEstimate = {
+      kind: "below-settlement-minimum",
+      budgetUsdfr: effectiveEpochBudget,
+      minRedemptionValue,
+    };
+  } else if (totalNeededUsdfr !== null && effectiveEpochBudget !== undefined) {
+    timingEstimate =
+      totalNeededUsdfr <= effectiveEpochBudget
+        ? {kind: "fits-next-window", totalNeededUsdfr, budgetUsdfr: effectiveEpochBudget}
+        : {kind: "exceeds-epoch-budget", totalNeededUsdfr, budgetUsdfr: effectiveEpochBudget};
+  } else {
+    timingEstimate = {kind: "unavailable"};
+  }
+
   return {
     requestsAheadCount,
     aheadIdsPreview,
     sharesAhead,
-    headStillInCooldown,
-    headCooldownRemainingSeconds,
+    sharesAheadUsdfr,
+    ownSharesUsdfr,
+    totalNeededUsdfr,
+    effectiveEpochBudget,
     primaryReason,
+    timingEstimate,
     scanTruncatedBeforeHead,
+    scanIncomplete,
   };
 }

@@ -504,15 +504,26 @@ export function createBaseEthRpcClient(ethRpcUrl: string, signal?: AbortSignal) 
 }
 
 const MAX_BASE_CODE_CACHE = 256;
-const cachedBaseContractCode = new Map<string, Hex>();
+const BASE_CODE_CACHE_TTL_MS = 5 * 60_000;
+const cachedBaseContractCode = new Map<string, {code: Hex; expiresAt: number}>();
 
-function setBoundedBaseCode(key: string, code: Hex): void {
+function getBoundedBaseCode(key: string, now = Date.now()): Hex | undefined {
+  const entry = cachedBaseContractCode.get(key);
+  if (!entry) return undefined;
+  if (now >= entry.expiresAt) {
+    cachedBaseContractCode.delete(key);
+    return undefined;
+  }
+  return entry.code;
+}
+
+function setBoundedBaseCode(key: string, code: Hex, now = Date.now()): void {
   cachedBaseContractCode.delete(key);
   if (cachedBaseContractCode.size >= MAX_BASE_CODE_CACHE) {
     const oldest = cachedBaseContractCode.keys().next().value;
     if (oldest !== undefined) cachedBaseContractCode.delete(oldest);
   }
-  cachedBaseContractCode.set(key, code);
+  cachedBaseContractCode.set(key, {code, expiresAt: now + BASE_CODE_CACHE_TTL_MS});
 }
 
 /** Test helper: clears module-level verified chainId and immutable contract code caches. */
@@ -560,13 +571,18 @@ export function createBaseBridgeReaders(
         }
         return {number: block.number, hash: block.hash, timestamp: block.timestamp};
       },
-      async code(at, block) {
+      async code(at, block, options) {
         const codeKey = `${chainId}:${url}:${at.toLowerCase()}`;
-        const cached = cachedBaseContractCode.get(codeKey);
-        if (cached !== undefined) return cached;
+        if (!options?.skipCache) {
+          const cached = getBoundedBaseCode(codeKey);
+          if (cached !== undefined) return cached;
+        }
         const result = await client.getCode({address: at, blockNumber: block});
-        // Only cache non-empty deployed contract runtime code; never cache "0x" EOAs or empty responses.
-        if (result && result !== "0x") setBoundedBaseCode(codeKey, result);
+        // Only cache non-empty deployed contract runtime code with a bounded TTL; never cache
+        // user account probes (skipCache), "0x" EOAs, or revocable EIP-7702 delegation designators.
+        if (!options?.skipCache && result && result !== "0x" && !/^0xef0100/i.test(result)) {
+          setBoundedBaseCode(codeKey, result);
+        }
         return result;
       },
       storage: (at, slot, block) => client.getStorageAt({address: at, slot, blockNumber: block}),

@@ -39,6 +39,7 @@ export function MarketsSurface() {
     if (tabSwitchError !== null) setTabSwitchError(null);
   }
   const switchSeqRef = useRef(0);
+  const switchingTabRef = useRef(false);
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -57,17 +58,24 @@ export function MarketsSurface() {
   const selectNetwork = (next: "ethereum" | "bsc" | "base" | "solana") => {
     setNetwork(next);
     setTabSwitchError(null);
-    if (busy || ethSafeContext || next === "solana") return;
+    // Base Morpho market is read-only (no Base wallet writes wired yet), so only auto-switch on
+    // write-enabled EVM tabs (Ethereum and BNB Chain), and skip overlapping requests (-32002).
+    if (busy || ethSafeContext || next === "solana" || next === "base" || switchingTabRef.current) return;
+    switchingTabRef.current = true;
     const seq = ++switchSeqRef.current;
     void requestWalletNetworkSwitch({
       target: next,
       isConnected,
       currentChainId: chainId,
       connector,
-    }).then((result) => {
-      if (switchSeqRef.current !== seq) return;
-      if (!result.ok) setTabSwitchError(result.message);
-    });
+    })
+      .then((result) => {
+        if (switchSeqRef.current !== seq) return;
+        if (!result.ok) setTabSwitchError(result.message);
+      })
+      .finally(() => {
+        if (switchSeqRef.current === seq) switchingTabRef.current = false;
+      });
   };
   return (
     <div className="space-y-6">

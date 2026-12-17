@@ -10,7 +10,7 @@ import {
   type Hex,
 } from "viem";
 import {mainnet} from "viem/chains";
-import {handleRpcProxyRequest, rpcProxyEntryRefusal} from "@/lib/rpcProxy.server";
+import {handleRpcProxyRequest, resetRpcProxyStateForTests, rpcProxyEntryRefusal} from "@/lib/rpcProxy.server";
 import {V4_QUOTER, V4_QUOTER_ABI, encodeQuoteCall} from "@/lib/uniswapV4Swap";
 import {MARKET_SAFE_ABI, MORPHO_MARKET, treasurySupplyDigest} from "@/lib/morphoMarket";
 import {V2_ROUTER, V2_ROUTER_ABI} from "@/lib/uniswapV2SusdfrLiquidity";
@@ -22,6 +22,7 @@ const FACTORY_ADDR = "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f" as Address;
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetRpcProxyStateForTests();
 });
 
 /**
@@ -213,5 +214,130 @@ describe("viem Multicall3 batching compatibility with /api/rpc depth-0-only rule
       {chainId: 1},
     );
     expect(refusal).toBeNull();
+  });
+
+  it("evicts stale cached eth_blockNumber when eth_getTransactionReceipt observes a higher block", async () => {
+    let blockCalls = 0;
+    let currentBlock = "0x1900000";
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? "{}"));
+      const batch = Array.isArray(payload) ? payload : [payload];
+      const answers = batch.map((item: {id: unknown; method: string}) => {
+        if (item.method === "eth_chainId") return {jsonrpc: "2.0", id: item.id, result: "0x1"};
+        if (item.method === "eth_blockNumber") {
+          blockCalls += 1;
+          return {jsonrpc: "2.0", id: item.id, result: currentBlock};
+        }
+        if (item.method === "eth_getTransactionReceipt") {
+          return {
+            jsonrpc: "2.0",
+            id: item.id,
+            result: {
+              blockNumber: "0x1900001",
+              blockHash: `0x${"11".repeat(32)}`,
+              transactionHash: `0x${"22".repeat(32)}`,
+              status: "0x1",
+            },
+          };
+        }
+        return {jsonrpc: "2.0", id: item.id, result: "0x"};
+      });
+      return new Response(JSON.stringify(Array.isArray(payload) ? answers : answers[0]), {
+        status: 200,
+        headers: {"content-type": "application/json"},
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const post = async (body: unknown) => {
+      const req = new Request("https://forestroadvault.com/api/rpc", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://forestroadvault.com",
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify(body),
+      });
+      const res = await handleRpcProxyRequest(req, {
+        chainId: 1,
+        upstreamUrl: "https://upstream-evict.example/v2/key",
+      });
+      return (await res.json()) as {result?: unknown};
+    };
+
+    // Warm eth_blockNumber micro-cache at 0x1900000.
+    expect((await post({jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: []})).result).toBe("0x1900000");
+    expect((await post({jsonrpc: "2.0", id: 2, method: "eth_blockNumber", params: []})).result).toBe("0x1900000");
+    expect(blockCalls).toBe(1);
+
+    // Receipt arrives in block 0x1900001; upstream head is now 0x1900001.
+    currentBlock = "0x1900001";
+    await post({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "eth_getTransactionReceipt",
+      params: [`0x${"22".repeat(32)}`],
+    });
+
+    // Next eth_blockNumber MUST bypass the evicted 0x1900000 entry and return 0x1900001.
+    expect((await post({jsonrpc: "2.0", id: 4, method: "eth_blockNumber", params: []})).result).toBe("0x1900001");
+    expect(blockCalls).toBe(2);
+  });
+
+  it("admits canonical mainnet V2 USDC/sUSDfr pair post-mint views and refuses unallowlisted pairs/selectors", () => {
+    const V2_PAIR = "0xA3A922Ecfa8cb41154AcA336462c822F16FEfab4";
+    const pairAbi = parseAbi([
+      "function token0() view returns (address)",
+      "function token1() view returns (address)",
+      "function balanceOf(address) view returns (uint256)",
+      "function sync()",
+    ]);
+    for (const fn of ["token0", "token1"] as const) {
+      expect(
+        rpcProxyEntryRefusal(
+          {method: "eth_call", params: [{to: V2_PAIR, data: encodeFunctionData({abi: pairAbi, functionName: fn})}, "latest"]},
+          {chainId: 1},
+        ),
+      ).toBeNull();
+    }
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [
+            {
+              to: V2_PAIR,
+              data: encodeFunctionData({
+                abi: pairAbi,
+                functionName: "balanceOf",
+                args: ["0x7FDe637d685A5486CCb1B0a8eF658Ad1a08e8337"],
+              }),
+            },
+            "latest",
+          ],
+        },
+        {chainId: 1},
+      ),
+    ).toBeNull();
+    // Non-allowlisted selector on the V2 pair and arbitrary non-canonical pair remain blocked.
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: V2_PAIR, data: encodeFunctionData({abi: pairAbi, functionName: "sync"})}, "latest"]},
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [
+            {to: "0x1111111111111111111111111111111111111111", data: encodeFunctionData({abi: pairAbi, functionName: "token0"})},
+            "latest",
+          ],
+        },
+        {chainId: 1},
+      ),
+    ).not.toBeNull();
   });
 });

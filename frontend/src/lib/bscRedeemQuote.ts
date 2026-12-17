@@ -280,8 +280,8 @@ export async function prepareRedeemQuote(config: {bindings: BridgeBindings; rede
     eth.code(b.adapter, e.number),
     bsc.code(b.oft, s.number),
     eth.code(B.vault, e.number),
-    bsc.code(input.account, s.number),
-    eth.code(input.account, e.number),
+    bsc.code(input.account, s.number, {skipCache: true}),
+    eth.code(input.account, e.number, {skipCache: true}),
   ]);
   requireThat(adapterCode && oftCode && same(keccak256(adapterCode), b.codeHashes.adapter) && same(keccak256(oftCode), b.codeHashes.oft), "The share bridge's code changed.");
   requireThat(vaultCode && vaultCode !== "0x" && same(keccak256(vaultCode), MAINNET_VAULT_PROXY_CODE_HASH), "The Ethereum vault proxy code changed.");

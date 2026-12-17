@@ -20,6 +20,7 @@ import {assertMarketQuoteCurrent, isMarketQuoteCurrent, type MarketQuoteTiming} 
 import {simulateSafeMarketCalls} from "@/lib/morphoSafe";
 import {assertNoTreasurySupply, clearResolvedTreasuryProposal, readTreasuryProposal, reserveTreasuryProposal,
   REVIEWED_TREASURY_GENERATOR, saveTreasuryProposal, treasuryProposalState} from "@/lib/morphoTreasury";
+import {formatSwitchError} from "@/lib/walletChainSwitch";
 import {ConnectControl} from "./ConnectControl";
 import {ActionButton, AmountInput, StatusLine, busyLabelFor} from "./WriteBits";
 import {useWriteFlow} from "./useWriteFlow";
@@ -311,8 +312,8 @@ export function MorphoMarketSurface({
       <p className="mt-5 text-[13px] text-ink-faint">{fresh ? `Read at Ethereum block ${snapshot!.block.toLocaleString("en-US")}. Displayed rates are averages since the market's last update and change with utilization.` : "Current market figures are unavailable. Refresh before making a decision."}</p>
     </section>
     {networkReason ? <div role="status" className="border-l-2 border-accent pl-4 text-sm text-ink-muted">{networkReason}
-      {IS_MAINNET && wallet && !correctNetwork && !safe.context ? <button type="button" className="u-link ml-2 inline-flex min-h-[24px] items-center text-accent" onClick={() => switchChain({chainId: 1})}>Switch to Ethereum</button> : null}
-      {switchChainError ? <p role="alert" className="mt-2 text-danger">{switchChainError.message.length < 180 ? switchChainError.message : "Could not switch networks. Switch to Ethereum mainnet in your wallet."}</p> : null}</div> : null}
+      {IS_MAINNET && wallet && !correctNetwork && !safe.context ? <button type="button" disabled={Boolean(switchingChain)} className="u-link ml-2 inline-flex min-h-[24px] items-center text-accent disabled:opacity-50" onClick={() => switchChain({chainId: 1})}>{switchingChain ? "Switching…" : "Switch to Ethereum"}</button> : null}
+      {switchChainError ? <p role="alert" className="mt-2 text-danger">{formatSwitchError(switchChainError, "ethereum")}</p> : null}</div> : null}
     {marketQuery.isError ? <div role="alert" className="text-sm text-danger">Market data could not be verified. No balances have been assumed. <button type="button" className="u-link inline-flex min-h-[24px] items-center" onClick={() => void marketQuery.refetch()}>Retry</button></div> : null}
     {safe.error ? <p role="alert" className="text-sm text-danger">{safe.error}</p> : null}
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">

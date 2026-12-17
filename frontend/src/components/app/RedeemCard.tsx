@@ -18,7 +18,13 @@ import {useAccount, usePublicClient, useReadContract, useReadContracts} from "wa
 import {CONTRACTS, EXPLORER_BASE_URL, IS_TESTNET, STABLE_SYMBOL} from "@/config/contracts";
 import {CONTROLLER_ABI, ERC20_ABI, IMPAIRMENT_SOURCE_ABI, QUEUE_ABI, RESERVES_ABI, SHARE_DECIMALS, VAULT_ABI} from "@/lib/abi";
 import {fmtAmount, fmtCountdown} from "@/lib/format";
-import {analyzeQueuePosition, eligibleAtSeconds, secondsUntilEligible, type ScannedQueueEntry} from "@/lib/queue";
+import {
+  analyzeQueuePosition,
+  eligibleAtSeconds,
+  formatSafeUtcMinute,
+  secondsUntilEligible,
+  type ScannedQueueEntry,
+} from "@/lib/queue";
 import {exitFreezeExposure} from "@/lib/exitFreeze";
 import {useWriteFlow} from "@/components/app/useWriteFlow";
 import {useNowSeconds} from "@/components/app/useNowSeconds";
@@ -34,7 +40,12 @@ import {
   solanaRedeemBuildEnabled,
 } from "@/lib/multichainFlags";
 import {NETWORK_TABS_BUSY_HINT, useReportBusy} from "@/components/app/useReportBusy";
-import {networkLabelForSwitch, requestWalletNetworkSwitch} from "@/lib/walletChainSwitch";
+import {
+  networkLabelForSwitch,
+  requestWalletNetworkSwitch,
+  type EvmSurfaceNetwork,
+  type WalletSwitchResult,
+} from "@/lib/walletChainSwitch";
 
 const {Panel: BscRedeemPanel, reset: resetBscRedeemPanel} = createRetryableDynamic(() =>
   dynamic(() => import("@/components/app/BscRedeemPanel").then((m) => m.BscRedeemPanel), {ssr: false}),
@@ -76,6 +87,7 @@ export function RedeemCard({
   onSwitchToEthereum,
   switchingToEthereum = false,
   switchToEthereumError,
+  onSwitchNetwork,
 }: {
   writesEnabled: boolean;
   chainOk: boolean;
@@ -84,6 +96,7 @@ export function RedeemCard({
   onSwitchToEthereum?: () => void;
   switchingToEthereum?: boolean;
   switchToEthereumError?: string | null;
+  onSwitchNetwork?: (target: EvmSurfaceNetwork) => Promise<WalletSwitchResult>;
 }) {
   const {isConnected, chainId, connector} = useAccount();
   const [network, setNetwork] = useState<"ethereum" | "bsc" | "base" | "solana">("ethereum");
@@ -95,6 +108,7 @@ export function RedeemCard({
     if (tabSwitchError !== null) setTabSwitchError(null);
   }
   const switchSeqRef = useRef(0);
+  const switchingTabRef = useRef(false);
   const [ethBusy, setEthBusy] = useState(false);
   const [bscBusy, setBscBusy] = useState(false);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -108,19 +122,27 @@ export function RedeemCard({
     setNetwork(n);
     setTabSwitchError(null);
     if (n !== "ethereum") setVisited((v) => (v[n] ? v : {...v, [n]: true}));
-    if (busy || n === "solana") return;
+    if (busy || n === "solana" || switchingTabRef.current) return;
+    switchingTabRef.current = true;
     const seq = ++switchSeqRef.current;
-    void requestWalletNetworkSwitch({
-      target: n,
-      isConnected,
-      currentChainId: chainId,
-      forceSwitch: n === "ethereum" && Boolean(onSwitchToEthereum),
-      connector,
-      switchEthereumChain: n === "ethereum" ? onSwitchToEthereum : undefined,
-    }).then((result) => {
-      if (switchSeqRef.current !== seq) return;
-      if (!result.ok) setTabSwitchError(result.message);
-    });
+    const switchPromise = onSwitchNetwork
+      ? onSwitchNetwork(n)
+      : requestWalletNetworkSwitch({
+          target: n,
+          isConnected,
+          currentChainId: chainId,
+          forceSwitch: n === "ethereum" && Boolean(onSwitchToEthereum),
+          connector,
+          switchEthereumChain: n === "ethereum" ? onSwitchToEthereum : undefined,
+        });
+    void switchPromise
+      .then((result) => {
+        if (switchSeqRef.current !== seq) return;
+        if (!result.ok) setTabSwitchError(result.message);
+      })
+      .finally(() => {
+        if (switchSeqRef.current === seq) switchingTabRef.current = false;
+      });
   };
   if (!anyRemote) {
     return (
@@ -281,6 +303,25 @@ function EthereumRedeemCard({
     functionName: "head",
     query: {enabled: active && Boolean(address), ...QUEUE_POLL},
   });
+  const {data: queuePaused, refetch: refetchQueuePaused} = useReadContract({
+    address: queue,
+    abi: QUEUE_ABI,
+    functionName: "paused",
+    query: {enabled: active && Boolean(address), ...QUEUE_POLL},
+  });
+  const {data: minRedemptionValue, refetch: refetchMinRedemptionValue} = useReadContract({
+    address: queue,
+    abi: QUEUE_ABI,
+    functionName: "minRedemptionValue",
+    query: {enabled: active && Boolean(address), ...QUEUE_POLL},
+  });
+  const {data: exitPricePerShareUsdfr} = useReadContract({
+    address: vault,
+    abi: VAULT_ABI,
+    functionName: "previewRedeem",
+    args: [10n ** BigInt(SHARE_DECIMALS)],
+    query: {enabled: active && Boolean(address), ...QUEUE_POLL},
+  });
   const {data: totalRequests, refetch: refetchTotalRequests} = useReadContract({
     address: queue, abi: QUEUE_ABI, functionName: "totalRequests", query: {enabled: active, ...QUEUE_POLL},
   });
@@ -431,6 +472,8 @@ function EthereumRedeemCard({
       void refetchSettlementBudget();
       void refetchAvailableLiquidity();
       void refetchQueueHead();
+      void refetchQueuePaused();
+      void refetchMinRedemptionValue();
       void refetchTotalRequests();
       void refetchRedeemCooldown();
       void refetchScanned();
@@ -442,7 +485,9 @@ function EthereumRedeemCard({
     refetchEpochEndsAt,
     refetchIsSettling,
     refetchLookedUpRequest,
+    refetchMinRedemptionValue,
     refetchQueueHead,
+    refetchQueuePaused,
     refetchRedeemCooldown,
     refetchScanned,
     refetchSettlementBudget,
@@ -905,7 +950,7 @@ function EthereumRedeemCard({
           onSwitchToEthereum ? "Switching…" : preparingInstant ? "Preparing…" : busyLabelFor(flow.status)
         }
         busy={onSwitchToEthereum ? switchingToEthereum : writeBusy}
-        disabled={onSwitchToEthereum ? writeBusy || switchingToEthereum : !canSubmit}
+        disabled={onSwitchToEthereum ? writeBusy || claimFlow.busy || switchingToEthereum : !canSubmit}
         onClick={onSwitchToEthereum ?? act}
       />
       {onSwitchToEthereum && switchToEthereumError ? (
@@ -1004,16 +1049,19 @@ function EthereumRedeemCard({
                           availableLiquidity,
                           unresolvedPastDueExposure,
                           reserveLossExitsLocked,
+                          paused: queuePaused as boolean | undefined,
+                          isSettling: isSettling as boolean | undefined,
+                          settlementBudgetRemaining: settlementBudgetRemaining as bigint | undefined,
+                          minRedemptionValue: minRedemptionValue as bigint | undefined,
+                          exitPricePerShareUsdfr: exitPricePerShareUsdfr as bigint | undefined,
                         })
                       : null;
                   const eligibleAtIso =
                     redeemCooldown !== undefined
-                      ? `${new Date(Number(eligibleAtSeconds(r.requestedAt, redeemCooldown)) * 1_000).toISOString().slice(0, 16).replace("T", " ")} UTC`
+                      ? formatSafeUtcMinute(eligibleAtSeconds(r.requestedAt, redeemCooldown))
                       : null;
                   const epochEndsIso =
-                    epochEndsAt !== undefined
-                      ? `${new Date(Number(epochEndsAt) * 1_000).toISOString().slice(0, 16).replace("T", " ")} UTC`
-                      : null;
+                    epochEndsAt !== undefined ? formatSafeUtcMinute(epochEndsAt) : null;
                   const queueExplorerUrl = EXPLORER_BASE_URL
                     ? `${EXPLORER_BASE_URL}/address/${queue}#readProxyContract`
                     : null;
@@ -1080,6 +1128,11 @@ function EthereumRedeemCard({
                       {diagnosis ? (() => {
                         const diagKey = r.id.toString();
                         const diagOpen = Boolean(expandedDiagnosticIds[diagKey]);
+                        const diagPausedOrFrozen =
+                          diagnosis.primaryReason === "queue-paused" ||
+                          diagnosis.primaryReason === "reserve-loss-locked" ||
+                          diagnosis.primaryReason === "past-due-frozen";
+                        const timing = diagnosis.timingEstimate;
                         return (
                           <div className="mt-2 border-t border-line pt-2 text-[11.5px] leading-relaxed text-ink-muted">
                             <button
@@ -1093,33 +1146,53 @@ function EthereumRedeemCard({
                               }
                               className="u-link cursor-pointer text-left font-medium text-ink hover:text-accent"
                             >
-                              {eligibilityCountdown === "now"
-                                ? "Why hasn't this settled yet? View live queue details"
-                                : "How settlement works & your FIFO queue position"}
+                              {eligibilityCountdown === "now" && r.assetsClaimable > 0n
+                                ? "Partially filled · view remaining FIFO queue details"
+                                : eligibilityCountdown === "now"
+                                  ? "Why hasn't this settled yet? View live queue details"
+                                  : "How settlement works & your FIFO queue position"}
                             </button>
                             {diagOpen ? (
                               <div className="mt-2 space-y-2">
                                 <p className="font-medium text-ink">
-                                  {diagnosis.primaryReason === "reserve-loss-locked"
-                                    ? "Settlement is currently paused by a reserve-loss lock until reconciliation completes."
-                                    : diagnosis.primaryReason === "past-due-frozen"
-                                      ? "Settlement is currently paused while unresolved past-due loan exposure is being resolved."
-                                      : diagnosis.primaryReason === "own-cooldown"
-                                        ? `Still inside the mandatory minimum hold (${eligibilityCountdown ?? "loading"} left${eligibleAtIso ? `; eligible ${eligibleAtIso}` : ""}).`
-                                        : diagnosis.primaryReason === "fifo-ahead"
-                                          ? diagnosis.requestsAheadCount !== null
-                                            ? `${diagnosis.requestsAheadCount} ${diagnosis.requestsAheadCount === 1 ? "request is" : "requests are"} ahead of you in strict FIFO order${diagnosis.aheadIdsPreview.length > 0 ? ` (${diagnosis.aheadIdsPreview.map((id) => `#${id.toString()}`).join(", ")}${diagnosis.requestsAheadCount > diagnosis.aheadIdsPreview.length ? ", …" : ""})` : ""}${diagnosis.sharesAhead !== null ? `, totaling ${fmtAmount(diagnosis.sharesAhead, SHARE_DECIMALS, 4)} sUSDfr` : ""}. Earlier requests must fill first within each epoch's liquidity budget.`
-                                            : "Earlier requests are ahead of you in strict FIFO order (queue head sits before the latest 500-request scan window)."
-                                          : diagnosis.primaryReason === "head-cooldown"
-                                            ? `The front of the queue${queueHead !== undefined ? ` (#${(queueHead as bigint).toString()})` : ""} is still in its minimum hold${diagnosis.headCooldownRemainingSeconds !== null ? ` (${fmtCountdown(diagnosis.headCooldownRemainingSeconds)} left)` : ""}.`
-                                            : diagnosis.primaryReason === "epoch-waiting"
-                                              ? `You are next in line at the front of the queue; the next settlement window opens in ${epochCountdown ?? "soon"}${epochEndsIso ? ` (${epochEndsIso})` : ""}.`
-                                              : diagnosis.primaryReason === "no-liquidity"
-                                                ? "You are eligible at the front of the queue, waiting for idle reserve liquidity to replenish for settlement."
-                                                : diagnosis.primaryReason === "awaiting-keeper"
-                                                  ? "Your request is eligible at the front of the queue and ready for the keeper's next settlement transaction."
-                                                  : "Loading live queue state from chain…"}
+                                  {diagnosis.primaryReason === "recently-settled"
+                                    ? "Queue head has passed this request on-chain; refreshing your live claimable USDfr balance."
+                                    : diagnosis.primaryReason === "queue-paused"
+                                      ? "Settlement is currently paused on the RedemptionQueue contract until unpaused."
+                                      : diagnosis.primaryReason === "reserve-loss-locked"
+                                        ? "Settlement is currently paused by a reserve-loss lock until reconciliation completes."
+                                        : diagnosis.primaryReason === "past-due-frozen"
+                                          ? "Settlement is currently paused while unresolved past-due loan exposure is being resolved."
+                                          : diagnosis.primaryReason === "own-cooldown"
+                                            ? `Still inside the mandatory minimum hold (${eligibilityCountdown ?? "loading"} left${eligibleAtIso ? `; eligible ${eligibleAtIso}` : ""}).`
+                                            : diagnosis.primaryReason === "fifo-ahead"
+                                              ? diagnosis.requestsAheadCount !== null
+                                                ? `${diagnosis.requestsAheadCount} ${diagnosis.requestsAheadCount === 1 ? "request is" : "requests are"} ahead of you in strict FIFO order${diagnosis.aheadIdsPreview.length > 0 ? ` (${diagnosis.aheadIdsPreview.map((id) => `#${id.toString()}`).join(", ")}${diagnosis.requestsAheadCount > diagnosis.aheadIdsPreview.length ? ", …" : ""})` : ""}${diagnosis.sharesAhead !== null ? `, totaling ${fmtAmount(diagnosis.sharesAhead, SHARE_DECIMALS, 4)} sUSDfr` : ""}${diagnosis.sharesAheadUsdfr !== null ? ` (~${fmtAmount(diagnosis.sharesAheadUsdfr, 18, 2)} USDfr)` : ""}. Earlier requests must fill first within each epoch's liquidity budget.`
+                                                : "Earlier requests are ahead of you in strict FIFO order (queue head sits before the latest 500-request scan window)."
+                                              : diagnosis.primaryReason === "epoch-waiting"
+                                                ? `You are next in line at the front of the queue; the next settlement window opens in ${epochCountdown ?? "soon"}${epochEndsIso ? ` (${epochEndsIso})` : ""}.`
+                                                : diagnosis.primaryReason === "no-liquidity"
+                                                  ? "You are eligible at the front of the queue, waiting for qualified idle reserve liquidity to replenish above the settlement minimum."
+                                                  : diagnosis.primaryReason === "awaiting-keeper"
+                                                    ? "Your request is eligible at the front of the queue and ready for the keeper's next settlement transaction."
+                                                    : "Loading live queue state from chain…"}
                                 </p>
+                                {timing.kind !== "unavailable" ? (
+                                  <p className="rounded-card border border-line bg-surface-2 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted">
+                                    <span className="font-medium text-ink">Estimated claim timing (not guaranteed): </span>
+                                    {timing.kind === "recently-settled"
+                                      ? "Appears newly settled on-chain; wait a moment or refresh for the Claim button to appear."
+                                      : timing.kind === "paused-or-frozen"
+                                        ? "Paused until the active freeze or pause clears; FIFO settlement resumes afterward with no fixed payout date."
+                                        : timing.kind === "cooldown"
+                                          ? `Earliest possible settlement is in the first settlement window after ${eligibleAtIso ?? "your cooldown ends"}, subject to FIFO order and available epoch liquidity.`
+                                          : timing.kind === "below-settlement-minimum"
+                                            ? `Current epoch budget (${fmtAmount(timing.budgetUsdfr, 18, 2)} USDfr) is below the settlement minimum. Settlement will begin once qualified idle reserve liquidity replenishes from borrower repayments or seasoned primary inflows (21d), so an exact claim date cannot be fixed in advance.`
+                                            : timing.kind === "fits-next-window"
+                                              ? `At the current epoch budget (${fmtAmount(timing.budgetUsdfr, 18, 2)} USDfr), requests ahead plus yours (~${fmtAmount(timing.totalNeededUsdfr, 18, 2)} USDfr) fit within 1 settlement window${isSettling === true ? " (active settling epoch)" : epochEndsIso ? ` (next window ${epochEndsIso})` : ""}, subject to liquidity holding and no freeze activating.`
+                                              : `Requests ahead plus yours (~${fmtAmount(timing.totalNeededUsdfr, 18, 2)} USDfr) exceed the current epoch budget (${fmtAmount(timing.budgetUsdfr, 18, 2)} USDfr). Settlement depends on idle reserve liquidity replenishing from borrower repayments or seasoned primary inflows (21d), so an exact claim date cannot be guaranteed in advance.`}
+                                  </p>
+                                ) : null}
                                 <dl className="space-y-1 font-mono text-[11px] text-ink-faint">
                                   <div className="flex flex-wrap justify-between gap-x-2">
                                     <dt>Your request / Queue head</dt>
@@ -1130,30 +1203,36 @@ function EthereumRedeemCard({
                                   <div className="flex flex-wrap justify-between gap-x-2">
                                     <dt>Requests ahead (FIFO)</dt>
                                     <dd className="text-ink-muted">
-                                      {diagnosis.scanTruncatedBeforeHead
-                                        ? "Outside 500-request scan (check Etherscan)"
-                                        : diagnosis.requestsAheadCount === null
-                                          ? "loading"
-                                          : diagnosis.requestsAheadCount === 0
-                                            ? "0 (front of queue)"
-                                            : `${diagnosis.requestsAheadCount} (${fmtAmount(diagnosis.sharesAhead ?? 0n, SHARE_DECIMALS, 4)} sUSDfr)`}
+                                      {diagnosis.primaryReason === "recently-settled"
+                                        ? "Passed by queue head (refreshing)"
+                                        : diagnosis.scanTruncatedBeforeHead
+                                          ? "Outside 500-request scan (check Etherscan)"
+                                          : diagnosis.scanIncomplete || diagnosis.requestsAheadCount === null
+                                            ? "loading"
+                                            : diagnosis.requestsAheadCount === 0
+                                              ? "0 (front of queue)"
+                                              : `${diagnosis.requestsAheadCount} (${fmtAmount(diagnosis.sharesAhead ?? 0n, SHARE_DECIMALS, 4)} sUSDfr${diagnosis.sharesAheadUsdfr !== null ? ` · ~${fmtAmount(diagnosis.sharesAheadUsdfr, 18, 2)} USDfr` : ""})`}
                                     </dd>
                                   </div>
                                   <div className="flex flex-wrap justify-between gap-x-2">
                                     <dt>Next settlement window</dt>
                                     <dd className="text-ink-muted">
-                                      {epochOpen
-                                        ? "Open now (awaiting eligible head / keeper)"
-                                        : epochCountdown
-                                          ? `In ${epochCountdown}${epochEndsIso ? ` (${epochEndsIso})` : ""}`
-                                          : "loading"}
+                                      {diagPausedOrFrozen
+                                        ? "Paused while freeze / pause is active"
+                                        : isSettling === true
+                                          ? "Settling in progress"
+                                          : epochOpen
+                                            ? "Open now (awaiting eligible head / keeper)"
+                                            : epochCountdown
+                                              ? `In ${epochCountdown}${epochEndsIso ? ` (${epochEndsIso})` : ""}`
+                                              : "loading"}
                                     </dd>
                                   </div>
                                   <div className="flex flex-wrap justify-between gap-x-2">
-                                    <dt>Current epoch budget</dt>
+                                    <dt>{isSettling === true ? "Remaining settling budget" : "Current epoch budget"}</dt>
                                     <dd className="text-ink-muted">
-                                      {availableLiquidity !== undefined
-                                        ? `${fmtAmount(availableLiquidity, 18, 2)} USDfr`
+                                      {diagnosis.effectiveEpochBudget !== undefined
+                                        ? `${fmtAmount(diagnosis.effectiveEpochBudget, 18, 2)} USDfr`
                                         : "loading"}
                                     </dd>
                                   </div>
@@ -1164,12 +1243,16 @@ function EthereumRedeemCard({
                                     requests become eligible after the live hold ({cooldownDuration ?? "configured hold"}), then settle in strict FIFO order.
                                   </li>
                                   <li>
-                                    <span className="font-medium text-ink-muted">Epoch liquidity cap:</span>{" "}
-                                    each daily epoch settles up to the live epoch liquidity budget; a larger request ahead can span multiple epochs before reaching yours.
+                                    <span className="font-medium text-ink-muted">Epoch liquidity cap &amp; rollover:</span>{" "}
+                                    each epoch snapshots a fresh budget from qualified idle reserve cash (unused epoch budget does not stack additively, while qualified idle cash remains available across epochs). Larger requests ahead can span multiple epochs.
+                                  </li>
+                                  <li>
+                                    <span className="font-medium text-ink-muted">Unclaimed earlier fills do not block you:</span>{" "}
+                                    once an earlier request fills, the queue head advances immediately even if that holder has not clicked Claim yet; partial fills accumulate claimable USDfr until claimed.
                                   </li>
                                   <li>
                                     <span className="font-medium text-ink-muted">Precautionary freezes:</span>{" "}
-                                    settlement pauses if any facility has unresolved past-due exposure or a reserve-loss lock is active.
+                                    settlement pauses if the queue is paused, any facility has unresolved past-due exposure, or a reserve-loss lock is active.
                                   </li>
                                   <li>
                                     <span className="font-medium text-ink-muted">Where to claim &amp; custody:</span>{" "}

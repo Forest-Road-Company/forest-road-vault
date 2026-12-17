@@ -16,6 +16,8 @@ export type LiveYieldState =
 const FRESH_TTL_MS = 120_000;
 const REFRESH_INTERVAL_MS = 180_000;
 const STALE_CLIENT_TTL_MS = 420_000;
+const PRE_STALE_REFRESH_LEAD_MS = 30_000;
+const MIN_REFRESH_DELAY_MS = 15_000;
 
 let sharedData: LiveVaultYieldWire | null = null;
 let sharedFetchedAtMs: number | null = null;
@@ -30,19 +32,46 @@ function notifyListeners(): void {
   for (const listener of listeners) listener();
 }
 
+function nextRefreshDelayMs(now = Date.now()): number {
+  if (sharedFetchedAtMs === null) return REFRESH_INTERVAL_MS;
+  const elapsedMs = Math.max(0, now - sharedFetchedAtMs);
+  const untilPreStale = STALE_CLIENT_TTL_MS - elapsedMs - PRE_STALE_REFRESH_LEAD_MS;
+  if (untilPreStale < REFRESH_INTERVAL_MS) {
+    return Math.max(MIN_REFRESH_DELAY_MS, untilPreStale);
+  }
+  return REFRESH_INTERVAL_MS;
+}
+
+function scheduleNextRefresh(delayMs = nextRefreshDelayMs()): void {
+  if (typeof window === "undefined" || listeners.size === 0) return;
+  if (sharedRefreshTimer !== null) {
+    window.clearTimeout(sharedRefreshTimer);
+    sharedRefreshTimer = null;
+  }
+  sharedRefreshTimer = window.setTimeout(() => {
+    sharedRefreshTimer = null;
+    if (listeners.size === 0) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      scheduleNextRefresh(REFRESH_INTERVAL_MS);
+      return;
+    }
+    void fetchLiveYieldOnce(true).finally(() => {
+      scheduleNextRefresh();
+    });
+  }, delayMs);
+}
+
 function startSharedPolling(): void {
   if (typeof window === "undefined") return;
   if (sharedRefreshTimer === null) {
-    sharedRefreshTimer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void fetchLiveYieldOnce(true);
-    }, REFRESH_INTERVAL_MS);
+    scheduleNextRefresh();
   }
   if (sharedVisibilityHandler === null && typeof document !== "undefined") {
     sharedVisibilityHandler = () => {
       if (document.visibilityState === "visible") {
-        notifyListeners();
-        void fetchLiveYieldOnce(false);
+        void fetchLiveYieldOnce(false).finally(() => {
+          scheduleNextRefresh();
+        });
       }
     };
     document.addEventListener("visibilitychange", sharedVisibilityHandler);
@@ -52,7 +81,7 @@ function startSharedPolling(): void {
 function stopSharedPollingIfIdle(): void {
   if (listeners.size > 0) return;
   if (sharedRefreshTimer !== null && typeof window !== "undefined") {
-    window.clearInterval(sharedRefreshTimer);
+    window.clearTimeout(sharedRefreshTimer);
     sharedRefreshTimer = null;
   }
   if (sharedVisibilityHandler !== null && typeof document !== "undefined") {
@@ -88,7 +117,7 @@ export function resetLiveYieldClientCacheForTests(): void {
   sharedLastErrorAt = null;
   sharedInflight = null;
   if (sharedRefreshTimer !== null && typeof window !== "undefined") {
-    window.clearInterval(sharedRefreshTimer);
+    window.clearTimeout(sharedRefreshTimer);
     sharedRefreshTimer = null;
   }
   if (sharedVisibilityHandler !== null && typeof document !== "undefined") {
@@ -138,6 +167,7 @@ async function fetchLiveYieldOnce(force = false): Promise<LiveVaultYieldWire | n
       sharedFetchedAtMs = receivedAtMs - ageMs;
       sharedResponseStale = parsed.stale === true || ageMs >= STALE_CLIENT_TTL_MS;
       sharedLastErrorAt = null;
+      scheduleNextRefresh(nextRefreshDelayMs(receivedAtMs));
       notifyListeners();
       return parsed;
     } catch {

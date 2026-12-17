@@ -8,7 +8,7 @@ export type BridgeHead = {number: bigint; hash: Hex; timestamp: bigint};
 export interface BridgeReader {
   readonly chainId: number;
   block(number?: bigint): Promise<BridgeHead>;
-  code(address: Address, block: bigint): Promise<Hex | undefined>;
+  code(address: Address, block: bigint, options?: {skipCache?: boolean}): Promise<Hex | undefined>;
   storage?(address:Address,slot:Hex,block:bigint):Promise<Hex|undefined>;
   read<T>(address: Address, abi: Abi, name: string, args: readonly unknown[], block: bigint): Promise<T>;
 }
