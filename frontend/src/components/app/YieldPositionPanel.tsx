@@ -265,32 +265,54 @@ export function YieldPositionPanel() {
   const deploymentTimestampCache = useRef<bigint | null>(null);
   const protocolHistoryBlockRef = useRef<bigint | undefined>(undefined);
   const loadProtocolHistoryRef = useRef<(() => void) | null>(null);
-  const {projectedSeniorIncome, protocolFeeBps} = useBookEconomics(undefined, Boolean(address));
+  const {
+    projectedSeniorIncome,
+    protocolFeeBps,
+    capped: bookCapped,
+    hasError: bookHasError,
+  } = useBookEconomics(undefined, Boolean(address));
   const vault = CONTRACTS.sUSDfr;
   const historyChainId = EXPECTED_CHAIN.id;
 
   const liveYield = useLiveYield();
   const [estimateDepositUsd, setEstimateDepositUsd] = useState<number>(10_000);
-  const {data} = useReadContracts({
-    query: POLL,
-    contracts: [
-      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "totalAssets"},
-      {address: CONTRACTS.sUSDfr!, abi: ERC20_ABI, functionName: "totalSupply"},
-      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "unvestedYield"},
+  const vaultSummaryContracts = useMemo(
+    () => [
+      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "totalAssets" as const},
+      {address: CONTRACTS.sUSDfr!, abi: ERC20_ABI, functionName: "totalSupply" as const},
+      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "unvestedYield" as const},
       // AUDIT R15-03. The WINDOW, not the stream balance, `unvestedYield()` is zero for
       // three distinct reasons and cannot state whether streaming is configured.
-      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "yieldVestingPeriod"},
-      {
-        address: CONTRACTS.sUSDfr!,
-        abi: ERC20_ABI,
-        functionName: "balanceOf",
-        args: address ? [address] : [zeroAddress],
-      },
+      {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "yieldVestingPeriod" as const},
+      ...(address
+        ? [
+            {
+              address: CONTRACTS.sUSDfr!,
+              abi: ERC20_ABI,
+              functionName: "balanceOf" as const,
+              args: [address] as const,
+            },
+          ]
+        : []),
     ],
+    [address],
+  );
+  const {
+    data: rawSummaryData,
+    error: summaryError,
+    failureReason: summaryFailureReason,
+  } = useReadContracts({
+    query: address ? POLL : PROTOCOL_POLL,
+    contracts: vaultSummaryContracts,
   });
+  const summaryFailed = Boolean(summaryFailureReason ?? summaryError);
+  const data = summaryFailed ? undefined : rawSummaryData;
+  const summaryProjectionFailed =
+    summaryFailed ||
+    Boolean(data && (data[1]?.status === "failure" || (address && data[4]?.status === "failure")));
 
   const {data: feeData} = useReadContracts({
-    query: {enabled: SUPPORTS_VAULT_FEE_ACCOUNTING, ...POLL},
+    query: {enabled: SUPPORTS_VAULT_FEE_ACCOUNTING && Boolean(address), ...POLL},
     contracts: [
       {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "performanceFeeBps"},
       {address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "managementFeeBps"},
@@ -302,15 +324,15 @@ export function YieldPositionPanel() {
   const outstandingAssets = data?.[0]?.result as bigint | undefined;
   const outstandingShares = data?.[1]?.result as bigint | undefined;
   const unvestedIncome = data?.[2]?.result as bigint | undefined;
-  const positionShares = data?.[4]?.result as bigint | undefined;
+  const positionShares = address ? (data?.[4]?.result as bigint | undefined) : undefined;
   const yieldVestingPeriod = data?.[3]?.result as bigint | undefined;
-  const performanceFeeBps = feeData?.[0]?.result as number | undefined;
-  const managementFeeBps = feeData?.[1]?.result as number | undefined;
-  const maxManagementFeeBps = feeData?.[2]?.result as number | undefined;
-  const maxPerformanceFeeBps = feeData?.[3]?.result as number | undefined;
+  const performanceFeeBps = address ? (feeData?.[0]?.result as number | undefined) : undefined;
+  const managementFeeBps = address ? (feeData?.[1]?.result as number | undefined) : undefined;
+  const maxManagementFeeBps = address ? (feeData?.[2]?.result as number | undefined) : undefined;
+  const maxPerformanceFeeBps = address ? (feeData?.[3]?.result as number | undefined) : undefined;
 
   const {data: positionAssets} = useReadContracts({
-    query: {enabled: positionShares !== undefined && positionShares > 0n, ...POLL},
+    query: {enabled: Boolean(address) && positionShares !== undefined && positionShares > 0n, ...POLL},
     contracts: [
       {
         address: CONTRACTS.sUSDfr!,
@@ -321,7 +343,11 @@ export function YieldPositionPanel() {
     ],
   });
   const walletExitAssets =
-    positionShares === 0n ? 0n : (positionAssets?.[0]?.result as bigint | undefined);
+    !address
+      ? undefined
+      : positionShares === 0n
+        ? 0n
+        : (positionAssets?.[0]?.result as bigint | undefined);
 
   // Protocol-wide cumulative senior income comes from the CDN/server-cached
   // `/api/transparency/history` route instead of scanning deployment-to-tip WaterfallEngine
@@ -911,8 +937,15 @@ export function YieldPositionPanel() {
                 </div>
               ) : null}
               <p className="max-w-md text-[14px] leading-relaxed text-on-navy/70">
-                Connect a wallet holding sUSDfr to see your projected share of the
-                book&apos;s annual interest, in USDfr per year.
+                {!address
+                  ? "Connect a wallet holding sUSDfr to see your projected share of the book's annual interest, in USDfr per year."
+                  : positionShares === 0n
+                    ? "Hold sUSDfr in this wallet to see your projected share of the book's annual interest, in USDfr per year."
+                    : bookCapped === true
+                      ? "The live credit book exceeds the browser projection limit for per-wallet annual interest."
+                      : bookHasError === true || summaryProjectionFailed
+                        ? "Live credit-book projection is temporarily unavailable; refresh to retry."
+                        : "Reading the live credit book to calculate your projected share of annual interest, in USDfr per year."}
               </p>
             </div>
           )}

@@ -1650,4 +1650,83 @@ describe("safe read micro-caching", () => {
     );
     expect(nestedRes.body).toMatchObject({id: 5, error: {code: -32602}});
   });
+
+  it("does not pin a lagging replica's older eth_blockNumber into the 6s micro-cache after a higher receipt tip was observed", async () => {
+    upstream.chain = "0x1";
+    const txHash = `0x${"33".repeat(32)}`;
+    const blockAnswers = ["0x99", "0x100"]; // lagging replica 0x99 right after receipt at 0x100, then caught-up 0x100
+    upstream.forward = (payload) => {
+      const handle = (entry: {id: unknown; method: string}) => {
+        if (entry.method === "eth_getTransactionReceipt") {
+          return {jsonrpc: "2.0", id: entry.id, result: {transactionHash: txHash, blockNumber: "0x100", status: "0x1"}};
+        }
+        if (entry.method === "eth_blockNumber") {
+          return {jsonrpc: "2.0", id: entry.id, result: blockAnswers.shift() ?? "0x100"};
+        }
+        return {jsonrpc: "2.0", id: entry.id, result: "0x1"};
+      };
+      return jsonResponse(
+        Array.isArray(payload) ? payload.map(handle) : handle(payload as {id: unknown; method: string}),
+      );
+    };
+
+    // 1. Receipt confirms at block 0x100 -> records latestObservedTip = 0x100.
+    const receiptRes = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_getTransactionReceipt", [txHash], 1)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(receiptRes.body).toMatchObject({id: 1, result: {blockNumber: "0x100"}});
+
+    // 2. Immediate eth_blockNumber hits lagging replica returning 0x99 -> returned as-is, NOT pinned in micro-cache.
+    const lagRes = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_blockNumber", [], 2)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(lagRes.body).toEqual({jsonrpc: "2.0", id: 2, result: "0x99"});
+
+    // 3. Very next eth_blockNumber must NOT get stale cached 0x99; it forwards upstream and gets 0x100!
+    const freshRes = await read(
+      await handleRpcProxyRequest(
+        rpcRequest(call("eth_blockNumber", [], 3)),
+        {chainId: 1, upstreamUrl: UPSTREAM},
+      ),
+    );
+    expect(freshRes.body).toEqual({jsonrpc: "2.0", id: 3, result: "0x100"});
+  });
+
+  it("honors options.env for origin validation in handleRpcProxyRequest", async () => {
+    upstream.chain = "0x1";
+    const req = new Request("http://forestroadvault.com/api/rpc", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://forestroadvault.com",
+        "sec-fetch-site": "same-origin",
+      },
+      body: JSON.stringify(call("eth_chainId", [], 1)),
+    });
+    // Under VERCEL=1 in options.env, non-HTTPS origin for a non-loopback host is rejected (403).
+    const rejected = await read(
+      await handleRpcProxyRequest(req.clone(), {
+        chainId: 1,
+        upstreamUrl: UPSTREAM,
+        env: {VERCEL: "1"},
+      }),
+    );
+    expect(rejected.status).toBe(403);
+    // Without VERCEL=1 / NODE_ENV=production in options.env, the same http origin is allowed.
+    const allowed = await read(
+      await handleRpcProxyRequest(req, {
+        chainId: 1,
+        upstreamUrl: UPSTREAM,
+        env: {NODE_ENV: "test"},
+      }),
+    );
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x1"});
+  });
 });

@@ -21,18 +21,26 @@ const POLL = PROTOCOL_POLL;
  * `accruedDebt.principal` (fallback `deployedTo`); MTM facilities use their latest attested mark
  * evaluated against the exact block timestamp from the same multicall.
  */
-export function useCollateralValue(knownFacilityCount?: bigint) {
-  const {blockTimestamp, facilities, capped} = useBookFacilities(knownFacilityCount);
-  const {data: digitalAssetsClass} = useReadContract({
+export function useCollateralValue(knownFacilityCount?: bigint, enabled = true) {
+  const {blockTimestamp, facilities, capped} = useBookFacilities(knownFacilityCount, enabled);
+  const {
+    data: digitalAssetsClass,
+    error: classError,
+    failureReason: classFailureReason,
+  } = useReadContract({
     address: CONTRACTS.CollateralRegistry!,
     abi: REGISTRY_ABI,
     functionName: "classParams",
     args: [BigInt(DIGITAL_ASSETS_CLASS_ID)],
-    query: POLL,
+    query: {
+      ...POLL,
+      enabled,
+    },
   });
+  const classFailed = enabled && Boolean(classFailureReason ?? classError);
 
   const metrics = useMemo(() => {
-    if (blockTimestamp === null || !facilities) return null;
+    if (!enabled || classFailed || blockTimestamp === null || !facilities) return null;
     const maxMarkAge = decodeClassMaxMarkAge(digitalAssetsClass);
     if (maxMarkAge === null) return null;
 
@@ -46,7 +54,7 @@ export function useCollateralValue(knownFacilityCount?: bigint) {
     }));
 
     return calculateCollateralValueMetrics(positions, blockTimestamp, maxMarkAge);
-  }, [blockTimestamp, digitalAssetsClass, facilities]);
+  }, [blockTimestamp, classFailed, digitalAssetsClass, enabled, facilities]);
 
   return {metrics, capped};
 }

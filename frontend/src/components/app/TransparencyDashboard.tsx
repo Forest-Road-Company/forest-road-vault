@@ -404,8 +404,13 @@ export function TransparencyDashboard() {
   )
     ? curatorPools.reduce((total, balance) => total + balance, 0n)
     : undefined;
-  const {metrics: bookYield} = useBookEconomics(facilities);
-  const {metrics: collateralValue} = useCollateralValue(facilities);
+  // Gate downstream facility/collateral reads on a live headline facility count so mount never
+  // fires duplicate totalOriginated/protocolFeeBps reads and headline errors fail closed across
+  // book yield and gross collateral too.
+  const bookEnabled = facilities !== undefined;
+  const knownProtocolFeeBps = protocolFeeBps !== undefined ? BigInt(protocolFeeBps) : undefined;
+  const {metrics: bookYield} = useBookEconomics(facilities, bookEnabled, knownProtocolFeeBps);
+  const {metrics: collateralValue} = useCollateralValue(facilities, bookEnabled);
   const grossCollateralAndReserves =
     idle !== undefined && collateralValue?.complete
       ? idle + collateralValue.referenceValue

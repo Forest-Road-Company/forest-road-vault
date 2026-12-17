@@ -178,4 +178,42 @@ describe("serveLiveVaultYield server caching & stale-if-error", () => {
     nowMs += 600_001;
     await expect(serveLiveVaultYield({now: () => nowMs, readSnapshot: failingRead})).rejects.toThrow("rpc_down");
   });
+
+  it("forces a fresh read and fails closed on error if wall clock jumps backwards", async () => {
+    let nowMs = 1_795_900_000_000;
+    const sample = computeLiveVaultYield({
+      chainId: 1,
+      asOfBlock: 26_510_000n,
+      asOfIso: new Date(nowMs).toISOString(),
+      loans: [{outstandingPrincipal: 500_000n * WAD, interestRateBps: 1_200n, state: 1}],
+      protocolFeeBps: 500n,
+      totalVaultAssets: 500_000n * WAD,
+      shareExchangeRate: WAD,
+      managementFeeBps: 100n,
+      performanceFeeBps: 1_000n,
+      feeAccountingSupported: true,
+    });
+    const readSnapshot = vi.fn(async () => sample);
+    await serveLiveVaultYield({now: () => nowMs, readSnapshot});
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+
+    // Backward clock jump: must NOT treat cached entry as fresh; forces a fresh read
+    nowMs -= 60_000;
+    await serveLiveVaultYield({now: () => nowMs, readSnapshot});
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
+
+    // Another backward jump combined with upstream failure: fails closed and clears future cachedAtMs
+    // so later ticks past the old timestamp cannot resurrect the stale snapshot as fresh.
+    nowMs -= 60_000;
+    const failingRead = vi.fn(async () => {
+      throw new Error("rpc_down");
+    });
+    await expect(serveLiveVaultYield({now: () => nowMs, readSnapshot: failingRead})).rejects.toThrow("rpc_down");
+
+    // Advance wall clock past the old cachedAtMs: cache was cleared, so it MUST invoke readSnapshot again!
+    nowMs += 65_000;
+    const freshAfterRecovery = await serveLiveVaultYield({now: () => nowMs, readSnapshot});
+    expect(readSnapshot).toHaveBeenCalledTimes(3);
+    expect(freshAfterRecovery.stale).toBe(false);
+  });
 });

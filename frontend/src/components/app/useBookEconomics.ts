@@ -19,17 +19,36 @@ const POLL = PROTOCOL_POLL;
  * `useCollateralValue` so `/transparency` performs one deduplicated multicall and uses principal-only
  * `accruedDebt.principal` (fallback `deployedTo`) everywhere.
  */
-export function useBookEconomics(knownFacilityCount?: bigint, enabled = true) {
-  const {facilityCount, facilities, capped} = useBookFacilities(knownFacilityCount, enabled);
-  const {data: protocolFeeBps} = useReadContract({
+export function useBookEconomics(
+  knownFacilityCount?: bigint,
+  enabled = true,
+  knownProtocolFeeBps?: bigint,
+) {
+  const {facilityCount, facilities, capped, hasError: facilitiesHasError} = useBookFacilities(
+    knownFacilityCount,
+    enabled,
+  );
+  const {
+    data: fetchedProtocolFeeBps,
+    error: feeError,
+    failureReason: feeFailureReason,
+  } = useReadContract({
     address: CONTRACTS.WaterfallEngine!,
     abi: WATERFALL_ABI,
     functionName: "protocolFeeBps",
     query: {
       ...POLL,
-      enabled,
+      enabled: enabled && knownProtocolFeeBps === undefined,
     },
   });
+  const feeFailed = enabled && knownProtocolFeeBps === undefined && Boolean(feeFailureReason ?? feeError);
+  const resolvedProtocolFeeBps = !enabled
+    ? undefined
+    : knownProtocolFeeBps !== undefined
+      ? knownProtocolFeeBps
+      : feeFailed || fetchedProtocolFeeBps === undefined
+        ? undefined
+        : BigInt(fetchedProtocolFeeBps);
 
   const loans = useMemo(() => {
     if (!enabled || !facilities) return null;
@@ -47,16 +66,16 @@ export function useBookEconomics(knownFacilityCount?: bigint, enabled = true) {
     [loans],
   );
   const projectedSeniorIncome =
-    enabled && loans !== null && protocolFeeBps !== undefined
-      ? calculateProjectedSeniorIncome(loans, BigInt(protocolFeeBps))
+    enabled && loans !== null && resolvedProtocolFeeBps !== undefined
+      ? calculateProjectedSeniorIncome(loans, resolvedProtocolFeeBps)
       : null;
 
   return {
     facilityCount,
     metrics,
-    protocolFeeBps:
-      !enabled || protocolFeeBps === undefined ? undefined : BigInt(protocolFeeBps),
+    protocolFeeBps: resolvedProtocolFeeBps,
     projectedSeniorIncome,
     capped,
+    hasError: facilitiesHasError || feeFailed,
   };
 }

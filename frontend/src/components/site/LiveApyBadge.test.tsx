@@ -1,15 +1,19 @@
 import {act, cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SiteNav} from "@/components/site/SiteNav";
-import {HeroLiveStats} from "@/components/site/HeroLiveStats";
+import {HeroLiveStats, useHomeProtocolStats} from "@/components/site/HeroLiveStats";
 import {resetLiveYieldClientCacheForTests, useLiveYield} from "@/components/site/useLiveYield";
 
 vi.mock("next/navigation", () => ({
   useSelectedLayoutSegment: () => null,
 }));
 
+const homeReadMock = vi.hoisted(() => ({
+  result: {data: undefined as unknown, error: null as unknown, failureReason: null as unknown},
+}));
+
 vi.mock("wagmi", () => ({
-  useReadContracts: () => ({data: undefined}),
+  useReadContracts: () => homeReadMock.result,
 }));
 
 const MOCK_YIELD_WIRE = {
@@ -33,6 +37,7 @@ const MOCK_YIELD_WIRE = {
 describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () => {
   beforeEach(() => {
     resetLiveYieldClientCacheForTests();
+    homeReadMock.result = {data: undefined, error: null, failureReason: null};
   });
 
   afterEach(() => {
@@ -378,5 +383,38 @@ describe("continuous global live APY visibility (SiteNav + HeroLiveStats)", () =
     } finally {
       visSpy.mockRestore();
     }
+  });
+
+  it("useHomeProtocolStats fails closed on TanStack Query refetch error instead of keeping stale backing figures", () => {
+    function StatsProbe() {
+      const stats = useHomeProtocolStats();
+      return (
+        <div>
+          <span data-testid="home-supply">{stats.supply?.toString() ?? "none"}</span>
+          <span data-testid="home-backing">{stats.backing?.toString() ?? "none"}</span>
+        </div>
+      );
+    }
+    const E18 = 10n ** 18n;
+    const populated = [
+      {status: "success", result: 1_000n * E18},
+      {status: "success", result: 1_000n * E18},
+      {status: "success", result: 200n * E18},
+      {status: "success", result: 800n * E18},
+      {status: "success", result: E18},
+      {status: "success", result: 17n},
+      {status: "success", result: 1_000n * E18},
+      {status: "success", result: 1_000n * E18},
+    ];
+    homeReadMock.result = {data: populated, error: null, failureReason: null};
+    const view = render(<StatsProbe />);
+    expect(screen.getByTestId("home-supply")).toHaveTextContent((1_000n * E18).toString());
+    expect(screen.getByTestId("home-backing")).toHaveTextContent((1_000n * E18).toString());
+
+    // Refetch error with stale cached `data` retained by TanStack Query -> must fail closed to undefined!
+    homeReadMock.result = {data: populated, error: new Error("rpc_down"), failureReason: null};
+    view.rerender(<StatsProbe />);
+    expect(screen.getByTestId("home-supply")).toHaveTextContent("none");
+    expect(screen.getByTestId("home-backing")).toHaveTextContent("none");
   });
 });

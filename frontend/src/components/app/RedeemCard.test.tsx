@@ -30,13 +30,14 @@ function makeFlow(): FlowStub {
 }
 
 /** Values the card reads from chain, keyed by the contract function it calls. */
+let activeAddress = "0x1111111111111111111111111111111111111111";
 let reads: Record<string, unknown> = {};
 let getBlockImpl: () => Promise<{timestamp: bigint}> = async () => ({timestamp: BigInt(NOW)});
 const getBlockNumberMock = vi.fn(async () => 100n);
 const getContractEventsMock = vi.fn(async () => []);
 
 vi.mock("wagmi", () => ({
-  useAccount: () => ({address: "0x1111111111111111111111111111111111111111"}),
+  useAccount: () => ({address: activeAddress}),
   usePublicClient: () => ({
     getBlock: () => getBlockImpl(),
     getBlockNumber: getBlockNumberMock,
@@ -86,6 +87,7 @@ async function openQueueMode(user: ReturnType<typeof userEvent.setup>) {
 }
 
 afterEach(() => {
+  activeAddress = "0x1111111111111111111111111111111111111111";
   flows.length = 0;
   busyFlows = false;
   getBlockImpl = async () => ({timestamp: BigInt(NOW)});
@@ -511,5 +513,24 @@ describe("RedeemCard, in-flight write protection (RC-05)", () => {
     expect(screen.getByText(/Settlement availability is being checked/i)).toBeInTheDocument();
     expect(screen.getByText(/Cooldown complete · settlement availability unavailable/i)).toBeInTheDocument();
     expect(screen.queryByText(/settling now/i)).not.toBeInTheDocument();
+  });
+
+  it("resets irreversible-redemption acknowledgements and amount when switching wallet accounts", async () => {
+    reads = baseReads({allowance: 100n * 10n ** 24n, balanceOf: 100n * 10n ** 24n});
+    const user = userEvent.setup();
+    const view = render(<RedeemCard writesEnabled chainOk />);
+    await openQueueMode(user);
+    const input = screen.getByRole("textbox", {name: "Amount in sUSDfr"});
+    await user.type(input, "10");
+    const checkbox = screen.getByRole("checkbox");
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+    expect(input).toHaveValue("10");
+
+    // Switching to Account B must clear amount and uncheck the irreversible cooldown acknowledgement.
+    activeAddress = "0x2222222222222222222222222222222222222222";
+    view.rerender(<RedeemCard writesEnabled chainOk />);
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByRole("textbox", {name: "Amount in sUSDfr"})).toHaveValue("");
   });
 });

@@ -2227,14 +2227,20 @@ function writeRpcMicroCache(
   }
   if (entry.method === "eth_blockNumber" && params.length === 0) {
     if (typeof result === "string" && MICRO_CACHE_HEX_QUANTITY.test(result)) {
-      noteObservedTip(baseKey, BigInt(result));
-      writeTimedLru(
-        blockNumberMicroCache,
-        baseKey,
-        result,
-        now + RPC_PROXY_BLOCK_NUMBER_CACHE_TTL_MS,
-        RPC_PROXY_READ_CACHE_MAX_ENTRIES,
-      );
+      const observed = BigInt(result);
+      const priorTip = latestObservedTip.get(baseKey);
+      noteObservedTip(baseKey, observed);
+      // Do not pin a lagging replica's older block number into the 6s micro-cache after a higher
+      // tip was already observed (e.g. from eth_getTransactionReceipt or latest block header).
+      if (priorTip === undefined || observed >= priorTip) {
+        writeTimedLru(
+          blockNumberMicroCache,
+          baseKey,
+          result,
+          now + RPC_PROXY_BLOCK_NUMBER_CACHE_TTL_MS,
+          RPC_PROXY_READ_CACHE_MAX_ENTRIES,
+        );
+      }
     }
     return;
   }
@@ -2524,9 +2530,10 @@ export type RpcProxyOptions = {
 
 export async function handleRpcProxyRequest(request: Request, options: RpcProxyOptions = {}): Promise<Response> {
   if (request.method !== "POST") return failure("methodNotAllowed");
-  if (!rpcProxyOriginAllowed(request)) return failure("foreignOrigin");
+  const env = options.env ?? process.env;
+  if (!rpcProxyOriginAllowed(request, env)) return failure("foreignOrigin");
   const maxPerMinute = options.rateLimitMaxPerMinute ?? RPC_PROXY_DEFAULT_RATE_LIMIT_MAX;
-  const rateLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), process.env, 1);
+  const rateLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), env, 1);
   if (!rateLimit.allowed) return failure("proxyRateLimited", undefined, rateLimit.retryAfterSec);
 
   const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -2564,12 +2571,11 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   }
   // CRV-FC-14: charge fallback rate limit proportional to batch entry count (entry #1 was charged above).
   if (entries.length > 1) {
-    const batchLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), process.env, entries.length - 1);
+    const batchLimit = checkRpcProxyRateLimit(request, maxPerMinute, Date.now(), env, entries.length - 1);
     if (!batchLimit.allowed) return failure("proxyRateLimited", undefined, batchLimit.retryAfterSec);
   }
 
   const chainId = options.chainId ?? CHAIN_ID;
-  const env = options.env ?? process.env;
   const allowedLogAddresses =
     options.allowedLogAddresses !== undefined
       ? options.allowedLogAddresses
@@ -2644,7 +2650,7 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
   if (admitted.length > 0) {
     const known = {entries, refusals, asBatch};
     const primary = rpcProxyUpstream(
-      options.upstreamUrl ?? process.env[RPC_PROXY_UPSTREAM_ENV],
+      options.upstreamUrl ?? env[RPC_PROXY_UPSTREAM_ENV],
       chainId,
     );
     if (!primary) {
@@ -2652,7 +2658,7 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
       return failure("unconfigured", known);
     }
     const fallback = resolveFallbackUpstream(
-      options.fallbackUpstreamUrl ?? process.env[RPC_PROXY_FALLBACK_ENV],
+      options.fallbackUpstreamUrl ?? env[RPC_PROXY_FALLBACK_ENV],
       primary.url,
       chainId,
     );

@@ -806,4 +806,208 @@ describe("blobYnHistoryStore CAS & clear invariants", () => {
       expect.objectContaining({allowOverwrite: false}),
     );
   });
+
+  it("fails closed on 412 conflict against oversized, future-version, or corrupt-JSON Blobs without clobbering or retaining stale ETags", async () => {
+    const store = blobYnHistoryStore()!;
+    // Seed initial owned ETag E_init
+    blobMocks.put.mockResolvedValueOnce({etag: "E_init"});
+    expect(await store.save(KEY, makeSnap(26_600_050n))).toBe(true);
+
+    // 1. Future schema version: 2 on 412 -> must NOT overwrite and must clear superseded E_init
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_v2"},
+      stream: streamOf(makeWire({version: 2})),
+    });
+    expect(await store.save(KEY, makeSnap(26_600_055n), async () => makeBounds())).toBe(false);
+    expect(blobMocks.put).toHaveBeenCalledTimes(2);
+
+    // 2. Oversized (> 4 MiB) unread Blob on 412 -> next put MUST use allowOverwrite:false (not stale E_init) and fail closed
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_huge"},
+      stream: streamOf("x".repeat(4 * 1024 * 1024 + 64)),
+    });
+    expect(await store.save(KEY, makeSnap(26_600_056n), async () => makeBounds())).toBe(false);
+    expect(blobMocks.put).toHaveBeenNthCalledWith(
+      3,
+      "yn-points/history-v1.json",
+      expect.any(String),
+      expect.objectContaining({allowOverwrite: false}),
+    );
+
+    // 3. Unparseable JSON on 412 -> fail closed without overwriting
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_trunc"},
+      stream: streamOf("{truncated"),
+    });
+    expect(await store.save(KEY, makeSnap(26_600_057n), async () => makeBounds())).toBe(false);
+    expect(blobMocks.put).toHaveBeenCalledTimes(4);
+
+    // 4. Legacy v4 "surplus" Blob under a prior valid v1 historyKey on 412 -> heals across key transition!
+    const PRIOR_KEY =
+      "0x1234567890abcdef1234567890abcdef12345678:26500000:1:0xef80f6b70fd91f162c2f1be533fc1d270cdea9fa:26000000";
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_legacy_v4_prior_key"},
+      stream: streamOf(
+        makeWire({
+          key: PRIOR_KEY,
+          events: [
+            {
+              kind: "deposit",
+              blockNumber: "26600010",
+              logIndex: 0,
+              timestamp: "1790000120",
+              owner: ALICE,
+              shares: "100",
+            },
+            {
+              kind: "surplus",
+              blockNumber: "26600020",
+              logIndex: 0,
+              timestamp: "1790000240",
+              owner: ALICE,
+              shares: "10",
+            },
+          ],
+          balances: [[ALICE.toLowerCase(), "90"]],
+        }),
+      ),
+    });
+    blobMocks.put.mockResolvedValueOnce({etag: "E_v5_healed"});
+    expect(await store.save(KEY, makeSnap(26_600_058n), async () => makeBounds())).toBe(true);
+    expect(blobMocks.put).toHaveBeenLastCalledWith(
+      "yn-points/history-v1.json",
+      expect.any(String),
+      expect.objectContaining({allowOverwrite: true, ifMatch: "E_legacy_v4_prior_key"}),
+    );
+  });
+
+  it("resets observedBlobEtag when clear() runs with clearableBlobEtag === null so subsequent saves cannot regress a sibling Blob", async () => {
+    const store = blobYnHistoryStore()!;
+    // Defer to newer sibling E_sib (sets observedBlobEtag="E_sib", clearableBlobEtag=null)
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_sib"},
+      stream: streamOf(makeWire({epochsScannedTo: "26600080", scannedTo: "26600080"})),
+    });
+    expect(await store.save(KEY, makeSnap(26_600_050n), async () => makeBounds())).toBe("deferred");
+
+    // clear() must NOT delete E_sib, AND must reset observedBlobEtag so the next save uses allowOverwrite:false
+    await store.clear!();
+    expect(blobMocks.del).not.toHaveBeenCalled();
+
+    blobMocks.put.mockRejectedValueOnce(new BlobPreconditionFailedError());
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_sib"},
+      stream: streamOf(makeWire({epochsScannedTo: "26600080", scannedTo: "26600080"})),
+    });
+    expect(await store.save(KEY, makeSnap(26_600_051n), async () => makeBounds())).toBe("deferred");
+    expect(blobMocks.put).toHaveBeenLastCalledWith(
+      "yn-points/history-v1.json",
+      expect.any(String),
+      expect.objectContaining({allowOverwrite: false}),
+    );
+  });
+
+  it("retries Blob hydration after a transient cold-start load() miss + RPC failure, and wraps malformed logs as YnPointsIntegrityError", async () => {
+    const {deps} = makeIntegratedHarness({corruptTotalAtCall: 99, finalized: 26_600_050n});
+    const baseRequest = deps.client.request;
+
+    // 1. Cold start: load() transiently returns null AND eth_getLogs throws a transient RPC error
+    //    before any chunk is scanned -> hydratedFromStore must remain false so the next call retries load()!
+    let failFirstLog = true;
+    const flakyDeps: YnPointsDeps = {
+      ...deps,
+      client: {
+        ...deps.client,
+        request: async (req: {method: string; params: unknown[]}) => {
+          if (req.method === "eth_getLogs" && failFirstLog) {
+            failFirstLog = false;
+            throw new Error("transient rpc timeout");
+          }
+          return (baseRequest as (r: unknown) => Promise<unknown>)(req);
+        },
+      } as unknown as PublicClient,
+    };
+    blobMocks.get.mockResolvedValueOnce(null);
+    await expect(loadYnVaultPoints(ALICE, flakyDeps)).rejects.toThrow("transient rpc timeout");
+
+    // 2. Next request retries load(), hydrates cleanly from Blob, and succeeds!
+    blobMocks.get.mockResolvedValueOnce({
+      statusCode: 200,
+      blob: {etag: "E_recovered"},
+      stream: streamOf(
+        makeWire({
+          epochsScannedTo: "26600050",
+          scannedTo: "26600050",
+          epochs: [{start: "1790000000", ratePerUnitDay: "1000000000000000000"}],
+          events: [
+            {
+              kind: "deposit",
+              blockNumber: "26600010",
+              logIndex: 0,
+              timestamp: String(1_790_000_000 + (26_600_010 - 26_000_000) * 12),
+              owner: ALICE,
+              shares: "100",
+            },
+          ],
+        }),
+      ),
+    });
+    const recovered = await loadYnVaultPoints(ALICE, flakyDeps);
+    expect(recovered).toMatchObject({enabled: true, activeShares: "100"});
+    expect(blobMocks.get).toHaveBeenCalledTimes(2);
+
+    // 3. Malformed RPC log entry (non-string address / topic) throws YnPointsIntegrityError, never raw TypeError.
+    resetYnPointsCache();
+    const badLogDeps: YnPointsDeps = {
+      ...deps,
+      snapshotStore: undefined,
+      client: {
+        ...deps.client,
+        request: async (req: {method: string}) => {
+          if (req.method === "eth_getLogs") {
+            return [{address: 12345, topics: [999], blockNumber: "0x195e4c0", data: "0x"}];
+          }
+          return (baseRequest as (r: unknown) => Promise<unknown>)(req);
+        },
+      } as unknown as PublicClient,
+    };
+    await expect(loadYnVaultPoints(ALICE, badLogDeps)).rejects.toThrow(YnPointsIntegrityError);
+
+    // 4. Malformed receipt log (non-string address or non-array topics) inside eth_getBlockReceipts fallback
+    //    must fail closed with YnPointsIntegrityError rather than silently skipping the log.
+    resetYnPointsCache();
+    const badReceiptDeps: YnPointsDeps = {
+      ...deps,
+      config: {vault: deps.config.vault, fromBlock: deps.config.fromBlock, hasExplicitFromBlock: true},
+      protocolDeploymentBlock: 26_600_050n,
+      snapshotStore: undefined,
+      client: {
+        ...deps.client,
+        request: async (req: {method: string}) => {
+          if (req.method === "eth_getLogs") {
+            throw Object.assign(new Error("query returned more than 10000 results"), {
+              code: -32005,
+              details: "query returned more than 10000 results",
+            });
+          }
+          if (req.method === "eth_getBlockReceipts") {
+            return [{logs: [{address: null, topics: ["0xabc"], blockNumber: "0x195e4c2"}]}];
+          }
+          return (baseRequest as (r: unknown) => Promise<unknown>)(req);
+        },
+      } as unknown as PublicClient,
+    };
+    await expect(loadYnVaultPoints(ALICE, badReceiptDeps)).rejects.toThrow(YnPointsIntegrityError);
+  });
 });

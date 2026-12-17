@@ -22,15 +22,21 @@ let implementationSlot: unknown;
 let settlingFlag = false;
 let pausedFlag = false;
 let headlineError: unknown = null;
+let headlineFacilities: bigint | undefined;
+let headlineProtocolFeeBps: number | undefined;
+const bookEconomicsSpy = vi.fn();
+const collateralValueSpy = vi.fn();
 
 /** The headline multicall: an open epoch (ends in one hour) with one queued request at the head. */
 function headline(length: number) {
   const rows: unknown[] = Array.from({length}, () => ({status: "success", result: undefined}));
+  if (headlineFacilities !== undefined) rows[8] = {status: "success", result: headlineFacilities};
   rows[11] = {status: "success", result: 3n};
   rows[12] = {status: "success", result: BigInt(NOW + 3_600)};
   rows[13] = {status: "success", result: 10n ** 24n};
   rows[15] = {status: "success", result: 1n};
   rows[16] = {status: "success", result: 0n};
+  if (headlineProtocolFeeBps !== undefined) rows[17] = {status: "success", result: headlineProtocolFeeBps};
   rows[31] = {status: "success", result: false};
   rows[35] = {status: "success", result: settlingFlag};
   if (length > 59) rows[59] = {status: "success", result: pausedFlag};
@@ -50,8 +56,18 @@ vi.mock("wagmi", () => ({
       : {data: undefined, error: null},
   useStorageAt: ({query}: {query?: {enabled?: unknown}}) => ({data: query?.enabled ? implementationSlot : undefined}),
 }));
-vi.mock("@/components/app/useBookEconomics", () => ({useBookEconomics: () => ({metrics: undefined})}));
-vi.mock("@/components/app/useCollateralValue", () => ({useCollateralValue: () => ({metrics: undefined})}));
+vi.mock("@/components/app/useBookEconomics", () => ({
+  useBookEconomics: (...args: unknown[]) => {
+    bookEconomicsSpy(...args);
+    return {metrics: undefined};
+  },
+}));
+vi.mock("@/components/app/useCollateralValue", () => ({
+  useCollateralValue: (...args: unknown[]) => {
+    collateralValueSpy(...args);
+    return {metrics: undefined};
+  },
+}));
 vi.mock("@/components/app/useNowSeconds", () => ({useNowSeconds: () => NOW}));
 
 type Failures = Awaited<ReturnType<typeof readFailures>>;
@@ -67,6 +83,10 @@ afterEach(() => {
   settlingFlag = false;
   pausedFlag = false;
   headlineError = null;
+  headlineFacilities = undefined;
+  headlineProtocolFeeBps = undefined;
+  bookEconomicsSpy.mockClear();
+  collateralValueSpy.mockClear();
 });
 
 const status = () => screen.getByText("Settlement status").nextElementSibling?.textContent;
@@ -122,5 +142,28 @@ describe("TransparencyDashboard settlement status (JO-04)", () => {
     exposure = 0n;
     render(<TransparencyDashboard />);
     expect(status()).toBe("paused · queue settlement paused");
+  });
+
+  it("gates useBookEconomics and useCollateralValue on live headline facilities and disables them fail-closed on headline error", () => {
+    // 1. Before facilities resolves -> enabled === false (no duplicate totalOriginated/protocolFeeBps reads).
+    headlineFacilities = undefined;
+    const {unmount} = render(<TransparencyDashboard />);
+    expect(bookEconomicsSpy).toHaveBeenLastCalledWith(undefined, false, undefined);
+    expect(collateralValueSpy).toHaveBeenLastCalledWith(undefined, false);
+    unmount();
+
+    // 2. When headline resolves with facilities=17n and protocolFeeBps=1000 -> enabled === true + forwarded fee.
+    headlineFacilities = 17n;
+    headlineProtocolFeeBps = 1_000;
+    const {unmount: unmountReady} = render(<TransparencyDashboard />);
+    expect(bookEconomicsSpy).toHaveBeenLastCalledWith(17n, true, 1_000n);
+    expect(collateralValueSpy).toHaveBeenLastCalledWith(17n, true);
+    unmountReady();
+
+    // 3. When headline multicall errors -> fails closed with enabled === false even if stale count existed.
+    headlineError = failures.http;
+    render(<TransparencyDashboard />);
+    expect(bookEconomicsSpy).toHaveBeenLastCalledWith(undefined, false, undefined);
+    expect(collateralValueSpy).toHaveBeenLastCalledWith(undefined, false);
   });
 });
