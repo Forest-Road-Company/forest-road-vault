@@ -8,6 +8,7 @@ import {
   BOOK_FACILITIES_MULTICALL_BATCH_SIZE,
   buildBookFacilityContracts,
   decodeBookFacilities,
+  useBookFacilities,
 } from "@/components/app/useBookFacilities";
 import {
   RPC_PROXY_MAX_CALL_DATA_BYTES,
@@ -32,6 +33,7 @@ const dashState = vi.hoisted(() => ({
   queueClaimantUsdfr: 1_635_678_702_000_000_000_000n,
   queueReconcileBatchSize: undefined as number | undefined,
   multicallBlock: 26_584_271n,
+  bookFacilityResults: undefined as readonly {status: "success" | "failure"; result?: unknown}[] | undefined,
 }));
 
 vi.mock("@/config/contracts", async (importOriginal) => {
@@ -181,6 +183,13 @@ vi.mock("wagmi", () => ({
           })),
         ],
       };
+    }
+    if (
+      contracts.length > 0 &&
+      contracts[0]?.functionName === "getCurrentBlockTimestamp" &&
+      dashState.bookFacilityResults !== undefined
+    ) {
+      return {data: dashState.bookFacilityResults, error: null, failureReason: null};
     }
     return {data: undefined};
   },
@@ -465,6 +474,40 @@ describe("Batch 1 Audit Remediation — WEB-05, WEB-06, WEB-07, WEB-08, WEB-10, 
       expect(content, `${rel} must NOT claim assessments reduce queued exit impairment`).not.toMatch(
         /assessment.*reduces.*exit impairment|reduces.*pending senior impairment.*for.*exits/i,
       );
+    }
+  });
+
+  it("sets useBookFacilities.hasError = true when an allowFailure:true subcall fails closed to facilities:null", () => {
+    function Probe({count}: {count: bigint}) {
+      const state = useBookFacilities(count, true);
+      return (
+        <div>
+          <span data-testid="fac-state">{state.facilities === null ? "null" : String(state.facilities.length)}</span>
+          <span data-testid="fac-err">{String(state.hasError)}</span>
+        </div>
+      );
+    }
+
+    try {
+      // 1. Outer multicall succeeds without transport error, yet accruedDebt subcall fails -> facilities=null, hasError=true
+      dashState.bookFacilityResults = [
+        {status: "success", result: 1_800_000_000n},
+        {status: "success", result: {principal: 100n * E18, interestRateBps: 1_200n, state: 1, ltvBps: 7_000n, classId: 2n}},
+        {status: "success", result: 100n * E18},
+        {status: "failure"},
+        {status: "success", result: [0n, 0n, 0n, false]},
+      ];
+      const view = render(<Probe count={1n} />);
+      expect(screen.getByTestId("fac-state")).toHaveTextContent("null");
+      expect(screen.getByTestId("fac-err")).toHaveTextContent("true");
+
+      // 2. Empty book (count === 0n) decodes cleanly with facilities=[] and hasError=false
+      dashState.bookFacilityResults = [{status: "success", result: 1_800_000_000n}];
+      view.rerender(<Probe count={0n} />);
+      expect(screen.getByTestId("fac-state")).toHaveTextContent("0");
+      expect(screen.getByTestId("fac-err")).toHaveTextContent("false");
+    } finally {
+      dashState.bookFacilityResults = undefined;
     }
   });
 });

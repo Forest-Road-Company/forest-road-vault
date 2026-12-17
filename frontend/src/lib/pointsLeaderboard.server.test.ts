@@ -855,4 +855,83 @@ describe("review fixes", () => {
     ).rejects.toThrow(/implementation changed/);
     expect(storageCalls).toBe(2);
   });
+
+  it("excludes POINTS_EXCLUDED_CUSTODY_VENUES from user rankings across on-chain and Morpho points and fails closed on invalid entries", () => {
+    const CUSTODY_A = getAddress("0x000000000000000000000000000000000000c101");
+    const CUSTODY_B = getAddress("0x000000000000000000000000000000000000c102");
+    const venues = leaderboardVenues(
+      {POINTS_EXCLUDED_CUSTODY_VENUES: `${CUSTODY_A}, ${CUSTODY_B}, ${CUSTODY_A.toLowerCase()}`},
+      true,
+    );
+    expect(venues.filter((v) => v.key.startsWith("custody-vault-"))).toHaveLength(2);
+    expect(venues.some((v) => v.address === CUSTODY_A)).toBe(true);
+    expect(venues.some((v) => v.address === CUSTODY_B)).toBe(true);
+
+    const ranked = rankLeaderboard({
+      onchain: {
+        points: new Map([
+          [CUSTODY_A.toLowerCase(), 285n * E18],
+          [ALICE.toLowerCase(), 100n * E18],
+        ]),
+        blocked: new Set(),
+      },
+      morpho: new Map([[CUSTODY_A.toLowerCase(), 400n * E18]]),
+      yn: new Map(),
+      pendle: new Map(),
+      forestRoad: [],
+      venues,
+    });
+    expect(ranked.ranked).toHaveLength(1);
+    expect(ranked.ranked[0]?.wallet).toBe(getAddress(ALICE));
+    expect(ranked.venues.find((v) => v.address === CUSTODY_A)?.points).toBe(685n * E18);
+
+    expect(() => leaderboardVenues({POINTS_EXCLUDED_CUSTODY_VENUES: "not-an-address"}, true)).toThrow(
+      LeaderboardIntegrityError,
+    );
+    expect(() => leaderboardVenues({POINTS_EXCLUDED_CUSTODY_VENUES: ZERO}, true)).toThrow(LeaderboardIntegrityError);
+    expect(() => leaderboardVenues({POINTS_EXCLUDED_CUSTODY_VENUES: `${CUSTODY_A},`}, true)).toThrow(
+      LeaderboardIntegrityError,
+    );
+  });
+
+  it("wraps malformed eth_getLogs entries (null log, non-hex blockNumber, non-string address/topic) as LeaderboardIntegrityError", async () => {
+    for (const malformed of [
+      [null],
+      [{address: POINTS, topics: ["0xabc"], blockNumber: "not-hex"}],
+      [{address: 12345, topics: [999], blockNumber: "0x1"}],
+    ]) {
+      resetPointsLeaderboardCache();
+      const baseClient = chain.client();
+      const badClient = {
+        ...baseClient,
+        request: async (req: {method: string}) => {
+          if (req.method === "eth_getLogs") return malformed;
+          return (baseClient.request as (r: unknown) => Promise<unknown>)(req);
+        },
+      } as unknown as PublicClient;
+      await expect(loadPointsLeaderboard(deps({client: badClient}))).rejects.toThrow(LeaderboardIntegrityError);
+    }
+
+    // Single-block eth_getBlockReceipts fallback must also fail closed on malformed address/topics
+    resetPointsLeaderboardCache();
+    const singleBlockChain = chain;
+    singleBlockChain.finalized = DEPLOY;
+    const baseClient = singleBlockChain.client();
+    const badReceiptClient = {
+      ...baseClient,
+      request: async (req: {method: string}) => {
+        if (req.method === "eth_getLogs") {
+          throw Object.assign(new Error("query returned more than 10000 results"), {
+            code: -32005,
+            details: "query returned more than 10000 results",
+          });
+        }
+        if (req.method === "eth_getBlockReceipts") {
+          return [{logs: [{address: null, topics: [123], blockNumber: `0x${DEPLOY.toString(16)}`}]}];
+        }
+        return (baseClient.request as (r: unknown) => Promise<unknown>)(req);
+      },
+    } as unknown as PublicClient;
+    await expect(loadPointsLeaderboard(deps({client: badReceiptClient}))).rejects.toThrow(LeaderboardIntegrityError);
+  });
 });

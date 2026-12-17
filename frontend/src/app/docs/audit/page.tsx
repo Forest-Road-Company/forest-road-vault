@@ -271,9 +271,10 @@ export default function AuditRegisterPage() {
             Read the full September 2026 round-by-round attack chronicle (Rounds 34 to 130)
           </summary>
           <p className="mt-3 text-[13px] leading-relaxed text-ink-faint">
-            Preserved verbatim from the September 2026 fork-campaign ledger through Round 130 (29
-            September 2026). References below to the Morpho USDC/sUSDfr market as &ldquo;planned&rdquo;
-            or &ldquo;undeployed&rdquo; describe the September 2026 fork state before that market
+            Preserved from the September 2026 fork-campaign ledger through Round 130 (29
+            September 2026), with historical-tense updates and post-launch status annotations.
+            References below to the Morpho USDC/sUSDfr market as &ldquo;planned&rdquo; or
+            &ldquo;undeployed&rdquo; describe the September 2026 fork state before that market
             cleared its launch gates and went live in October 2026.
           </p>
           <div className="mt-4 space-y-3 text-[13.5px] leading-relaxed text-ink-muted">
@@ -818,15 +819,17 @@ export default function AuditRegisterPage() {
             governance, authorized operations and genuine signed facility and
             valuation facts are required, backing remained intact, and loss
             would depend on later underperformance.
-            Round 104 then exercised the planned, not-yet-deployed Morpho
+            Round 104 (historical September 2026 pre-deployment snapshot; Ethereum
+            Morpho Blue launched in October 2026 after launch gates closed) then
+            exercised the planned, not-yet-deployed Morpho
             lending integration. A newly valid public overdue mark invalidated
             a professional assessment, repriced an unrelated borrower&apos;s
             sUSDfr collateral, enabled full liquidation and left residual debt
             with the fork-only lender. This confirms a new external-market
             consequence of the already disclosed Medium assessment-
-            invalidation risk, not a new root or live High. The integration
-            remains behind launch controls, and no current Forest Road
-            depositor funds were exposed.
+            invalidation risk, not a new root or live High. At that September
+            snapshot, the integration remained behind launch controls, and no
+            Forest Road depositor funds were exposed.
             Round 105 then attacked the exact first five-facility cash-
             payment package by publicly submitting all five signed facts
             before its reviewed Operations Safe transaction. That made the
@@ -854,9 +857,9 @@ export default function AuditRegisterPage() {
             44,611.737234 USDfr in the marked class; the withdrawal needed to
             remove that support failed with zero headroom, and the lending
             position remained healthy. This is a held external-market bypass
-            test, not a new temporary-capital root, live exposure or High: the
-            oracle and market are not deployed, and execution requires an
-            approved curator.
+            test, not a new temporary-capital root, live exposure or High: at
+            that snapshot the oracle and market were not yet deployed, and
+            execution requires an approved curator.
             Round 108 then drove the planned exit-value oracle to exactly zero
             through authenticated defaults and tested both canonical Morpho
             liquidation forms. One form cleared all worthless collateral and
@@ -868,7 +871,7 @@ export default function AuditRegisterPage() {
             USDfr created only 34.889224 USDC of new borrowing power. The
             capital-free route reverted atomically; forcing it to complete
             consumed 9,970.110776 USDC of participant cash and left the gift
-            in the vault. The integration remains undeployed.
+            in the vault. At that snapshot the integration remained undeployed.
             Round 110 returned to deployed-value paths. A normal compliant
             participant donated backed USDfr, bought unchanged-price sUSDfr
             from the deployed external pool and served the complete queue
@@ -892,7 +895,7 @@ export default function AuditRegisterPage() {
             shares. The oracle price, redemption quote and fee-adjusted
             exchange rate remained exactly unchanged, and immediate
             liquidation was rejected because the borrower stayed healthy.
-            The integration is not deployed and no finding opened.
+            The integration was not yet deployed at that snapshot and no finding opened.
             Round 113 then placed an exact-limit fork-only Morpho borrower at
             the five live PIK facilities&apos; shared due boundary. A roleless
             caller processed the boundary and tried liquidation after every
@@ -954,17 +957,19 @@ export default function AuditRegisterPage() {
             with no new Forest Road transaction or risk-revision change, the
             assessment expired and the conservative fallback made the position
             liquidatable. A public liquidator earned about $3,405.48 and the
-            disposable lender absorbed about $1,125.08. The oracle and market
-            are not deployed, no current depositor funds were exposed, and the
-            Medium/accepted result is now a launch control against carrying
-            near-limit debt across an assessment deadline.
+            disposable lender absorbed about $1,125.08. At that September
+            snapshot the oracle and market were not yet deployed, no depositor
+            funds were exposed, and the Medium/accepted result became a launch
+            control against carrying near-limit debt across an assessment
+            deadline.
             Round 121 then removed the liquidator&apos;s prefunding assumption.
             A callback contract started with no USDC or sUSDfr, received the
             seized collateral before Morpho collected repayment, sold it
             through deployed liquidity and paid Morpho from the proceeds. It
             retained about $3,405.48 while the same disposable lender absorbed
-            about $1,125.08. The integration remains undeployed, but launch
-            controls must assume the expiry liquidation is self-financing.
+            about $1,125.08. At that snapshot the integration remained
+            undeployed, and launch controls had to assume the expiry
+            liquidation is self-financing.
             Round 122 then attacked the exact first multi-loan cash-payment
             package with every relevant permissionless accrual transition. A
             roleless outsider checkpointed all due boundaries, posted all five
@@ -979,9 +984,9 @@ export default function AuditRegisterPage() {
             recovery, reposted the delivered collateral into the same market
             at the restored value and borrowed the repayment. It retained about
             $2,333.76 while the disposable lender booked about $1,290.48 of bad
-            debt. This is a Medium/accepted pre-deployment launch risk, not a
-            live High: the oracle and market are not deployed and current
-            Forest Road depositors do not fund them.
+            debt. This was a Medium/accepted pre-deployment launch risk, not a
+            live High: at that snapshot the oracle and market were not yet
+            deployed and Forest Road depositors did not fund them.
             Round 124 then tested a genuine interest payment at the past-due
             boundary. A public mark immediately before the payment left the
             known D12-01 contribution standing and moved a deliberately
@@ -989,10 +994,10 @@ export default function AuditRegisterPage() {
             The strongest economic route did not work: a zero-capital callback
             could not cover repayment, while a prefunded 1,000-sUSDfr partial
             liquidation lost about $25.17 on its immediate deployed-market
-            exit and caused no lender bad debt. This is a Medium/Open D12-01
-            integration extension, not a new finding or live High; the planned
-            market remains undeployed and the atomic cure control is already
-            required before launch.
+            exit and caused no lender bad debt. This was a Medium/Open D12-01
+            integration extension, not a new finding or live High; at that
+            snapshot the planned market remained undeployed and the atomic cure
+            control was required before launch.
             Round 125 then attacked a different planned-market boundary: a
             compliant $1m direct USDfr exit during a roughly $463,709
             provisional impairment. The controller moved about $81,727 from
@@ -1023,10 +1028,10 @@ export default function AuditRegisterPage() {
             genuine new overdue mark, and self-liquidated after the oracle
             failed conservative. It repaid Aave and retained about $39.23
             while the disposable Morpho lender lost about $39.39. Mark-first
-            control reverted healthy with state unchanged. This is a
-            Medium/accepted pre-deployment launch blocker, not a live High:
-            the oracle and market are undeployed and current Forest Road
-            depositors did not fund the loss.
+            control reverted healthy with state unchanged. This was a
+            Medium/accepted pre-deployment launch blocker, not a live High: at
+            that snapshot the oracle and market were not yet deployed and
+            Forest Road depositors did not fund the loss.
             Round 129 then challenged the distinct pre-expiry time path. A
             zero-interest test market isolated 29 days of active-assessment
             and live-vault accrual from external debt growth. Although the

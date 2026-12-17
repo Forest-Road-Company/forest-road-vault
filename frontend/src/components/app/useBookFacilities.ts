@@ -169,7 +169,11 @@ export function buildBookFacilityContracts(facilityCount: bigint) {
  * and `ReserveManager.accruedDebt(tokenId)` (failing closed on mainnet if principal cannot be read).
  */
 export function useBookFacilities(knownFacilityCount?: bigint, enabled = true) {
-  const {data: fetchedFacilityCount} = useReadContract({
+  const {
+    data: fetchedFacilityCount,
+    error: countError,
+    failureReason: countFailureReason,
+  } = useReadContract({
     address: CONTRACTS.ClaimBridge!,
     abi: BRIDGE_ABI,
     functionName: "totalOriginated",
@@ -178,7 +182,10 @@ export function useBookFacilities(knownFacilityCount?: bigint, enabled = true) {
       enabled: enabled && knownFacilityCount === undefined,
     },
   });
-  const facilityCount = enabled ? (knownFacilityCount ?? fetchedFacilityCount) : undefined;
+  const countFailed = enabled && knownFacilityCount === undefined && Boolean(countFailureReason ?? countError);
+  const facilityCount = enabled
+    ? (knownFacilityCount ?? (countFailed ? undefined : fetchedFacilityCount))
+    : undefined;
   const capped = facilityCount !== undefined && facilityCount > MAX_CLIENT_FACILITIES;
 
   const contracts = useMemo(() => {
@@ -186,7 +193,11 @@ export function useBookFacilities(knownFacilityCount?: bigint, enabled = true) {
     return buildBookFacilityContracts(facilityCount);
   }, [enabled, facilityCount]);
 
-  const {data} = useReadContracts({
+  const {
+    data,
+    error: facilitiesError,
+    failureReason: facilitiesFailureReason,
+  } = useReadContracts({
     contracts,
     allowFailure: true,
     batchSize: BOOK_FACILITIES_MULTICALL_BATCH_SIZE,
@@ -195,9 +206,28 @@ export function useBookFacilities(knownFacilityCount?: bigint, enabled = true) {
       enabled: enabled && facilityCount !== undefined && facilityCount <= MAX_CLIENT_FACILITIES,
     },
   });
+  const facilitiesFailed =
+    enabled &&
+    facilityCount !== undefined &&
+    facilityCount <= MAX_CLIENT_FACILITIES &&
+    Boolean(facilitiesFailureReason ?? facilitiesError);
+  const hasError = countFailed || facilitiesFailed;
 
-  return useMemo(
-    () => decodeBookFacilities(facilityCount, capped, enabled ? data : undefined),
-    [capped, data, enabled, facilityCount],
-  );
+  return useMemo(() => {
+    const effectiveData = enabled && !facilitiesFailed ? data : undefined;
+    const decoded = decodeBookFacilities(facilityCount, capped, effectiveData);
+    // Surface partial `allowFailure: true` subcall or decode failures (where outer multicall
+    // succeeded without transport error, yet fail-closed decoding returned `facilities: null`).
+    const decodeFailed =
+      enabled &&
+      facilityCount !== undefined &&
+      !capped &&
+      !facilitiesFailed &&
+      effectiveData !== undefined &&
+      decoded.facilities === null;
+    return {
+      ...decoded,
+      hasError: hasError || decodeFailed,
+    };
+  }, [capped, data, enabled, facilitiesFailed, facilityCount, hasError]);
 }

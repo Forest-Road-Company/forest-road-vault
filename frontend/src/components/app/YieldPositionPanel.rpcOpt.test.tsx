@@ -11,6 +11,9 @@ const harness = vi.hoisted(() => ({
   owner: "0x9999999999999999999999999999999999999999" as Address | undefined,
   tip: 5_000n,
   balance: 10n * 10n ** 24n,
+  projectedSeniorIncome: 20n * 10n ** 18n as bigint | null,
+  bookCapped: false,
+  bookHasError: false,
   includeHistoryTimestamps: true,
   read: vi.fn(),
   client: {
@@ -37,7 +40,12 @@ vi.mock("@/config/contracts", async (importOriginal) => {
 });
 
 vi.mock("@/components/app/useBookEconomics", () => ({
-  useBookEconomics: () => ({projectedSeniorIncome: 20n * 10n ** 18n, protocolFeeBps: 500n}),
+  useBookEconomics: () => ({
+    projectedSeniorIncome: harness.projectedSeniorIncome,
+    protocolFeeBps: 500n,
+    capped: harness.bookCapped,
+    hasError: harness.bookHasError,
+  }),
 }));
 vi.mock("@/components/app/BscPositionPanel", () => ({BscPositionPanel: () => null}));
 vi.mock("@/components/app/BasePositionPanel", () => ({BasePositionPanel: () => null}));
@@ -47,6 +55,9 @@ beforeEach(() => {
   harness.owner = ALICE;
   harness.tip = 5_000n;
   harness.balance = 10n * 10n ** 24n;
+  harness.projectedSeniorIncome = 20n * 10n ** 18n;
+  harness.bookCapped = false;
+  harness.bookHasError = false;
   harness.includeHistoryTimestamps = true;
   harness.client.getBlockNumber.mockReset().mockImplementation(async () => harness.tip);
   harness.client.getBlock.mockReset().mockImplementation(async ({blockNumber}: {blockNumber?: bigint}) => ({
@@ -177,5 +188,47 @@ describe("YieldPositionPanel RPC optimizations", () => {
     render(<YieldPositionPanel />);
     await screen.findByText("10 days");
     expect(harness.client.getBlock).not.toHaveBeenCalled();
+  });
+
+  it("shows accurate connected/disconnected projection helper copy and disables unused disconnected feeData/balanceOf reads", async () => {
+    // 1. Connected holder while useBookEconomics is still loading (projectedSeniorIncome === null):
+    //    must NOT tell an already-connected wallet to "Connect a wallet holding sUSDfr".
+    harness.projectedSeniorIncome = null;
+    const view = render(<YieldPositionPanel />);
+    expect(screen.getByText(/Reading the live credit book to calculate your projected share/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Connect a wallet holding sUSDfr/i)).not.toBeInTheDocument();
+
+    // 2. Connected holder when book read fails -> explicit unavailable notice.
+    harness.bookHasError = true;
+    view.rerender(<YieldPositionPanel />);
+    expect(screen.getByText(/Live credit-book projection is temporarily unavailable/i)).toBeInTheDocument();
+
+    // 2b. Connected wallet when credit book exceeds browser limit while balance is loading -> neutral copy.
+    harness.bookHasError = false;
+    harness.bookCapped = true;
+    harness.balance = undefined as unknown as bigint;
+    view.rerender(<YieldPositionPanel />);
+    expect(
+      screen.getByText(/The live credit book exceeds the browser projection limit for per-wallet annual interest/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Your wallet holds sUSDfr/i)).not.toBeInTheDocument();
+
+    // 3. Connected wallet holding 0 sUSDfr -> asks to hold sUSDfr, not connect.
+    harness.bookCapped = false;
+    harness.balance = 0n;
+    view.rerender(<YieldPositionPanel />);
+    expect(screen.getByText(/Hold sUSDfr in this wallet to see your projected share/i)).toBeInTheDocument();
+    view.unmount();
+
+    // 4. Disconnected visitor -> disables feeData read, omits balanceOf(0x0), and shows connect copy.
+    harness.read.mockClear();
+    harness.owner = undefined;
+    render(<YieldPositionPanel />);
+    expect(screen.getByText(/Connect a wallet holding sUSDfr/i)).toBeInTheDocument();
+    const readCalls = harness.read.mock.calls.map(([arg]) => arg as {contracts: Array<{functionName: string}>; query?: {enabled?: boolean}});
+    const feeCall = readCalls.find((c) => c.contracts.some((item) => item.functionName === "performanceFeeBps"));
+    expect(feeCall?.query?.enabled).toBe(false);
+    const summaryCall = readCalls.find((c) => c.contracts.some((item) => item.functionName === "totalAssets"));
+    expect(summaryCall?.contracts.some((item) => item.functionName === "balanceOf")).toBe(false);
   });
 });

@@ -1,11 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useReadContracts } from "wagmi";
-import { CONTRACTS, IS_MAINNET } from "@/config/contracts";
-import { BRIDGE_ABI, CONTROLLER_ABI, ERC20_ABI, RESERVES_ABI, VAULT_ABI } from "@/lib/abi";
 import { fmtAmount } from "@/lib/format";
-import { PROTOCOL_POLL } from "@/lib/polling";
+import { useHomeProtocolStats } from "@/components/site/HeroLiveStats";
 
 export function HeroCapitalTrace() {
   return (
@@ -60,43 +57,7 @@ export function TokenMechanics() {
 const amount = (value: bigint | undefined, decimals = 18) => value === undefined ? "—" : fmtAmount(value, decimals, 0);
 
 export function HomeTransparencyPreview() {
-  const { data } = useReadContracts({
-    allowFailure: true,
-    batchSize: 65_536,
-    query: PROTOCOL_POLL,
-    contracts: [
-      { address: CONTRACTS.USDfr!, abi: ERC20_ABI, functionName: "totalSupply" },
-      { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "totalBackingValue" },
-      { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "idleReserve" },
-      { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "deployedPrincipal" },
-      { address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "currentExchangeRate" },
-      { address: CONTRACTS.ClaimBridge!, abi: BRIDGE_ABI, functionName: "totalOriginated" },
-      { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "recognizedBackingValue" },
-      { address: CONTRACTS.MintRedeemController!, abi: CONTROLLER_ABI, functionName: "totalUSDfr" },
-    ],
-  });
-  const value = (index: number) =>
-    data?.[index]?.status === "success" ? (data[index].result as bigint) : undefined;
-  const totalUsdfrEntry = data?.[7];
-  const recognizedEntry = data?.[6];
-  // Match MintRedeemController.backingInvariantHolds(): economic supply (totalUSDfr) vs
-  // recognizedBackingValue (backing net of physical USDC custody shortfall).
-  const supply =
-    totalUsdfrEntry?.status === "success"
-      ? (totalUsdfrEntry.result as bigint)
-      : !IS_MAINNET && totalUsdfrEntry?.status === "failure"
-        ? value(0)
-        : undefined;
-  const backing =
-    recognizedEntry?.status === "success"
-      ? (recognizedEntry.result as bigint)
-      : !IS_MAINNET && recognizedEntry?.status === "failure"
-        ? value(1)
-        : undefined;
-  const idle = value(2);
-  const deployed = value(3);
-  const rate = value(4);
-  const facilities = value(5);
+  const { supply, backing, idle, deployed, rate, facilities } = useHomeProtocolStats();
   const invariantStatus: "pending" | "holding" | "deficit" =
     supply === undefined || backing === undefined
       ? "pending"

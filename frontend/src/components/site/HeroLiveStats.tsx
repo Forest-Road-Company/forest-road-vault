@@ -24,12 +24,64 @@ import {
   IS_TESTNET,
   NETWORK_NAME,
 } from "@/config/contracts";
-import { BRIDGE_ABI, CONTROLLER_ABI, ERC20_ABI, RESERVES_ABI } from "@/lib/abi";
+import { BRIDGE_ABI, CONTROLLER_ABI, ERC20_ABI, RESERVES_ABI, VAULT_ABI } from "@/lib/abi";
 import { fmtAmount } from "@/lib/format";
 import { formatAsOfUtcLabel, formatYieldPercent } from "@/lib/liveYield";
 import { SECTORS } from "@/lib/verticals";
 import { formatPollCadence, PROTOCOL_POLL } from "@/lib/polling";
 import { useLiveYield } from "@/components/site/useLiveYield";
+
+const HOME_PROTOCOL_CONTRACTS = [
+  { address: CONTRACTS.USDfr!, abi: ERC20_ABI, functionName: "totalSupply" as const },
+  { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "totalBackingValue" as const },
+  { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "idleReserve" as const },
+  { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "deployedPrincipal" as const },
+  { address: CONTRACTS.sUSDfr!, abi: VAULT_ABI, functionName: "currentExchangeRate" as const },
+  { address: CONTRACTS.ClaimBridge!, abi: BRIDGE_ABI, functionName: "totalOriginated" as const },
+  { address: CONTRACTS.ReserveManager!, abi: RESERVES_ABI, functionName: "recognizedBackingValue" as const },
+  { address: CONTRACTS.MintRedeemController!, abi: CONTROLLER_ABI, functionName: "totalUSDfr" as const },
+] as const;
+
+/**
+ * Shared homepage protocol multicall used by both `HeroLiveStats` and `HomeTransparencyPreview`
+ * so TanStack Query deduplicates `/` down to a single 8-call `Multicall3` request and fails
+ * closed on refetch errors rather than displaying stale figures.
+ */
+export function useHomeProtocolStats() {
+  const { data: rawData, error, failureReason } = useReadContracts({
+    allowFailure: true,
+    batchSize: 65_536,
+    query: PROTOCOL_POLL,
+    contracts: HOME_PROTOCOL_CONTRACTS,
+  });
+  const data = (failureReason ?? error) ? undefined : rawData;
+  const value = (index: number) =>
+    data?.[index]?.status === "success" ? (data[index].result as bigint) : undefined;
+  const totalUsdfrEntry = data?.[7];
+  const recognizedEntry = data?.[6];
+  // Match MintRedeemController.backingInvariantHolds(): economic supply (totalUSDfr) vs
+  // recognizedBackingValue (backing net of physical USDC custody shortfall).
+  const supply =
+    totalUsdfrEntry?.status === "success"
+      ? (totalUsdfrEntry.result as bigint)
+      : !IS_MAINNET && totalUsdfrEntry?.status === "failure"
+        ? value(0)
+        : undefined;
+  const backing =
+    recognizedEntry?.status === "success"
+      ? (recognizedEntry.result as bigint)
+      : !IS_MAINNET && recognizedEntry?.status === "failure"
+        ? value(1)
+        : undefined;
+  return {
+    supply,
+    backing,
+    idle: value(2),
+    deployed: value(3),
+    rate: value(4),
+    facilities: value(5),
+  };
+}
 
 const receivable = SECTORS.filter(
   (v) => v.collateralModel === "receivable",
@@ -44,52 +96,7 @@ const STRUCTURE = [
 
 export function HeroLiveStats() {
   const liveYield = useLiveYield();
-  const { data } = useReadContracts({
-    allowFailure: true,
-    batchSize: 65_536,
-    query: PROTOCOL_POLL,
-    contracts: [
-      { address: CONTRACTS.USDfr!, abi: ERC20_ABI, functionName: "totalSupply" },
-      {
-        address: CONTRACTS.ReserveManager!,
-        abi: RESERVES_ABI,
-        functionName: "totalBackingValue",
-      },
-      {
-        address: CONTRACTS.ClaimBridge!,
-        abi: BRIDGE_ABI,
-        functionName: "totalOriginated",
-      },
-      {
-        address: CONTRACTS.MintRedeemController!,
-        abi: CONTROLLER_ABI,
-        functionName: "totalUSDfr",
-      },
-      {
-        address: CONTRACTS.ReserveManager!,
-        abi: RESERVES_ABI,
-        functionName: "recognizedBackingValue",
-      },
-    ],
-  });
-
-  const val = (index: number) =>
-    data?.[index]?.status === "success" ? (data[index].result as bigint) : undefined;
-  const totalUsdfrEntry = data?.[3];
-  const recognizedEntry = data?.[4];
-  const supply =
-    totalUsdfrEntry?.status === "success"
-      ? (totalUsdfrEntry.result as bigint)
-      : !IS_MAINNET && totalUsdfrEntry?.status === "failure"
-        ? val(0)
-        : undefined;
-  const backing =
-    recognizedEntry?.status === "success"
-      ? (recognizedEntry.result as bigint)
-      : !IS_MAINNET && recognizedEntry?.status === "failure"
-        ? val(1)
-        : undefined;
-  const facilities = val(2);
+  const { supply, backing, facilities } = useHomeProtocolStats();
   const netApyValue =
     liveYield.phase === "ready" ? formatYieldPercent(liveYield.data.netApyBps) : "–";
   const yieldStale = liveYield.phase === "ready" && liveYield.stale;

@@ -1,4 +1,4 @@
-import {createPublicClient} from "viem";
+import {createPublicClient, parseAbi} from "viem";
 import {
   CONTRACTS,
   IS_MAINNET,
@@ -16,8 +16,13 @@ import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
 const CACHE_TTL_MS = 300_000;
 const STALE_IF_ERROR_MS = 600_000;
 const MAX_SERVER_FACILITIES = 1_000;
+const LIVE_YIELD_MULTICALL_BATCH_SIZE = 16_384;
+const MULTICALL3_ADDRESS = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
+const MULTICALL3_BLOCK_ABI = parseAbi(["function getBlockNumber() view returns (uint256 blockNumber)"]);
+const MAX_VERIFIED_CHAIN_ENTRIES = 64;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const verifiedLiveYieldChainByUrl = new Set<string>();
 
 /**
  * Resolves the server-side RPC URL for `/api/yield` (current-block multicall reads only).
@@ -69,15 +74,26 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
   if (!CONTRACTS.ClaimBridge || !CONTRACTS.ReserveManager || !CONTRACTS.WaterfallEngine || !CONTRACTS.sUSDfr) {
     throw new Error("Protocol contract addresses are not configured");
   }
+  const rpcUrl = liveYieldRpcUrl();
   const client = createPublicClient({
     chain: EXPECTED_CHAIN,
-    transport: createArchiveRpcTransport(liveYieldRpcUrl()),
+    transport: createArchiveRpcTransport(rpcUrl),
   });
+  const chainCacheKey = `${EXPECTED_CHAIN.id}:${rpcUrl}`;
+  if (!verifiedLiveYieldChainByUrl.has(chainCacheKey)) {
+    const chainId = await client.getChainId();
+    if (chainId !== EXPECTED_CHAIN.id) {
+      throw new Error(`Live yield RPC chain mismatch: expected ${EXPECTED_CHAIN.id}, got ${chainId}`);
+    }
+    if (verifiedLiveYieldChainByUrl.size >= MAX_VERIFIED_CHAIN_ENTRIES) {
+      verifiedLiveYieldChainByUrl.clear();
+    }
+    verifiedLiveYieldChainByUrl.add(chainCacheKey);
+  }
 
-  const blockNumber = await client.getBlockNumber();
-
-  // Multicall #1: summary protocol & vault parameters (4 or 6 reads in 1 eth_call)
+  // Multicall #1: atomic block number + summary protocol & vault parameters in 1 eth_call
   const summaryContracts = [
+    {address: MULTICALL3_ADDRESS, abi: MULTICALL3_BLOCK_ABI, functionName: "getBlockNumber" as const},
     {address: CONTRACTS.ClaimBridge, abi: BRIDGE_ABI, functionName: "totalOriginated" as const},
     {address: CONTRACTS.WaterfallEngine, abi: WATERFALL_ABI, functionName: "protocolFeeBps" as const},
     {address: CONTRACTS.sUSDfr, abi: VAULT_ABI, functionName: "totalAssets" as const},
@@ -92,16 +108,20 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
 
   const summary = await client.multicall({
     allowFailure: true,
-    blockNumber,
+    multicallAddress: MULTICALL3_ADDRESS,
+    batchSize: LIVE_YIELD_MULTICALL_BATCH_SIZE,
     contracts: summaryContracts,
   });
 
-  const totalOriginatedEntry = summary[0];
-  const protocolFeeEntry = summary[1];
-  const totalAssetsEntry = summary[2];
-  const exchangeRateEntry = summary[3];
+  const blockNumberEntry = summary[0];
+  const totalOriginatedEntry = summary[1];
+  const protocolFeeEntry = summary[2];
+  const totalAssetsEntry = summary[3];
+  const exchangeRateEntry = summary[4];
 
   if (
+    blockNumberEntry?.status !== "success" ||
+    typeof blockNumberEntry.result !== "bigint" ||
     totalOriginatedEntry?.status !== "success" ||
     protocolFeeEntry?.status !== "success" ||
     totalAssetsEntry?.status !== "success"
@@ -109,6 +129,7 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
     throw new Error("Required protocol yield reads failed");
   }
 
+  const blockNumber = blockNumberEntry.result;
   const totalOriginated = BigInt(totalOriginatedEntry.result as bigint | number);
   const protocolFeeBps = BigInt(protocolFeeEntry.result as bigint | number);
   const totalVaultAssets = BigInt(totalAssetsEntry.result as bigint | number);
@@ -118,8 +139,8 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
   let managementFeeBps = 0n;
   let performanceFeeBps = 0n;
   if (SUPPORTS_VAULT_FEE_ACCOUNTING) {
-    const mgmtEntry = summary[4];
-    const perfEntry = summary[5];
+    const mgmtEntry = summary[5];
+    const perfEntry = summary[6];
     if (mgmtEntry?.status !== "success" || perfEntry?.status !== "success") {
       throw new Error("Vault fee parameter reads failed");
     }
@@ -161,6 +182,8 @@ async function readLiveVaultYieldFromChain(now: () => number): Promise<LiveVault
 
     const facilityResults = await client.multicall({
       allowFailure: true,
+      multicallAddress: MULTICALL3_ADDRESS,
+      batchSize: LIVE_YIELD_MULTICALL_BATCH_SIZE,
       blockNumber,
       contracts: perFacilityContracts,
     });
@@ -216,6 +239,7 @@ export function resetLiveYieldCacheForTests(): void {
   cachedAnswer = null;
   cachedAtMs = 0;
   inflight = null;
+  verifiedLiveYieldChainByUrl.clear();
 }
 
 export async function serveLiveVaultYield(
@@ -225,22 +249,43 @@ export async function serveLiveVaultYield(
   const readSnapshot = customDeps?.readSnapshot ?? (() => readLiveVaultYieldFromChain(now));
   const t = now();
 
+  if (cachedAnswer && t < cachedAtMs) {
+    // Wall clock jumped backwards: invalidate cached timestamp so a stale snapshot can never be
+    // resurrected as fresh once wall time catches back up to the old future timestamp.
+    cachedAnswer = null;
+    cachedAtMs = 0;
+  }
+
   if (cachedAnswer && t - cachedAtMs < CACHE_TTL_MS) {
     return {answer: cachedAnswer, stale: false};
   }
 
   try {
     if (!inflight) {
-      inflight = readSnapshot().finally(() => {
-        inflight = null;
-      });
+      const pending = readSnapshot()
+        .then((fresh) => {
+          if (inflight === pending) {
+            cachedAnswer = fresh;
+            cachedAtMs = now();
+          }
+          return fresh;
+        })
+        .finally(() => {
+          if (inflight === pending) {
+            inflight = null;
+          }
+        });
+      inflight = pending;
     }
     const fresh = await inflight;
-    cachedAnswer = fresh;
-    cachedAtMs = now();
     return {answer: fresh, stale: false};
   } catch (error) {
-    if (cachedAnswer && t - cachedAtMs < STALE_IF_ERROR_MS) {
+    const errNow = now();
+    if (cachedAnswer && errNow < cachedAtMs) {
+      cachedAnswer = null;
+      cachedAtMs = 0;
+    }
+    if (cachedAnswer && errNow - cachedAtMs < STALE_IF_ERROR_MS) {
       return {answer: cachedAnswer, stale: true, error};
     }
     throw error;

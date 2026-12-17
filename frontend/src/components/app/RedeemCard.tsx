@@ -303,6 +303,11 @@ function EthereumRedeemCard({
   const [prepOwner, setPrepOwner] = useState(address);
   if (prepOwner !== address) {
     setPrepOwner(address);
+    setAmount("");
+    setLookupIdText("");
+    setExpandedDiagnosticIds({});
+    setAcknowledgedCooldown(null);
+    setAcknowledgedSubParQuote(null);
     setQueueApprovalConfirmed(false);
     if (preparingInstant) setPreparingInstant(false);
   }

@@ -262,6 +262,15 @@ type Source = {address: Address; topics: readonly Hex[]};
  * about two per level, some 28 for a 9,000-block range; a provider that refuses every range runs out
  * here instead of splitting down to every block.
  */
+const HEX_UINT = /^0x[0-9a-f]+$/i;
+
+function parseHexBigInt(value: unknown, field: string): bigint {
+  if (typeof value !== "string" || !HEX_UINT.test(value)) {
+    throw new LeaderboardIntegrityError(`leaderboard: the RPC returned a malformed log ${field}`);
+  }
+  return BigInt(value);
+}
+
 export const MAX_SPLITS_PER_RANGE = 64;
 
 async function getLogs(
@@ -302,14 +311,20 @@ async function getLogs(
   }
   if (!Array.isArray(logs)) throw new LeaderboardIntegrityError("leaderboard: the RPC's log answer is not a list");
   for (const log of logs) {
-    const n = BigInt(log.blockNumber);
-    const source = sources.find((candidate) => candidate.address.toLowerCase() === log.address?.toLowerCase());
+    if (!log || typeof log !== "object") {
+      throw new LeaderboardIntegrityError("leaderboard: the RPC returned a malformed log");
+    }
+    const n = parseHexBigInt(log.blockNumber, "blockNumber");
+    const logAddress = typeof log.address === "string" ? log.address.toLowerCase() : null;
+    const topic0 = Array.isArray(log.topics) && typeof log.topics[0] === "string" ? log.topics[0].toLowerCase() : null;
+    const source = logAddress ? sources.find((candidate) => candidate.address.toLowerCase() === logAddress) : undefined;
     if (
       log.removed ||
       n < from ||
       n > to ||
       !source ||
-      !source.topics.some((topic) => topic.toLowerCase() === log.topics?.[0]?.toLowerCase())
+      !topic0 ||
+      !source.topics.some((topic) => topic.toLowerCase() === topic0)
     ) {
       throw new LeaderboardIntegrityError("leaderboard: the RPC returned a log outside the requested filter");
     }
@@ -344,11 +359,23 @@ async function blockLogs(deps: LeaderboardDeps, sources: readonly Source[], bloc
   for (const receipt of receipts) {
     if (!Array.isArray(receipt?.logs)) throw new LeaderboardIntegrityError("leaderboard: a receipt carries no log list");
     for (const log of receipt.logs) {
-      if (log.removed || BigInt(log.blockNumber) !== block) {
+      if (!log || typeof log !== "object") {
+        throw new LeaderboardIntegrityError("leaderboard: a receipt carries a malformed log");
+      }
+      if (log.removed || parseHexBigInt(log.blockNumber, "blockNumber") !== block) {
         throw new LeaderboardIntegrityError("leaderboard: a receipt log is not from the requested block");
       }
-      const source = sources.find((candidate) => candidate.address.toLowerCase() === log.address?.toLowerCase());
-      if (source && source.topics.some((topic) => topic.toLowerCase() === log.topics?.[0]?.toLowerCase())) out.push(log);
+      if (
+        typeof log.address !== "string" ||
+        !Array.isArray(log.topics) ||
+        log.topics.some((topic) => typeof topic !== "string")
+      ) {
+        throw new LeaderboardIntegrityError("leaderboard: a receipt carries a malformed log");
+      }
+      const logAddress = log.address.toLowerCase();
+      const topic0 = typeof log.topics[0] === "string" ? log.topics[0].toLowerCase() : null;
+      const source = sources.find((candidate) => candidate.address.toLowerCase() === logAddress);
+      if (source && topic0 && source.topics.some((topic) => topic.toLowerCase() === topic0)) out.push(log);
     }
   }
   if (out.length < atLeast) {

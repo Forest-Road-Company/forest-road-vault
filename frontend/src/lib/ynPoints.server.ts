@@ -327,110 +327,146 @@ function validateYnSnapshotBody(
   return derivedBalances;
 }
 
-function parseYnSnapshot(text: string, expectedKey: string): YnHistorySnapshot | null {
-  try {
-    const parsed = JSON.parse(text) as Record<string, unknown>;
+const YN_V1_HISTORY_KEY = /^0x[0-9a-f]{40}:(0|[1-9][0-9]*):[01]:0x[0-9a-f]{40}:(0|[1-9][0-9]*)$/;
+
+function parseYnSnapshotRecord(parsed: Record<string, unknown>, expectedKey: string): YnHistorySnapshot | null {
+  if (
+    parsed.version !== 1 ||
+    parsed.key !== expectedKey ||
+    typeof parsed.epochsScannedTo !== "string" ||
+    !UINT_STR.test(parsed.epochsScannedTo) ||
+    typeof parsed.scannedTo !== "string" ||
+    !UINT_STR.test(parsed.scannedTo) ||
+    !Array.isArray(parsed.epochs) ||
+    parsed.epochs.length > YN_SNAPSHOT_MAX_EPOCHS ||
+    !Array.isArray(parsed.events) ||
+    parsed.events.length > YN_SNAPSHOT_MAX_EVENTS ||
+    !Array.isArray(parsed.owners) ||
+    parsed.owners.length > YN_SNAPSHOT_MAX_OWNERS ||
+    !Array.isArray(parsed.balances) ||
+    parsed.balances.length > YN_SNAPSHOT_MAX_OWNERS
+  ) {
+    return null;
+  }
+  const epochs: RateEpoch[] = [];
+  for (const rawEpoch of parsed.epochs) {
+    if (!rawEpoch || typeof rawEpoch !== "object" || Array.isArray(rawEpoch)) return null;
+    const e = rawEpoch as Record<string, unknown>;
     if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      Array.isArray(parsed) ||
-      parsed.version !== 1 ||
-      parsed.key !== expectedKey ||
-      typeof parsed.epochsScannedTo !== "string" ||
-      !UINT_STR.test(parsed.epochsScannedTo) ||
-      typeof parsed.scannedTo !== "string" ||
-      !UINT_STR.test(parsed.scannedTo) ||
-      !Array.isArray(parsed.epochs) ||
-      parsed.epochs.length > YN_SNAPSHOT_MAX_EPOCHS ||
-      !Array.isArray(parsed.events) ||
-      parsed.events.length > YN_SNAPSHOT_MAX_EVENTS ||
-      !Array.isArray(parsed.owners) ||
-      parsed.owners.length > YN_SNAPSHOT_MAX_OWNERS ||
-      !Array.isArray(parsed.balances) ||
-      parsed.balances.length > YN_SNAPSHOT_MAX_OWNERS
+      typeof e.start !== "string" ||
+      !UINT_STR.test(e.start) ||
+      typeof e.ratePerUnitDay !== "string" ||
+      !UINT_STR.test(e.ratePerUnitDay)
     ) {
       return null;
     }
-    const epochs: RateEpoch[] = [];
-    for (const rawEpoch of parsed.epochs) {
-      if (!rawEpoch || typeof rawEpoch !== "object" || Array.isArray(rawEpoch)) return null;
-      const e = rawEpoch as Record<string, unknown>;
-      if (
-        typeof e.start !== "string" ||
-        !UINT_STR.test(e.start) ||
-        typeof e.ratePerUnitDay !== "string" ||
-        !UINT_STR.test(e.ratePerUnitDay)
-      ) {
-        return null;
-      }
-      epochs.push({start: BigInt(e.start), ratePerUnitDay: BigInt(e.ratePerUnitDay)});
+    epochs.push({start: BigInt(e.start), ratePerUnitDay: BigInt(e.ratePerUnitDay)});
+  }
+  const events: YnPositionEvent[] = [];
+  for (const rawEvent of parsed.events) {
+    if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return null;
+    const ev = rawEvent as Record<string, unknown>;
+    if (
+      (ev.kind !== "deposit" && ev.kind !== "withdraw" && ev.kind !== "dust") ||
+      typeof ev.blockNumber !== "string" ||
+      !UINT_STR.test(ev.blockNumber) ||
+      typeof ev.logIndex !== "number" ||
+      !Number.isSafeInteger(ev.logIndex) ||
+      ev.logIndex < 0 ||
+      typeof ev.timestamp !== "string" ||
+      !UINT_STR.test(ev.timestamp) ||
+      typeof ev.owner !== "string" ||
+      !isAddress(ev.owner) ||
+      typeof ev.shares !== "string" ||
+      !UINT_STR.test(ev.shares)
+    ) {
+      return null;
     }
-    const events: YnPositionEvent[] = [];
-    for (const rawEvent of parsed.events) {
-      if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return null;
-      const ev = rawEvent as Record<string, unknown>;
-      if (
-        (ev.kind !== "deposit" && ev.kind !== "withdraw" && ev.kind !== "dust") ||
-        typeof ev.blockNumber !== "string" ||
-        !UINT_STR.test(ev.blockNumber) ||
-        typeof ev.logIndex !== "number" ||
-        !Number.isSafeInteger(ev.logIndex) ||
-        ev.logIndex < 0 ||
-        typeof ev.timestamp !== "string" ||
-        !UINT_STR.test(ev.timestamp) ||
-        typeof ev.owner !== "string" ||
-        !isAddress(ev.owner) ||
-        typeof ev.shares !== "string" ||
-        !UINT_STR.test(ev.shares)
-      ) {
-        return null;
-      }
-      events.push({
-        kind: ev.kind,
-        blockNumber: BigInt(ev.blockNumber),
-        logIndex: ev.logIndex,
-        timestamp: BigInt(ev.timestamp),
-        owner: getAddress(ev.owner),
-        shares: BigInt(ev.shares),
-      });
+    events.push({
+      kind: ev.kind,
+      blockNumber: BigInt(ev.blockNumber),
+      logIndex: ev.logIndex,
+      timestamp: BigInt(ev.timestamp),
+      owner: getAddress(ev.owner),
+      shares: BigInt(ev.shares),
+    });
+  }
+  const owners: string[] = [];
+  for (const owner of parsed.owners) {
+    if (typeof owner !== "string" || !LOWER_ADDR.test(owner)) return null;
+    owners.push(owner);
+  }
+  const balances: Array<[string, bigint]> = [];
+  for (const entry of parsed.balances) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== "string" ||
+      !LOWER_ADDR.test(entry[0]) ||
+      typeof entry[1] !== "string" ||
+      !UINT_STR.test(entry[1])
+    ) {
+      return null;
     }
-    const owners: string[] = [];
-    for (const owner of parsed.owners) {
-      if (typeof owner !== "string" || !LOWER_ADDR.test(owner)) return null;
-      owners.push(owner);
-    }
-    const balances: Array<[string, bigint]> = [];
-    for (const entry of parsed.balances) {
-      if (
-        !Array.isArray(entry) ||
-        entry.length !== 2 ||
-        typeof entry[0] !== "string" ||
-        !LOWER_ADDR.test(entry[0]) ||
-        typeof entry[1] !== "string" ||
-        !UINT_STR.test(entry[1])
-      ) {
-        return null;
-      }
-      balances.push([entry[0], BigInt(entry[1])]);
-    }
-    let vaultFromBlock: bigint | undefined;
-    if (parsed.vaultFromBlock !== undefined) {
-      if (typeof parsed.vaultFromBlock !== "string" || !UINT_STR.test(parsed.vaultFromBlock)) return null;
-      vaultFromBlock = BigInt(parsed.vaultFromBlock);
-    }
-    const snap: YnHistorySnapshot = {
-      vaultFromBlock,
-      epochsScannedTo: BigInt(parsed.epochsScannedTo),
-      epochs,
-      scannedTo: BigInt(parsed.scannedTo),
-      events,
-      owners,
-      balances,
-    };
-    return validateYnSnapshotBody(snap) ? snap : null;
+    balances.push([entry[0], BigInt(entry[1])]);
+  }
+  let vaultFromBlock: bigint | undefined;
+  if (parsed.vaultFromBlock !== undefined) {
+    if (typeof parsed.vaultFromBlock !== "string" || !UINT_STR.test(parsed.vaultFromBlock)) return null;
+    vaultFromBlock = BigInt(parsed.vaultFromBlock);
+  }
+  const snap: YnHistorySnapshot = {
+    vaultFromBlock,
+    epochsScannedTo: BigInt(parsed.epochsScannedTo),
+    epochs,
+    scannedTo: BigInt(parsed.scannedTo),
+    events,
+    owners,
+    balances,
+  };
+  return validateYnSnapshotBody(snap) ? snap : null;
+}
+
+function parseYnSnapshot(text: string, expectedKey: string): YnHistorySnapshot | null {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parseYnSnapshotRecord(parsed as Record<string, unknown>, expectedKey);
   } catch {
     return null;
   }
+}
+
+type RemoteYnBlobInspection =
+  | {kind: "unreadable-or-future"}
+  | {kind: "different-key"}
+  | {kind: "corrupt-v1"}
+  | {kind: "match"; snapshot: YnHistorySnapshot};
+
+function inspectRemoteYnBlob(text: string, expectedKey: string): RemoteYnBlobInspection {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {kind: "unreadable-or-future"};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {kind: "unreadable-or-future"};
+  }
+  const record = parsed as Record<string, unknown>;
+  // Fail closed on unknown/future schema versions (e.g. version: 2 during a rolling deploy) or
+  // objects without a valid string key so an older lambda never clobbers a newer format.
+  if (record.version !== 1 || typeof record.key !== "string" || record.key.length === 0) {
+    return {kind: "unreadable-or-future"};
+  }
+  if (record.key !== expectedKey) {
+    if (parseYnSnapshotRecord(record, record.key)) return {kind: "different-key"};
+    // Allow v5 / config cutovers to heal corrupt or legacy v4 ("surplus") v1 Blobs under a valid
+    // prior v1 historyKey while still failing closed on unrelated JSON payloads.
+    return YN_V1_HISTORY_KEY.test(record.key) ? {kind: "corrupt-v1"} : {kind: "unreadable-or-future"};
+  }
+  const snap = parseYnSnapshotRecord(record, expectedKey);
+  return snap ? {kind: "match", snapshot: snap} : {kind: "corrupt-v1"};
 }
 
 /** Private Vercel Blob store for Yield Network Vault points snapshots; exported for CAS tests. */
@@ -560,6 +596,17 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
       } catch (error) {
         if (!isBlobConflict(error)) throw error;
         if (isCurrent && !isCurrent()) return false;
+        // Clear superseded ETags immediately so any failed conflict branch leaves no stale ETag.
+        observedBlobEtag = null;
+        clearableBlobEtag = null;
+        let emittedUnowned = false;
+        const markUnowned = () => {
+          if (!emittedUnowned) {
+            emittedUnowned = true;
+            onBlobOwnership?.(false);
+          }
+        };
+        markUnowned();
         const remote = await getBlob(YN_SNAPSHOT_BLOB_PATH, {
           access: "private",
           useCache: false,
@@ -567,8 +614,6 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
         });
         if (isCurrent && !isCurrent()) return false;
         if (!remote) {
-          observedBlobEtag = null;
-          clearableBlobEtag = null;
           try {
             return await commitPut(null);
           } catch (retryError) {
@@ -586,7 +631,12 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
           // adopting freshEtag or overwriting an unread remote Blob.
           return false;
         }
-        const remoteSnap = text !== null ? parseYnSnapshot(text, key) : null;
+        // Oversized (> 4 MiB) unread remote Blob: fail closed without overwriting.
+        if (text === null) return false;
+        const inspected = inspectRemoteYnBlob(text, key);
+        // Unparseable JSON, missing key, or unknown/future schema version: fail closed.
+        if (inspected.kind === "unreadable-or-future") return false;
+        const remoteSnap = inspected.kind === "match" ? inspected.snapshot : null;
         let bounds: YnSnapshotValidationBounds | null = null;
         if (remoteSnap && getValidationBounds) {
           try {
@@ -626,7 +676,7 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
           ) {
             observedBlobEtag = freshEtag;
             clearableBlobEtag = null;
-            onBlobOwnership?.(false);
+            markUnowned();
             return "deferred";
           }
           if (
@@ -635,7 +685,7 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
           ) {
             observedBlobEtag = freshEtag;
             clearableBlobEtag = null;
-            onBlobOwnership?.(false);
+            markUnowned();
             return false;
           }
         }
@@ -650,7 +700,10 @@ export function blobYnHistoryStore(): YnHistorySnapshotStore | undefined {
     },
     async clear(): Promise<void> {
       const etag = clearableBlobEtag;
-      if (!etag) return;
+      if (!etag) {
+        observedBlobEtag = null;
+        return;
+      }
       try {
         await delBlob(YN_SNAPSHOT_BLOB_PATH, {
           ifMatch: etag,
@@ -849,10 +902,13 @@ function parseHexBigInt(value: unknown, field: string): bigint {
 }
 
 function logMatchesTopics(log: RawLog, topics: (Hex | Hex[] | null)[]): boolean {
+  if (!Array.isArray(log.topics)) return false;
   for (let i = 0; i < topics.length; i += 1) {
     const expected = topics[i];
     if (expected === null || expected === undefined) continue;
-    const actual = log.topics?.[i]?.toLowerCase();
+    const rawTopic = log.topics[i];
+    if (typeof rawTopic !== "string") return false;
+    const actual = rawTopic.toLowerCase();
     if (!actual) return false;
     if (Array.isArray(expected)) {
       if (!expected.some((candidate) => candidate.toLowerCase() === actual)) return false;
@@ -889,7 +945,14 @@ async function blockLogs(
       if (log.removed || parseHexBigInt(log.blockNumber, "blockNumber") !== block) {
         throw new YnPointsIntegrityError("yn points: a receipt log is not from the requested block");
       }
-      if (log.address?.toLowerCase() === targetAddress && logMatchesTopics(log, topics)) {
+      if (
+        typeof log.address !== "string" ||
+        !Array.isArray(log.topics) ||
+        log.topics.some((topic) => typeof topic !== "string")
+      ) {
+        throw new YnPointsIntegrityError("yn points: a receipt carries a malformed log");
+      }
+      if (log.address.toLowerCase() === targetAddress && logMatchesTopics(log, topics)) {
         out.push(log);
       }
     }
@@ -943,7 +1006,8 @@ async function getLogs(
       log.removed ||
       n < from ||
       n > to ||
-      log.address?.toLowerCase() !== address.toLowerCase() ||
+      typeof log.address !== "string" ||
+      log.address.toLowerCase() !== address.toLowerCase() ||
       !logMatchesTopics(log, topics)
     ) {
       throw new YnPointsIntegrityError("yn points: the RPC returned a log outside the requested filter");
@@ -1421,7 +1485,6 @@ async function buildSnapshot(
       !skipHistorySnapshotUntilVerified &&
       deps.snapshotStore
     ) {
-      h.hydratedFromStore = true;
       const snap = await deps.snapshotStore.load(h.key);
       if (snap && history === h) {
         let maxAllowedTimestamp = asOf.timestamp;
@@ -1432,13 +1495,11 @@ async function buildSnapshot(
           try {
             finalized = await deps.client.getBlock({blockTag: "finalized"});
           } catch (error) {
-            h.hydratedFromStore = false;
             observedBlobEtag = null;
             clearableBlobEtag = null;
             throw error;
           }
           if (finalized.number === null) {
-            h.hydratedFromStore = false;
             observedBlobEtag = null;
             clearableBlobEtag = null;
             throw new YnPointsNotReadyError("yn points: no finalized block");
@@ -1459,6 +1520,7 @@ async function buildSnapshot(
             : null;
         if (derivedBalances && history === h) {
           if (withinFinalized) {
+            h.hydratedFromStore = true;
             if (snap.epochsScannedTo > observedRemoteEpochsTo) observedRemoteEpochsTo = snap.epochsScannedTo;
             if (snap.scannedTo > observedRemoteScannedTo) observedRemoteScannedTo = snap.scannedTo;
             if (!deps.config.hasExplicitFromBlock && snap.vaultFromBlock !== undefined) {
@@ -1477,15 +1539,18 @@ async function buildSnapshot(
             // Valid newer Blob from a sibling lambda within normal finality skew: do not hydrate past
             // our replica's finalized head, record its cursors so we never clobber it backwards, and
             // never clear this untouched sibling Blob if our local cold scan hits an RPC error.
+            h.hydratedFromStore = true;
             h.skippedHealthyRemoteBlob = true;
             clearableBlobEtag = null;
             if (snap.epochsScannedTo > observedRemoteEpochsTo) observedRemoteEpochsTo = snap.epochsScannedTo;
             if (snap.scannedTo > observedRemoteScannedTo) observedRemoteScannedTo = snap.scannedTo;
           } else {
+            h.hydratedFromStore = true;
             observedBlobEtag = null;
             clearableBlobEtag = null;
           }
         } else {
+          h.hydratedFromStore = true;
           observedBlobEtag = null;
           clearableBlobEtag = null;
         }
@@ -1508,7 +1573,9 @@ async function buildSnapshot(
     }
     await checkLedgerWiring(deps, target.number, target.hash);
     await extendEpochs(deps, h, target.number, deadline);
+    if (h.epochsScannedTo > 0n) h.hydratedFromStore = true;
     const reconciledAt = await extendVaultEvents(deps, h, target.number, deadline);
+    if (h.scannedTo > 0n) h.hydratedFromStore = true;
     const owners = replayYnVaultPoints(h.events, h.epochs, target.timestamp);
     let totalActiveShares = 0n;
     for (const entry of owners.values()) totalActiveShares += entry.activeShares;
