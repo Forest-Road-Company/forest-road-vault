@@ -13,6 +13,16 @@ live on the **[Audit Register](https://forestroadvault.com/docs/audit)** and
 | **13 Dec 2026** | **Yield Network Vault v5.0 Option A — Round-1 Delta, Independent Review & Round-2 Re-Audit `GO`** | Commit `0023e07c` (`acfb8fec`), deployed live at `0xc995...DEd5` / `0x891c...49C1`: **`0 C / 0 H / 0 M / 0 L`**, `11/11` prior findings verified `CLOSED`, `123/123` Foundry suites (`163,840` invariant calls, `0` reverts), paired with Forest Road live fork (`26,619,800`) and Anvil rehearsal (`26,620,639`). | [Markdown](corrovera-yield-network-vault-v5-audit-2026-12-13.md) · [PDF](corrovera-yield-network-vault-v5-audit-2026-12-13.pdf) |
 | **21–24 Nov 2026** *(live 6 Dec 2026)* | **Corrovera V2 Full-System Pre-Upgrade Audit (`1a26a72b`) & LMV Delta Re-Audit `PASS` (`ee9b228a`)** | **Latest full-system V2 audit** (22 workstreams across all 98 production Ethereum V2 Solidity files, Stage 1 monitor, BSC bridge, keepers, liquidation-bot snapshot, and frontend; `0 C / 0 H`) followed by delta re-audit **`PASS`** (`ee9b228a`, `66/66` CI Run #753). Stage 2 executed **6 Dec 2026** (`0xdd4b...00f3`, block `26,569,101`), upgrading all 11 core UUPS proxies and closing `LMV-09`, `LMV-14`, `LMV-18`, `FRV-NEW-01`, and `FRV-NEW-03..07` live. | [Markdown](corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md) · [PDF](corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.pdf) |
 
+## Machine-Checked Formal Mathematical Proofs (Internal Engineering Verification)
+
+Separate from the external reviews above, Forest Road maintains machine-checked formal proofs over
+the unmodified deployed Ethereum V2 core accounting libraries and `YieldNetworkVaultMath v5.0`
+(enforced continuously in CI):
+
+| Date (UTC) | Proof Suite | Scope & Verified Result | Documentation |
+| --- | --- | --- | --- |
+| **18 Dec 2026** | **Core Smart-Contract Math Formal Verification (`Halmos 0.3.3` + `Lean 4.14.0`, `PR #195` `30ead8da`)** | **`0` mathematical bugs or counterexamples** in deployed `contracts/src/` (`0` source edits). **`62/62`** real-bytecode Halmos `0.3.3` symbolic properties across 9 suites (`2,813` paths, `0` bounded loops, `14/14` non-vacuity witnesses, `7/7` injected math bugs killed with concrete counterexamples); **`89/89`** Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0` `sorry`, `0` custom axioms, `12` SHA-256 source locks); **`20,011`** Foundry differential fuzz runs (`0` divergences); 8 internal adversarial proof-audit rounds (`0 C / 0 H / 0 M / 0 L`). Complements, and does not replace, independent human audits. | [Theorem Ledger](../docs/formal-methods-amenability.md) · [Audit Register Report](https://forestroadvault.com/docs/audit/2026-12-18-formal-math-verification) |
+
 ## Historical / Narrow-Scope August 2026 Reports (Retained for Provenance)
 
 | Date (UTC) | Report | Scope & Status | Format |

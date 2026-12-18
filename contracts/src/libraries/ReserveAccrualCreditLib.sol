@@ -9,6 +9,7 @@ import {IAccrualBridge, IAccrualRegistry, IAccrualRisk} from "../interfaces/IAcc
 import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualLoans} from "./AccrualLoans.sol";
 import {AccrualCeiling} from "./AccrualCeiling.sol";
+import {CivilDate30360} from "./CivilDate30360.sol";
 import {ReserveAccrualLib} from "./ReserveAccrualLib.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
@@ -29,7 +30,7 @@ library ReserveAccrualCreditLib {
     error AccrualCredit_WrongCaller(address expected, address caller);
     /// @notice The funded bridge and measured native receivable disagree.
     error AccrualCredit_InvalidFunding(uint256 facilityId);
-    /// @notice The first release supports fixed Actual/360 and Actual/365 cash, and fixed Actual/360 PIK.
+    /// @notice Continuous accrual supports fixed Actual/360, Actual/365 and US 30/360 cash, and fixed Actual/360 or US 30/360 PIK and mixed.
     error AccrualCredit_UnsupportedTerms(uint256 facilityId);
     /// @notice A known funded identifier cannot be registered or bound a second time.
     error AccrualCredit_AlreadyKnown(uint256 facilityId);
@@ -125,15 +126,18 @@ library ReserveAccrualCreditLib {
                 at: at,
                 nextCapitalization: funded.nextPaymentDue,
                 paymentInterval: funded.paymentInterval,
-                maturity: f.maturity
+                maturity: f.maturity,
+                thirty360: funded.thirty360
             }),
             f.pik
         );
         _admitAdditional(s, ceiling - f.principal);
+        if (funded.thirty360 && !s.thirty360Used) ReserveAccrualLib.requireThirty360Ready();
         s.busy = true;
         funded.balanceCeiling = ceiling;
         if (mixed) s.loans.fundMixed(id, AccrualLoans.MixedFunding({pikTerms: funded, cashRateBps: cashRateBps}));
         else s.loans.fund(id, funded);
+        if (funded.thirty360) s.thirty360Used = true;
         s.identities[id] = ReserveAccrualStorageLib.Identity({
             asset: asset,
             classId: f.classId,
@@ -253,6 +257,15 @@ library ReserveAccrualCreditLib {
         uint64 capitalizationInterval = f.paymentInterval;
         if (mixed) {
             BridgeMixedInterestLib.InterestLegTerms memory legs = ClaimBridge(bridgeAddress).mixedInterestTerms(id);
+            if (
+                f.dayCountConvention == ClaimBridge.DayCountConvention.Thirty360
+                    && (
+                        legs.cashPaymentInterval != legs.pikCapitalizationInterval
+                            || legs.nextCashPaymentDue != legs.nextPikCapitalization
+                    )
+            ) {
+                revert AccrualCredit_UnsupportedTerms(id);
+            }
             cashRateBps = legs.cashRateBps;
             accrualRate = legs.pikRateBps;
             nextCapitalization = legs.nextPikCapitalization;
@@ -271,8 +284,12 @@ library ReserveAccrualCreditLib {
             maturity: f.maturity,
             pik: f.pik,
             keys: ReserveAccrualStorageLib.keys(f.classId, f.borrowerId, f.stateId),
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: f.dayCountConvention == ClaimBridge.DayCountConvention.Thirty360
         });
+        if (funded.thirty360 && nextCapitalization > at && CivilDate30360.us30360Seconds(at, nextCapitalization) == 0) {
+            revert AccrualCredit_UnsupportedTerms(id);
+        }
     }
 
     function _post(
@@ -318,7 +335,12 @@ library ReserveAccrualCreditLib {
         returns (uint32)
     {
         if (rate != ClaimBridge.RateType.Fixed) revert AccrualCredit_UnsupportedTerms(id);
-        if (convention == ClaimBridge.DayCountConvention.Actual360) return uint32(360 days);
+        if (
+            convention == ClaimBridge.DayCountConvention.Actual360
+                || convention == ClaimBridge.DayCountConvention.Thirty360
+        ) {
+            return uint32(360 days);
+        }
         if (!pik && convention == ClaimBridge.DayCountConvention.Actual365) return uint32(365 days);
         revert AccrualCredit_UnsupportedTerms(id);
     }

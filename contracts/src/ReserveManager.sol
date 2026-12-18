@@ -59,6 +59,7 @@ contract ReserveManager is
     using SafeERC20 for IERC20;
 
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
 
     /// @dev Native mutations cannot overlap an accrual transition or a guarded host callback.
     modifier accrualIdle() {
@@ -630,10 +631,7 @@ contract ReserveManager is
 
     /// @inheritdoc IReserveManager
     function requireLegacyRollbackSafe() external view accrualIdle {
-        ReserveAccrualStorageLib.State storage s = ReserveAccrualStorageLib.state();
-        if (s.enabled || s.migration.active || s.recordedFace != 0 || s.roundingUnabsorbed != 0) {
-            revert ReserveManager_LegacyRollbackUnsafe();
-        }
+        ReserveAccrualLib.requireLegacyRollbackSafe();
     }
 
     /// @notice Starts prospective recognition after compatible consumer bindings are verified.
@@ -650,9 +648,19 @@ contract ReserveManager is
         return ReserveAccrualStorageLib.state().mixedInterestEnabled;
     }
 
+    /// @notice True once any US 30/360 loan has been registered or amended into continuous accrual.
+    function thirty360Used() external view returns (bool) {
+        return ReserveAccrualStorageLib.state().thirty360Used;
+    }
+
     /// @notice Exact cross-module version used by activation and downgrade checks.
     function mixedInterestVersion() external pure returns (bytes32) {
         return _MIXED_INTEREST_VERSION;
+    }
+
+    /// @notice Exact US 30/360 capability version used by post-upgrade downgrade checks.
+    function thirty360Version() external pure returns (bytes32) {
+        return _THIRTY_360_VERSION;
     }
 
     /// @notice Executes one governed opening-import preparation step.
@@ -768,7 +776,7 @@ contract ReserveManager is
 
     /// @notice The bridge forwards a consumed signed amendment, effective only from this block.
     function amendAccruingLoan(uint256 facilityId, IAccrualLifecycle.Terms calldata terms) external nonReentrant {
-        ReserveAccrualLifecycleLib.amend(_storage(), facilityId, terms);
+        ReserveAccrualServiceLib.amend(_storage(), facilityId, terms);
     }
 
     /// @notice The bridge forwards one consumed amendment covering both prospective interest legs.
@@ -776,7 +784,7 @@ contract ReserveManager is
         external
         nonReentrant
     {
-        ReserveAccrualLifecycleLib.amendMixed(_storage(), facilityId, terms);
+        ReserveAccrualServiceLib.amendMixed(_storage(), facilityId, terms);
     }
 
     /// @notice The bound default manager closes the full earned claim before declaring default.
@@ -815,10 +823,7 @@ contract ReserveManager is
     function unpostedAccruedLoans(uint256[] calldata facilityIds) external view returns (uint256[] memory) {
         // The linked library builds the exact uint256[] return ABI. Forwarding that
         // bounded payload avoids duplicating its serializer in the EIP-170-limited host.
-        bytes memory data = ReserveAccrualViewsLib.unpostedLoans(facilityIds);
-        assembly ("memory-safe") {
-            return(add(data, 32), mload(data))
-        }
+        _returnEncodedView(ReserveAccrualViewsLib.unpostedLoans(facilityIds));
     }
 
     /// @inheritdoc IReserveManager

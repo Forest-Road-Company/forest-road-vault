@@ -4,11 +4,9 @@ pragma solidity 0.8.30;
 import {ReserveManager} from "../ReserveManager.sol";
 
 import {ClaimBridge} from "../ClaimBridge.sol";
-import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
 import {IAccrualLifecycle, IAccrualRegistry, IAccrualRisk, IAccrualBridge} from "../interfaces/IAccrualLifecycle.sol";
 import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualLoans} from "./AccrualLoans.sol";
-import {AccrualCeiling} from "./AccrualCeiling.sol";
 import {ReserveAccrualLib} from "./ReserveAccrualLib.sol";
 import {ReserveRoundingLib} from "./ReserveRoundingLib.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
@@ -16,15 +14,13 @@ import {ReserveStorageLib} from "./ReserveStorageLib.sol";
 import {ReserveCreditLib} from "./ReserveCreditLib.sol";
 
 /// @title ReserveAccrualLifecycleLib
-/// @notice Receipt, amendment, default-stop and terminal accounting for continuously accrued loans.
+/// @notice Receipt, default-stop and terminal accounting for continuously accrued loans.
 /// @dev Split from ReserveAccrualCreditLib so both deployable linked libraries retain material
 ///      EIP-170 margin. Public methods execute by delegatecall in ReserveManager's context.
 library ReserveAccrualLifecycleLib {
     using AccrualBook for AccrualBook.Book;
     using AccrualLoans for AccrualLoans.State;
     using ReserveStorageLib for ReserveManager.ReserveStorage;
-
-    uint256 internal constant MAX_EXPOSURE = type(uint256).max / 10_000;
 
     error AccrualCredit_WrongCaller(address expected, address caller);
     error AccrualCredit_UnsupportedTerms(uint256 facilityId);
@@ -143,108 +139,6 @@ library ReserveAccrualLifecycleLib {
         _replaceCeiling(s, id, face - amount);
     }
 
-    /// @notice Replaces only future terms after the bridge consumes its exact signed amendment.
-    function amend(ReserveManager.ReserveStorage storage native, uint256 id, IAccrualLifecycle.Terms memory terms)
-        public
-    {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.bridge);
-        _identity(s, id);
-        AccrualLoans.Loan storage loan = s.loans.loans[id];
-        if (terms.yearSeconds != 360 days && (loan.pik || terms.yearSeconds != 365 days)) {
-            revert AccrualCredit_UnsupportedTerms(id);
-        }
-        uint64 at = ReserveAccrualStorageLib.now64();
-        (uint256 principal, uint256 interest,) = s.loans.loanFace(id, at);
-        AccrualCeiling.Terms memory remaining;
-        remaining.face = principal + interest;
-        remaining.frozenBasis = !loan.pik
-            ? principal
-            : (loan.nextCapitalization != 0 && loan.nextCapitalization <= at ? remaining.face : loan.frozenPikBasis);
-        remaining.scale = loan.terms.scale;
-        remaining.yearSeconds = terms.yearSeconds;
-        remaining.rateBps = terms.rateBps;
-        remaining.at = at;
-        remaining.nextCapitalization = terms.nextPaymentDue;
-        remaining.paymentInterval = terms.paymentInterval;
-        remaining.maturity = terms.maturity;
-        uint256 ceiling = ReserveAccrualLib.loanCeiling(remaining, loan.pik);
-        _replaceCeiling(s, id, ceiling);
-        ReserveRoundingLib.prepare(native, id);
-        s.busy = true;
-        AccrualLoans.LifecycleWork memory work = s.loans.amend(
-            id,
-            AccrualLoans.Amendment({
-                balanceCeiling: ceiling,
-                yearSeconds: terms.yearSeconds,
-                rateBps: terms.rateBps,
-                nextPaymentDue: terms.nextPaymentDue,
-                paymentInterval: terms.paymentInterval,
-                maturity: terms.maturity
-            }),
-            at
-        );
-        _aligned(native, s, work);
-        s.busy = false;
-    }
-
-    /// @notice Replaces both future rates and the signed PIK schedule after exact bridge attestation.
-    function amendMixed(
-        ReserveManager.ReserveStorage storage native,
-        uint256 id,
-        IAccrualLifecycle.MixedTerms memory terms
-    ) public {
-        ReserveAccrualStorageLib.State storage s = _fresh();
-        _caller(s.modules.bridge);
-        _identity(s, id);
-        uint256 combinedRate = uint256(terms.cashRateBps) + terms.pikRateBps;
-        if (terms.yearSeconds != 360 days || terms.cashRateBps == 0 || terms.pikRateBps == 0 || combinedRate > 10_000) {
-            revert AccrualCredit_UnsupportedTerms(id);
-        }
-        AccrualLoans.Loan storage loan = s.loans.loans[id];
-        uint64 at = ReserveAccrualStorageLib.now64();
-        (uint256 principal, uint256 interest,) = s.loans.loanFace(id, at);
-        uint256 face = principal + interest;
-        // A principal receipt rebases only the cash curve. Until the next signed PIK
-        // capitalization the PIK curve can therefore retain a basis above current face.
-        // Replacing capacity from face alone would clip that already-signed coupon.
-        principal = face > loan.frozenPikBasis ? face : loan.frozenPikBasis;
-        uint256 ceiling = ReserveAccrualLib.loanCeiling(
-            AccrualCeiling.Terms({
-                face: face,
-                frozenBasis: principal,
-                scale: loan.terms.scale,
-                yearSeconds: terms.yearSeconds,
-                rateBps: uint16(combinedRate),
-                at: at,
-                nextCapitalization: terms.nextPikCapitalization,
-                paymentInterval: terms.pikCapitalizationInterval,
-                maturity: terms.maturity
-            }),
-            true
-        );
-        _replaceCeiling(s, id, ceiling);
-        ReserveRoundingLib.prepare(native, id);
-        s.busy = true;
-        AccrualLoans.LifecycleWork memory work = s.loans.amendMixed(
-            id,
-            AccrualLoans.MixedAmendment({
-                pikTerms: AccrualLoans.Amendment({
-                    balanceCeiling: ceiling,
-                    yearSeconds: terms.yearSeconds,
-                    rateBps: terms.pikRateBps,
-                    nextPaymentDue: terms.nextPikCapitalization,
-                    paymentInterval: terms.pikCapitalizationInterval,
-                    maturity: terms.maturity
-                }),
-                cashRateBps: terms.cashRateBps
-            }),
-            at
-        );
-        _aligned(native, s, work);
-        s.busy = false;
-    }
-
     /// @notice Stops at declaration and posts the full earned claim before any default snapshot.
     function stop(ReserveManager.ReserveStorage storage native, uint256 id) public {
         ReserveAccrualStorageLib.State storage s = _fresh();
@@ -298,23 +192,9 @@ library ReserveAccrualLifecycleLib {
         emit AccruedLoanPosted(id, identity.asset, amount, native.deployed[id]);
     }
 
-    function _admitAdditional(ReserveAccrualStorageLib.State storage s, uint256 additional) private view {
-        uint256 effective = ICollateralRegistry(s.modules.registry).totalBookExposure();
-        uint256 future = _reservedExposure(s);
-        if (
-            effective > MAX_EXPOSURE || future > MAX_EXPOSURE - effective
-                || additional > MAX_EXPOSURE - effective - future
-        ) revert AccrualCredit_ExposureCapacity();
-    }
-
-    function _reservedExposure(ReserveAccrualStorageLib.State storage s) private view returns (uint256 amount) {
-        uint256 effectiveFace = s.recordedFace + ReserveAccrualStorageLib.unposted();
-        return s.reservedCeilings > effectiveFace ? s.reservedCeilings - effectiveFace : 0;
-    }
-
     function _replaceCeiling(ReserveAccrualStorageLib.State storage s, uint256 id, uint256 next) private {
         uint256 previous = s.identities[id].reservedCeiling;
-        if (next > previous) _admitAdditional(s, next - previous);
+        if (next > previous) revert AccrualCredit_ExposureCapacity();
         s.reservedCeilings = s.reservedCeilings - previous + next;
         s.identities[id].reservedCeiling = next;
         emit AccrualCeilingReserved(id, previous, next);

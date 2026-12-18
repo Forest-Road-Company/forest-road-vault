@@ -859,11 +859,13 @@ contract ReserveAccrualCreditTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ReserveAccrualCreditLib.AccrualCredit_UnsupportedTerms.selector, 1));
         reserve.registerAccruingLoan(1);
         assertFalse(reserve.accruedDebt(1).known);
-        f.rateType = ClaimBridge.RateType.Fixed;
-        f.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
+        // PIK with Actual/365 remains unsupported.
+        f = _terms(true);
+        f.dayCountConvention = ClaimBridge.DayCountConvention.Actual365;
         bridge.setLoan(1, f);
         vm.expectRevert(abi.encodeWithSelector(ReserveAccrualCreditLib.AccrualCredit_UnsupportedTerms.selector, 1));
         reserve.registerAccruingLoan(1);
+        assertFalse(reserve.accruedDebt(1).known);
     }
 
     function test_fundedRegistrationAndLifecycleAuthoritiesCannotBeSubstituted() public {

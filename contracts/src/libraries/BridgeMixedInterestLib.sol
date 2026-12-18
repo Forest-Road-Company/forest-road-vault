@@ -6,6 +6,7 @@ import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
 import {IContinuousAccrual} from "../interfaces/IContinuousAccrual.sol";
 import {IAccrualLifecycle} from "../interfaces/IAccrualLifecycle.sol";
 import {IComplianceRegistry} from "../interfaces/IComplianceRegistry.sol";
+import {CivilDate30360} from "./CivilDate30360.sol";
 
 /// @title BridgeMixedInterestLib
 /// @notice Signed metadata and monotone cash/PIK clocks for one-facility mixed-interest notes.
@@ -113,6 +114,9 @@ library BridgeMixedInterestLib {
         // byte-identical terms at the still-current next id. The generation domain makes every
         // post-cancellation commitment fresh, so the prior attester quorum cannot be replayed.
         mapping(uint256 facilityId => uint256) originationGeneration;
+        // Irreversible latch appended after every historical field: set once any US 30/360
+        // facility is originated or amended so the bridge cannot downgrade away 30/360 support.
+        bool thirty360Used;
     }
 
     struct PendingAmendment {
@@ -129,6 +133,7 @@ library BridgeMixedInterestLib {
     uint8 private constant _AMORTIZING = 2;
     uint8 private constant _FIXED = 0;
     uint8 private constant _ACTUAL_360 = 0;
+    uint8 private constant _ACTUAL_365 = 1;
     uint8 private constant _THIRTY_360 = 2;
     uint16 private constant _MAX_INTEREST_RATE_BPS = 10_000;
 
@@ -197,6 +202,14 @@ library BridgeMixedInterestLib {
 
     function enabled() public view returns (bool) {
         return _state().enabled;
+    }
+
+    function markThirty360() public {
+        _state().thirty360Used = true;
+    }
+
+    function thirty360Used() public view returns (bool) {
+        return _state().thirty360Used;
     }
 
     function bindBorrowerPayoutRegistry(address registry_) public returns (address bound) {
@@ -323,14 +336,16 @@ library BridgeMixedInterestLib {
         if (facility.loanState != _ACTIVE && facility.loanState != _AMORTIZING) revert Bridge_BadFacility();
         bool mixed = _state().terms[id].cashRateBps != 0;
         ICollateralRegistry.ClassParams memory classTerms = bridge.registry.classParams(facility.classId);
-        _validateCommonAmendment(facility, a, amendmentId, classTerms.maxMaturity, mixed);
-
         bool continuous =
             bridge.accrualReserve != address(0) && IContinuousAccrual(bridge.accrualReserve).accrualSnapshot().enabled;
+        _validateCommonAmendment(facility, a, amendmentId, classTerms.maxMaturity, mixed, continuous);
         if (continuous) _requireAccrualTerms(id, facility.pik, a.rateType, a.dayCountConvention);
         if (
             !continuous && facility.pik
-                && (a.paymentInterval != facility.paymentInterval || a.nextPaymentDue != facility.nextPaymentDue)
+                && (
+                    a.paymentInterval != facility.paymentInterval || a.nextPaymentDue != facility.nextPaymentDue
+                        || a.dayCountConvention != facility.dayCountConvention
+                )
         ) revert Bridge_LegacyPikScheduleRequiresMigration(id);
 
         bytes32 expected;
@@ -344,6 +359,7 @@ library BridgeMixedInterestLib {
 
         _checkpointAmendment(bridge.accrualReserve, id, amendmentId, a, continuous, mixed, legs);
         _writeAmendment(facility, a);
+        if (a.dayCountConvention == _THIRTY_360) _state().thirty360Used = true;
         emit TermsAmended(id, amendmentId, mixed ? expected : _creditTermsHash(facility));
     }
 
@@ -430,8 +446,15 @@ library BridgeMixedInterestLib {
 
     function _validateOrigination(OriginationTerms memory common, InterestLegTerms memory legs) private view {
         if (
-            !common.pik || common.rateType != 0 || common.dayCountConvention != 0
-                || common.paymentInterval != legs.cashPaymentInterval
+            !common.pik || common.rateType != 0
+                || (common.dayCountConvention != _ACTUAL_360 && common.dayCountConvention != _THIRTY_360)
+                || (
+                    common.dayCountConvention == _THIRTY_360
+                        && (
+                            legs.cashPaymentInterval != legs.pikCapitalizationInterval
+                                || legs.nextCashPaymentDue != legs.nextPikCapitalization
+                        )
+                ) || common.paymentInterval != legs.cashPaymentInterval
                 || common.nextPaymentDue != _aggregate(legs.nextCashPaymentDue, legs.nextPikCapitalization, common.maturity)
         ) revert MixedInterest_InvalidTerms();
         _validateLegs(common.interestRateBps, common.maturity, legs);
@@ -439,7 +462,19 @@ library BridgeMixedInterestLib {
 
     function _validateAmendment(Amendment memory common, InterestLegTerms memory legs) private view {
         if (
-            common.rateType != 0 || common.dayCountConvention != 0 || common.paymentInterval != legs.cashPaymentInterval
+            common.rateType != 0
+                || (common.dayCountConvention != _ACTUAL_360 && common.dayCountConvention != _THIRTY_360)
+                || (
+                    common.dayCountConvention == _THIRTY_360
+                        && (
+                            legs.cashPaymentInterval != legs.pikCapitalizationInterval
+                                || legs.nextCashPaymentDue != legs.nextPikCapitalization
+                                || (
+                                    common.nextPaymentDue < common.maturity
+                                        && CivilDate30360.isZeroNominalWindow(uint64(block.timestamp), common.nextPaymentDue)
+                                )
+                        )
+                ) || common.paymentInterval != legs.cashPaymentInterval
                 || common.nextPaymentDue != _aggregate(legs.nextCashPaymentDue, legs.nextPikCapitalization, common.maturity)
         ) revert MixedInterest_InvalidTerms();
         _validateLegs(common.interestRateBps, common.maturity, legs);
@@ -461,7 +496,8 @@ library BridgeMixedInterestLib {
         Amendment memory a,
         bytes32 amendmentId,
         uint64 maxMaturity,
-        bool mixed
+        bool mixed,
+        bool continuous
     ) private view {
         if (
             amendmentId == bytes32(0) || a.interestRateBps == 0 || a.interestRateBps > _MAX_INTEREST_RATE_BPS
@@ -470,8 +506,18 @@ library BridgeMixedInterestLib {
                 || a.maturity > block.timestamp + maxMaturity || a.paymentScheduleHash == bytes32(0)
                 || (a.maturity > facility.maturity && !facility.renewable)
                 || (a.rateType == _FIXED) != (a.rateIndexRef == bytes32(0))
-                || a.renewable != (a.renewalTermsHash != bytes32(0))
-                || (facility.pik && (a.rateType != _FIXED || a.dayCountConvention != _ACTUAL_360))
+                || a.renewable != (a.renewalTermsHash != bytes32(0)) || a.dayCountConvention > _THIRTY_360
+                || (
+                    a.dayCountConvention == _THIRTY_360 && a.nextPaymentDue < a.maturity
+                        && CivilDate30360.isZeroNominalWindow(uint64(block.timestamp), a.nextPaymentDue)
+                )
+                || (
+                    facility.pik
+                        && (
+                            a.rateType != _FIXED
+                                || (a.dayCountConvention != _ACTUAL_360 && !(continuous && a.dayCountConvention == _THIRTY_360))
+                        )
+                )
         ) revert Bridge_BadFacility();
     }
 
@@ -491,7 +537,9 @@ library BridgeMixedInterestLib {
                 IAccrualLifecycle.MixedTerms({
                     cashRateBps: legs.cashRateBps,
                     pikRateBps: legs.pikRateBps,
-                    yearSeconds: uint32(360 days),
+                    yearSeconds: a.dayCountConvention == _THIRTY_360
+                        ? CivilDate30360.THIRTY_360_CONVENTION
+                        : uint32(360 days),
                     nextPikCapitalization: legs.nextPikCapitalization,
                     pikCapitalizationInterval: legs.pikCapitalizationInterval,
                     maturity: a.maturity
@@ -499,11 +547,14 @@ library BridgeMixedInterestLib {
             );
             _commitAmendment(id, amendmentId, abi.encode(a));
         } else if (continuous) {
+            uint32 yearSeconds = a.dayCountConvention == _THIRTY_360
+                ? CivilDate30360.THIRTY_360_CONVENTION
+                : (a.dayCountConvention == _ACTUAL_360 ? uint32(360 days) : uint32(365 days));
             IAccrualLifecycle(reserve).amendAccruingLoan(
                 id,
                 IAccrualLifecycle.Terms({
                     rateBps: a.interestRateBps,
-                    yearSeconds: a.dayCountConvention == _ACTUAL_360 ? uint32(360 days) : uint32(365 days),
+                    yearSeconds: yearSeconds,
                     nextPaymentDue: a.nextPaymentDue,
                     paymentInterval: a.paymentInterval,
                     maturity: a.maturity
@@ -606,7 +657,8 @@ library BridgeMixedInterestLib {
     }
 
     function _requireAccrualTerms(uint256 id, bool pik, uint8 rateType, uint8 dayCount) private pure {
-        if (rateType != _FIXED || dayCount == _THIRTY_360 || (pik && dayCount != _ACTUAL_360)) {
+        bool supportedDayCount = dayCount == _ACTUAL_360 || dayCount == _THIRTY_360 || (!pik && dayCount == _ACTUAL_365);
+        if (rateType != _FIXED || !supportedDayCount) {
             revert Bridge_AccrualUnsupportedTerms(id);
         }
     }

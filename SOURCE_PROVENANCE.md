@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 18 December 2026 Formal Mathematical Proofs, Live US 30/360 Source & Audit Docs Sync (`71` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `formal/lean/**` (`13` files), `tools/{run-halmos-symbolic.py,check-symbolic-vacuity.mjs}` (`2` files), `contracts/test/symbolic/*.t.sol` (`6` new suites), `contracts/test/formal/LeanMathDifferential.t.sol` (`1` file), live 13 Dec `FRV-30360-01` US 30/360 `contracts/src/**` (`20` files: `+CivilDate30360.sol` and `19` updated accrual/bridge/reserve files) and matching US 30/360 & YieldNetwork `contracts/test/**` (`18` files: `+CivilDate30360.t.sol` and `17` updated test files), `docs/formal-methods-amenability.md` (`1` file), `README.md`, `SECURITY.md`, `audit-reports/README.md` (`3` files), and `frontend/` audit/security/status docs + patched `vite`/`semver` lockfile (`7` files) (`71` files total) | `d8fdd99c80c23f0e4ae9d10d314639fd3e27116c` (PR #195 `30ead8da` + PR #197 `d8fdd99c`) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,153` allowlisted blobs + `4` gitlinks scanned, `4,580` private paths blocked, `0` leaks). Publishes the complete machine-checked smart-contract math proof suite (`62` real-bytecode Halmos `0.3.3` symbolic properties across `9` suites, `7/7` deliberate math-bug counterexample gate, `89` Lean `4.14.0` algebraic theorems / `879` kernel declarations / `0` `sorry` / `0` custom axioms / `12` SHA-256 provenance locks, and `11` Foundry differential fuzz tests), brings public `contracts/src/` and `contracts/test/` into exact compiling parity with live 13 December Ethereum mainnet `FRV-30360-01` US 30/360 contracts (verified directly inside this public tree: `node formal/lean/check-provenance.mjs --with-lean` PASS, `LeanMathDifferential` `11/11` PASS, symbolic witnesses `14/14` PASS, `CivilDate30360.t.sol` `17/17` PASS), and syncs the 18 December 2026 audit/security/status docs and patched frontend dependency lockfile (`vite 8.1.7`, `semver 6.3.2`/`7.8.6`). Private operations manual, keepers, signers, raw audit archives, and withheld pre-launch modules remain blocked. |
+
 ## 18 December 2026 Protocol Reference Specs Refresh (Yield Network v5.0 & US 30/360, `6` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

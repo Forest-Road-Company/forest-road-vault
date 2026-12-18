@@ -8,7 +8,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {IContinuousAccrual} from "../src/interfaces/IContinuousAccrual.sol";
+import {IsUSDfr} from "../src/interfaces/IsUSDfr.sol";
 import {YieldNetworkVault} from "../src/partners/YieldNetworkVault.sol";
+import {YieldNetworkVaultMath} from "../src/partners/YieldNetworkVaultMath.sol";
 
 // ── Realistic Protocol Mocks for Unit, Fuzz & Invariant Testing ──────────
 
@@ -329,7 +331,9 @@ contract MockRedemptionQueue {
     }
 
     function modules() external view returns (address, address, address) {
-        return (address(susdfr), address(usdfr), reservesOverride != address(0) ? reservesOverride : susdfr.accrualReserve());
+        return (
+            address(susdfr), address(usdfr), reservesOverride != address(0) ? reservesOverride : susdfr.accrualReserve()
+        );
     }
 
     function requestRedeem(uint256 shares) external returns (uint256 requestId) {
@@ -368,7 +372,13 @@ contract MockRedemptionQueue {
     function request(uint256 requestId)
         external
         view
-        returns (address owner, uint256 sharesRemaining, uint256 assetsClaimable, uint256 epochRequested, uint256 requestedAt)
+        returns (
+            address owner,
+            uint256 sharesRemaining,
+            uint256 assetsClaimable,
+            uint256 epochRequested,
+            uint256 requestedAt
+        )
     {
         Req storage r = reqs[requestId];
         return (r.owner, r.sharesRemaining, r.assetsClaimable, r.epochRequested, r.requestedAt);
@@ -462,40 +472,94 @@ contract YieldNetworkVaultTest is Test {
         // Zero address checks
         vm.expectRevert();
         new YieldNetworkVault(
-            address(0), guardian, complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
-            address(controller), address(queue), address(compliance), 1e6
+            address(0),
+            guardian,
+            complianceAdmin,
+            sylva,
+            address(usdc),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            1e6
         );
         vm.expectRevert(YieldNetworkVault.YN_ZeroAddress.selector);
         new YieldNetworkVault(
-            admin, address(0), complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
-            address(controller), address(queue), address(compliance), 1e6
+            admin,
+            address(0),
+            complianceAdmin,
+            sylva,
+            address(usdc),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            1e6
         );
         vm.expectRevert(YieldNetworkVault.YN_ZeroAddress.selector);
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, address(0), address(usdc), address(usdfr), address(susdfr),
-            address(controller), address(queue), address(compliance), 1e6
+            admin,
+            guardian,
+            complianceAdmin,
+            address(0),
+            address(usdc),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            1e6
         );
 
         // EOA instead of contract
         vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_NotAContract.selector, alice));
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, alice, address(usdfr), address(susdfr),
-            address(controller), address(queue), address(compliance), 1e6
+            admin,
+            guardian,
+            complianceAdmin,
+            sylva,
+            alice,
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            1e6
         );
 
         // Wrong decimals (18-dec token passed as USDC)
         vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_InvalidDecimals.selector, address(usdfr), 6, 18));
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, address(usdfr), address(usdfr), address(susdfr),
-            address(controller), address(queue), address(compliance), 1e6
+            admin,
+            guardian,
+            complianceAdmin,
+            sylva,
+            address(usdfr),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(queue),
+            address(compliance),
+            1e6
         );
 
         // Mismatched queue binding
         MockRedemptionQueue otherQueue = new MockRedemptionQueue(susdfr, usdfr);
         vm.expectRevert(YieldNetworkVault.YN_InvalidProtocolBinding.selector);
         new YieldNetworkVault(
-            admin, guardian, complianceAdmin, sylva, address(usdc), address(usdfr), address(susdfr),
-            address(controller), address(otherQueue), address(compliance), 1e6
+            admin,
+            guardian,
+            complianceAdmin,
+            sylva,
+            address(usdc),
+            address(usdfr),
+            address(susdfr),
+            address(controller),
+            address(otherQueue),
+            address(compliance),
+            1e6
         );
 
         // DEFAULT_ADMIN_ROLE uses 2-step 48h transfer delay and CANNOT hijack SYLVA_ROLE
@@ -586,7 +650,9 @@ contract YieldNetworkVaultTest is Test {
         // Verify claimShortfall is locked while active before Day 90 (prevents Low-then-High ratchet too!)
         uint64 endsAt = yn.programEndsAt();
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt));
+        vm.expectRevert(
+            abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt)
+        );
         yn.claimShortfall();
 
         // Days 31-60 earn exact 13%, Days 61-90 earn exact 12%
@@ -598,7 +664,7 @@ contract YieldNetworkVaultTest is Test {
         uint256 rateDay90 = rateDay60 + Math.mulDiv(INITIAL_RATE, 1_200 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rateDay90);
 
-        (uint256 tot, , uint256 claimable, , bool unlocked) = yn.previewUserShortfall(alice);
+        (uint256 tot,, uint256 claimable,, bool unlocked) = yn.previewUserShortfall(alice);
         assertTrue(unlocked);
         // Exact 0 (within <= 1 micro-USDC rounding) — surplus from Days 1-15 completely offset Days 16-30!
         assertLe(tot, 1);
@@ -611,7 +677,7 @@ contract YieldNetworkVaultTest is Test {
 
         // Days 1-30: 0% yield (temporary dip -> big previewed shortfall)
         vm.warp(block.timestamp + 30 days);
-        (uint256 accDay30, , uint256 claimableDay30, , bool unlockedDay30) = yn.previewUserShortfall(alice);
+        (uint256 accDay30,, uint256 claimableDay30,, bool unlockedDay30) = yn.previewUserShortfall(alice);
         assertApproxEqAbs(accDay30, 11_506_849_315, 2);
         assertFalse(unlockedDay30);
         assertEq(claimableDay30, 0);
@@ -619,7 +685,9 @@ contract YieldNetworkVaultTest is Test {
         // Calling claimShortfall early MUST revert while still active before Day 90
         uint64 endsAt = yn.programEndsAt();
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt));
+        vm.expectRevert(
+            abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt)
+        );
         yn.claimShortfall();
 
         // Days 31-90: huge catch-up yield (+3.5% > total 90-day floor 3.20548%)
@@ -828,7 +896,9 @@ contract YieldNetworkVaultTest is Test {
         // Settle all 10 users (including address(0) noise to test skip)
         address[] memory batch = new address[](11);
         batch[0] = address(0);
-        for (uint256 i = 0; i < 10; ++i) batch[i + 1] = depositors[i];
+        for (uint256 i = 0; i < 10; ++i) {
+            batch[i + 1] = depositors[i];
+        }
         yn.settleUsers(batch);
 
         assertEq(yn.unsettledUserCount(), 0);
@@ -937,7 +1007,7 @@ contract YieldNetworkVaultTest is Test {
         vm.warp(block.timestamp + 1 days);
         _deposit(alice, 100_000e6);
         vm.warp(yn.programEndsAt()); // Day 90 (endsAt)
-        susdfr.setExchangeRate(INITIAL_RATE + 0.30e18);
+        susdfr.setExchangeRate(INITIAL_RATE + 0.3e18);
         yn.checkpoint();
         vm.warp(yn.programEndsAt() + 1 days); // Day 91
 
@@ -950,7 +1020,7 @@ contract YieldNetworkVaultTest is Test {
         assertEq(claimableNow, 0);
         assertEq(pendingTopUp, 0);
 
-        (uint256 activeSh, uint256 aboveFloorUsdfr, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+        (uint256 activeSh, uint256 aboveFloorUsdfr, uint256 unpaidShortfall,) = yn.previewUserFloor(alice);
         assertGt(activeSh, 0);
         assertGt(aboveFloorUsdfr, 25_000e18); // +$28.5k actual vs ~$2.6k floor over Days 16-90 -> >$25k upside kept
         assertEq(unpaidShortfall, 0);
@@ -973,7 +1043,7 @@ contract YieldNetworkVaultTest is Test {
         uint256 rateAtQuote = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 1_500 * 65 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rateAtQuote);
 
-        (uint256 quotedShares, uint256 aboveFloor, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+        (uint256 quotedShares, uint256 aboveFloor, uint256 unpaidShortfall,) = yn.previewUserFloor(alice);
         assertEq(quotedShares, sharesIn);
         assertGt(aboveFloor, 0);
         assertEq(unpaidShortfall, 0);
@@ -999,7 +1069,7 @@ contract YieldNetworkVaultTest is Test {
         susdfr.setExchangeRate(peakRate);
         yn.checkpoint();
 
-        (uint256 activePreLoss, uint256 abovePreLoss, , ) = yn.previewUserFloor(alice);
+        (uint256 activePreLoss, uint256 abovePreLoss,,) = yn.previewUserFloor(alice);
         assertEq(activePreLoss, sharesIn);
         assertGt(abovePreLoss, 0);
 
@@ -1008,7 +1078,7 @@ contract YieldNetworkVaultTest is Test {
         susdfr.setExchangeRate(peakRate / 2);
         yn.checkpoint();
 
-        (uint256 activePost50, uint256 abovePost50, uint256 shortfallPost50, ) = yn.previewUserFloor(alice);
+        (uint256 activePost50, uint256 abovePost50, uint256 shortfallPost50,) = yn.previewUserFloor(alice);
         assertEq(activePost50, sharesIn);
         assertLt(abovePost50, abovePreLoss);
         assertEq(shortfallPost50, 0);
@@ -1017,7 +1087,7 @@ contract YieldNetworkVaultTest is Test {
         susdfr.setExchangeRate(0.015e18);
         yn.checkpoint();
 
-        (uint256 activeCat, , uint256 shortfallCat, ) = yn.previewUserFloor(alice);
+        (uint256 activeCat,, uint256 shortfallCat,) = yn.previewUserFloor(alice);
         assertEq(activeCat, sharesIn);
         assertEq(shortfallCat, 0);
 
@@ -1124,7 +1194,7 @@ contract YieldNetworkVaultTest is Test {
         uint64 endsAt = yn.programEndsAt();
         vm.warp(endsAt + 1);
         yn.checkpoint();
-        (uint256 activeAfter, , uint256 unpaidAfter, bool settledFlag) = yn.previewUserFloor(alice);
+        (uint256 activeAfter,, uint256 unpaidAfter, bool settledFlag) = yn.previewUserFloor(alice);
         assertEq(activeAfter, 0);
         assertEq(unpaidAfter, 0);
         assertTrue(settledFlag);
@@ -1154,12 +1224,8 @@ contract YieldNetworkVaultTest is Test {
         uint256 expectedAboveFloor18 = Math.mulDiv(sharesIn, rate90 - INITIAL_RATE, 1e24) - expectedFloor18;
 
         {
-            (
-                uint256 activeBefore,
-                uint256 previewAboveFloorUsdfr,
-                uint256 unpaidShortfall,
-                bool settledBefore
-            ) = yn.previewUserFloor(alice);
+            (uint256 activeBefore, uint256 previewAboveFloorUsdfr, uint256 unpaidShortfall, bool settledBefore) =
+                yn.previewUserFloor(alice);
             assertEq(activeBefore, sharesIn);
             assertEq(previewAboveFloorUsdfr, expectedAboveFloor18);
             assertEq(unpaidShortfall, 0);
@@ -1204,7 +1270,7 @@ contract YieldNetworkVaultTest is Test {
         uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 2_000 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate30);
 
-        (uint256 activeAt30, uint256 aboveFloorAt30, uint256 shortfallAt30, ) = yn.previewUserFloor(alice);
+        (uint256 activeAt30, uint256 aboveFloorAt30, uint256 shortfallAt30,) = yn.previewUserFloor(alice);
         assertEq(activeAt30, sharesIn);
         assertGt(aboveFloorAt30, 0);
         assertEq(shortfallAt30, 0);
@@ -1222,7 +1288,7 @@ contract YieldNetworkVaultTest is Test {
         vm.prank(alice);
         yn.requestWithdraw(halfShares);
 
-        (uint256 remActive, uint256 remAboveFloor, , ) = yn.previewUserFloor(alice);
+        (uint256 remActive, uint256 remAboveFloor,,) = yn.previewUserFloor(alice);
         assertEq(remActive, sharesIn - halfShares);
         assertApproxEqAbs(remAboveFloor, aboveFloorAt30 / 2, 1e6);
 
@@ -1232,7 +1298,7 @@ contract YieldNetworkVaultTest is Test {
         susdfr.setExchangeRate(rate60);
 
         // Full exit on remaining 50%: remaining Month-1 above-floor cushion offset Days 31-60 deficit -> ~$0 shortfall!
-        (uint256 remActiveAt60, , uint256 shortfallAt60, ) = yn.previewUserFloor(alice);
+        (uint256 remActiveAt60,, uint256 shortfallAt60,) = yn.previewUserFloor(alice);
         assertLe(shortfallAt60, 2);
         assertEq(remActiveAt60, sharesIn - halfShares);
 
@@ -1246,23 +1312,20 @@ contract YieldNetworkVaultTest is Test {
         _fundSubsidy(100_000e6);
 
         // 1. Legacy v4.5 collar / treasury selectors are completely absent from v5.0 bytecode
-        (bool okTreasuryRole, ) = address(yn).staticcall(abi.encodeWithSignature("TREASURY_ROLE()"));
+        (bool okTreasuryRole,) = address(yn).staticcall(abi.encodeWithSignature("TREASURY_ROLE()"));
         assertFalse(okTreasuryRole, "TREASURY_ROLE() must not exist in v5.0");
 
-        (bool okClaimSurplus, ) = address(yn).call(
-            abi.encodeWithSignature("claimSurplusShares(address,uint256)", admin, uint256(1))
-        );
+        (bool okClaimSurplus,) =
+            address(yn).call(abi.encodeWithSignature("claimSurplusShares(address,uint256)", admin, uint256(1)));
         assertFalse(okClaimSurplus, "claimSurplusShares must not exist in v5.0");
 
-        (bool okClaimableSurplus, ) = address(yn).staticcall(abi.encodeWithSignature("claimableSurplusShares()"));
+        (bool okClaimableSurplus,) = address(yn).staticcall(abi.encodeWithSignature("claimableSurplusShares()"));
         assertFalse(okClaimableSurplus, "claimableSurplusShares() must not exist in v5.0");
 
-        (bool okTotalSurplus, ) = address(yn).staticcall(abi.encodeWithSignature("totalSurplusSharesRetained()"));
+        (bool okTotalSurplus,) = address(yn).staticcall(abi.encodeWithSignature("totalSurplusSharesRetained()"));
         assertFalse(okTotalSurplus, "totalSurplusSharesRetained() must not exist in v5.0");
 
-        (bool okOldPreview, ) = address(yn).staticcall(
-            abi.encodeWithSignature("previewUserFixedTerm(address)", alice)
-        );
+        (bool okOldPreview,) = address(yn).staticcall(abi.encodeWithSignature("previewUserFixedTerm(address)", alice));
         assertFalse(okOldPreview, "previewUserFixedTerm(address) must not exist in v5.0");
 
         // 2. Multi-cycle full exit + re-deposit: Month-1 above-floor overhang MUST NOT leak into a fresh cycle
@@ -1272,7 +1335,7 @@ contract YieldNetworkVaultTest is Test {
         uint256 rate30 = INITIAL_RATE + Math.mulDiv(INITIAL_RATE, 3_000 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate30);
 
-        (, uint256 aboveFloor1, uint256 sf1, ) = yn.previewUserFloor(alice);
+        (, uint256 aboveFloor1, uint256 sf1,) = yn.previewUserFloor(alice);
         assertGt(aboveFloor1, 1_000e18);
         assertEq(sf1, 0);
 
@@ -1292,7 +1355,7 @@ contract YieldNetworkVaultTest is Test {
         // Instead, Alice MUST earn the full fresh Month-2 floor shortfall (~$1,068.49 USDC).
         _deposit(alice, 100_000e6);
         vm.warp(block.timestamp + 30 days);
-        (, uint256 aboveFloor2, uint256 sf2, ) = yn.previewUserFloor(alice);
+        (, uint256 aboveFloor2, uint256 sf2,) = yn.previewUserFloor(alice);
         assertEq(aboveFloor2, 0);
         uint256 expectedM2Shortfall = Math.mulDiv(100_000e6, 1_300 * 30 days, 10_000 * 365 days);
         assertApproxEqAbs(sf2, expectedM2Shortfall, 5);
@@ -1304,7 +1367,7 @@ contract YieldNetworkVaultTest is Test {
         vm.warp(block.timestamp + 15 days);
         uint256 rate75 = rate30 + Math.mulDiv(rate30, 4_000 * 15 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate75);
-        (, uint256 bobAboveFloor, uint256 bobSf, ) = yn.previewUserFloor(bob);
+        (, uint256 bobAboveFloor, uint256 bobSf,) = yn.previewUserFloor(bob);
         assertGt(bobAboveFloor, 0);
         assertEq(bobSf, 0);
 
@@ -1348,7 +1411,7 @@ contract YieldNetworkVaultTest is Test {
 
         // Full exit must retire cumActSigned18 to 0 and collapse cumReq18 to pure unpaid18 (< 1 wei USDC rounding dust)
         {
-            (, , , , , uint256 aliceReqAfter, int256 aliceActAfter, , uint256 aliceOwedAfter, , ) = yn.users(alice);
+            (,,,,, uint256 aliceReqAfter, int256 aliceActAfter,, uint256 aliceOwedAfter,,) = yn.users(alice);
             assertLt(aliceReqAfter, 1e12);
             assertEq(aliceOwedAfter, 0);
             assertEq(aliceActAfter, 0);
@@ -1428,14 +1491,14 @@ contract YieldNetworkVaultTest is Test {
         uint256 rate60 = rate30 + Math.mulDiv(rate30, 2_500 * 30 days, 10_000 * 365 days);
         susdfr.setExchangeRate(rate60);
 
-        (, uint256 aboveBefore, uint256 unpaidBefore, ) = yn.previewUserFloor(alice);
+        (, uint256 aboveBefore, uint256 unpaidBefore,) = yn.previewUserFloor(alice);
         assertGt(aboveBefore, 5_000e18);
         assertEq(unpaidBefore, 0);
 
         vm.prank(alice);
         yn.requestWithdraw(sh3 / 2);
 
-        (uint256 remSh, uint256 aboveAfter, uint256 unpaidAfter, ) = yn.previewUserFloor(alice);
+        (uint256 remSh, uint256 aboveAfter, uint256 unpaidAfter,) = yn.previewUserFloor(alice);
         assertEq(remSh, sh3 - sh3 / 2);
         assertEq(unpaidAfter, 0, "partial exit with claimedShortfall18 > 0 must not manufacture shortfall");
         assertApproxEqAbs(aboveAfter, aboveBefore / 2, 1e6, "remaining 50% retains exact 50% above-floor cushion");
@@ -1487,8 +1550,8 @@ contract YieldNetworkVaultTest is Test {
         susdfr.setExchangeRate(rate90);
         yn.checkpoint();
 
-        (, uint256 aliceAboveAt90, , ) = yn.previewUserFloor(alice);
-        (, uint256 bobAboveAt90, , ) = yn.previewUserFloor(bob);
+        (, uint256 aliceAboveAt90,,) = yn.previewUserFloor(alice);
+        (, uint256 bobAboveAt90,,) = yn.previewUserFloor(bob);
         assertGt(aliceAboveAt90, 1_500e18);
         assertGt(bobAboveAt90, 150e18);
 
@@ -1633,14 +1696,11 @@ contract YieldNetworkVaultTest is Test {
         uint256 d1 = elapsedDays < 30 ? elapsedDays : 30;
         uint256 d2 = elapsedDays > 30 ? (elapsedDays < 60 ? elapsedDays - 30 : 30) : 0;
         uint256 d3 = elapsedDays > 60 ? (elapsedDays < 90 ? elapsedDays - 60 : 30) : 0;
-        uint256 expectedReq18 = Math.mulDiv(
-            depositUsdc * 1e12,
-            (d1 * 1_400 + d2 * 1_300 + d3 * 1_200) * 1 days,
-            10_000 * 365 days
-        );
+        uint256 expectedReq18 =
+            Math.mulDiv(depositUsdc * 1e12, (d1 * 1_400 + d2 * 1_300 + d3 * 1_200) * 1 days, 10_000 * 365 days);
 
         // Full exit always returns 100% of shares (zero skim) and settles any shortfall cleanly!
-        (uint256 activeAvail, uint256 aboveFloor, , ) = yn.previewUserFloor(alice);
+        (uint256 activeAvail, uint256 aboveFloor,,) = yn.previewUserFloor(alice);
         assertEq(activeAvail, shares);
         vm.prank(alice);
         yn.requestWithdraw(shares);
@@ -1687,7 +1747,7 @@ contract YieldNetworkVaultTest is Test {
         uint256 expectedC1Shortfall = Math.mulDiv(1_000_000e18, 1_400 * 30 days, 10_000 * 365 days) / 1e12;
         assertEq(expectedC1Shortfall, 11_506_849315);
         {
-            (uint256 tot, uint256 claimed, uint256 claimable, , bool unlocked) = yn.previewUserShortfall(alice);
+            (uint256 tot, uint256 claimed, uint256 claimable,, bool unlocked) = yn.previewUserShortfall(alice);
             assertEq(tot, expectedC1Shortfall);
             assertEq(claimed, 0);
             assertEq(claimable, expectedC1Shortfall);
@@ -1699,7 +1759,7 @@ contract YieldNetworkVaultTest is Test {
 
         // Immediately after Cycle-2 deposit, Cycle-1 shortfall must remain unlocked and claimable
         {
-            (, , uint256 claimableNow, , bool unlockedNow) = yn.previewUserShortfall(alice);
+            (,, uint256 claimableNow,, bool unlockedNow) = yn.previewUserShortfall(alice);
             assertTrue(unlockedNow, "CRV-YN5-03: Cycle-1 receivable must not relock on Cycle-2 deposit");
             assertEq(claimableNow, expectedC1Shortfall);
         }
@@ -1712,10 +1772,12 @@ contract YieldNetworkVaultTest is Test {
 
         // Both Cycle-2 above-floor upside AND Cycle-1 unpaid shortfall must be preserved simultaneously!
         {
-            (uint256 activeSh, uint256 aboveFloor, uint256 unpaidShortfall, ) = yn.previewUserFloor(alice);
+            (uint256 activeSh, uint256 aboveFloor, uint256 unpaidShortfall,) = yn.previewUserFloor(alice);
             assertEq(activeSh, c2Shares);
             assertGt(aboveFloor, 20_000e18, "Cycle-2 upside must remain 100% intact");
-            assertEq(unpaidShortfall, expectedC1Shortfall, "CRV-YN5-03: Cycle-2 upside must not erase Cycle-1 shortfall");
+            assertEq(
+                unpaidShortfall, expectedC1Shortfall, "CRV-YN5-03: Cycle-2 upside must not erase Cycle-1 shortfall"
+            );
         }
 
         // Settle Alice at Day 90 and verify Sylva CANNOT sweep Alice's Cycle-1 shortfall via withdrawExcessSubsidy
@@ -1733,7 +1795,7 @@ contract YieldNetworkVaultTest is Test {
         assertEq(usdc.balanceOf(alice) - aliceUsdcBefore, expectedC1Shortfall);
 
         vm.prank(alice);
-        ( , uint256 exitedC2) = yn.requestWithdrawAll(c2Shares);
+        (, uint256 exitedC2) = yn.requestWithdrawAll(c2Shares);
         assertEq(exitedC2, c2Shares);
         assertEq(yn.reservedSubsidyObligationUsdc(), 0);
     }
@@ -1783,7 +1845,7 @@ contract YieldNetworkVaultTest is Test {
         ynLow.checkpoint();
 
         // While Cycle 2 is active and Sylva only has $5,000, Alice can claim $5,000 immediately (from Cycle 1)
-        (uint256 totBefore, , uint256 claimableBefore, uint256 pendingBefore, bool unlockedBefore) =
+        (uint256 totBefore,, uint256 claimableBefore, uint256 pendingBefore, bool unlockedBefore) =
             ynLow.previewUserShortfall(alice);
         assertGt(totBefore, expectedC1, "Cycle-2 active shortfall accrued on top of Cycle-1 receivable");
         assertTrue(unlockedBefore);
@@ -1798,7 +1860,7 @@ contract YieldNetworkVaultTest is Test {
         vm.prank(sylva);
         ynLow.fundSubsidy(20_000e6);
 
-        (, , uint256 claimableMid, , bool unlockedMid) = ynLow.previewUserShortfall(alice);
+        (,, uint256 claimableMid,, bool unlockedMid) = ynLow.previewUserShortfall(alice);
         assertTrue(unlockedMid);
         assertEq(claimableMid, expectedC1 - 5_000e6);
 
@@ -1808,14 +1870,126 @@ contract YieldNetworkVaultTest is Test {
         assertEq(paid1 + paid2, expectedC1);
 
         // Once Cycle-1 receivable is exhausted, Cycle-2's active shortfall stays strictly locked until Day 90 or exit
-        (, , uint256 claimableAfter, , bool unlockedAfter) = ynLow.previewUserShortfall(alice);
+        (,, uint256 claimableAfter,, bool unlockedAfter) = ynLow.previewUserShortfall(alice);
         assertFalse(unlockedAfter);
         assertEq(claimableAfter, 0);
 
         uint64 endsAt = ynLow.programEndsAt();
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt));
+        vm.expectRevert(
+            abi.encodeWithSelector(YieldNetworkVault.YN_ShortfallLockedUntilProgramEndOrExit.selector, endsAt)
+        );
         ynLow.claimShortfall();
+    }
+
+    function test_coverageClosure_gettersSetTvlCapAndMathEntrypoints() public {
+        _fundSubsidy(100_000e6);
+        assertEq(yn.totalSubsidyFundedUsdc(), 100_000e6);
+        assertFalse(yn.allowlistEnabled());
+        assertFalse(yn.depositorAllowed(alice));
+
+        vm.prank(admin);
+        yn.setTvlCap(5_000_000e6);
+        assertEq(yn.tvlCapUsdc(), 5_000_000e6);
+
+        uint256 shares = _deposit(alice, 250_000e6);
+        assertEq(yn.totalDepositedUsdc(), 250_000e6);
+        assertEq(yn.lastAccrualAt(), block.timestamp);
+        assertEq(yn.lastConservativeRate(), INITIAL_RATE);
+        (uint8 tier, uint16 floorBps, uint64 remaining) = yn.currentFloorTier();
+        assertEq(tier, 1);
+        assertEq(floorBps, 1_400);
+        assertGt(remaining, 0);
+
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(alice);
+        uint256 qReqId = yn.requestWithdraw(shares);
+
+        uint256[] memory reqIds = yn.getUserRequestIds(alice);
+        assertEq(reqIds.length, 1);
+        assertEq(reqIds[0], qReqId);
+
+        (address wUser, uint256 wShares, uint64 wRequestedAt, uint256 wClaimedUsdfr) = yn.withdrawals(qReqId);
+        assertEq(wUser, alice);
+        assertEq(wShares, shares);
+        assertGt(wRequestedAt, 0);
+        assertEq(wClaimedUsdfr, 0);
+
+        vm.prank(alice);
+        uint256 paid = yn.claimShortfall();
+        assertGt(paid, 0);
+        assertGt(yn.totalClaimedShortfall18(), 0);
+
+        YieldNetworkVaultMathCoverageHarness mathHarness = new YieldNetworkVaultMathCoverageHarness();
+        YieldNetworkVaultMath.SpotObs memory obs =
+            mathHarness.callObserveSpot(IsUSDfr(address(susdfr)), uint64(block.timestamp));
+        assertEq(obs.realizedRate, INITIAL_RATE);
+        YieldNetworkVaultMath.GlobalSim memory sim =
+            mathHarness.callSimulateGlobalCheckpoint(IsUSDfr(address(susdfr)), yn.MAX_FLOOR_FACTOR());
+        assertEq(sim.effectiveRate, INITIAL_RATE);
+
+        assertEq(mathHarness.unsettledUserCount(), 0);
+        mathHarness.setUserSyncState(alice, 100e18, false, false);
+        mathHarness.callSyncUnsettledCount(alice);
+        assertEq(mathHarness.unsettledUserCount(), 1);
+        assertTrue(mathHarness.isCountedUnsettled(alice));
+
+        // Idempotent while user still needs settlement.
+        mathHarness.callSyncUnsettledCount(alice);
+        assertEq(mathHarness.unsettledUserCount(), 1);
+
+        // Decrements once program is finalized and user is settled.
+        mathHarness.setUserSyncState(alice, 100e18, true, true);
+        mathHarness.callSyncUnsettledCount(alice);
+        assertEq(mathHarness.unsettledUserCount(), 0);
+        assertFalse(mathHarness.isCountedUnsettled(alice));
+
+        // Re-increment and decrement via principal going to zero before finalization.
+        mathHarness.setUserSyncState(alice, 50e18, false, false);
+        mathHarness.callSyncUnsettledCount(alice);
+        assertEq(mathHarness.unsettledUserCount(), 1);
+        mathHarness.setUserSyncState(alice, 0, false, false);
+        mathHarness.callSyncUnsettledCount(alice);
+        assertEq(mathHarness.unsettledUserCount(), 0);
+        assertFalse(mathHarness.isCountedUnsettled(alice));
+    }
+}
+
+contract YieldNetworkVaultMathCoverageHarness {
+    YieldNetworkVaultMath.Layout private _layout;
+
+    function setUserSyncState(address account, uint256 principal18, bool finalized, bool settled) external {
+        _layout.programFinalized = finalized;
+        _layout.users[account].activePrincipal18 = principal18;
+        _layout.users[account].programSettled = settled;
+    }
+
+    function unsettledUserCount() external view returns (uint256) {
+        return _layout.unsettledUserCount;
+    }
+
+    function isCountedUnsettled(address account) external view returns (bool) {
+        return _layout.users[account].countedUnsettled;
+    }
+
+    function callObserveSpot(IsUSDfr susdfr_, uint64 nowTs)
+        external
+        view
+        returns (YieldNetworkVaultMath.SpotObs memory)
+    {
+        return YieldNetworkVaultMath.observeSpot(susdfr_, nowTs);
+    }
+
+    function callSimulateGlobalCheckpoint(IsUSDfr susdfr_, uint256 maxFloorFactor)
+        external
+        view
+        returns (YieldNetworkVaultMath.GlobalSim memory)
+    {
+        return YieldNetworkVaultMath.simulateGlobalCheckpoint(_layout, susdfr_, maxFloorFactor);
+    }
+
+    function callSyncUnsettledCount(address account) external {
+        YieldNetworkVaultMath.syncUnsettledCount(_layout, account);
     }
 }
 
@@ -1856,7 +2030,7 @@ contract YieldNetworkVaultHandler is Test {
 
     function actWithdraw(uint256 actorSeed, uint256 pct) external {
         address u = actors[actorSeed % actors.length];
-        (uint256 activeAvail, , , ) = yn.previewUserFloor(u);
+        (uint256 activeAvail,,,) = yn.previewUserFloor(u);
         if (activeAvail == 0) return;
         pct = bound(pct, 1, 100);
         vm.prank(u);
@@ -2009,7 +2183,7 @@ contract YieldNetworkVaultInvariantTest is StdInvariant, Test {
         // Solvency check: reservedSubsidyObligationUsdc() >= sum of live preview unpaid across all actors!
         uint256 sumPreviewUnpaid;
         for (uint256 i = 0; i < actors.length; ++i) {
-            (uint256 tot, uint256 claimed, , , ) = yn.previewUserShortfall(actors[i]);
+            (uint256 tot, uint256 claimed,,,) = yn.previewUserShortfall(actors[i]);
             sumPreviewUnpaid += (tot - claimed);
         }
         assertGe(yn.reservedSubsidyObligationUsdc(), sumPreviewUnpaid);

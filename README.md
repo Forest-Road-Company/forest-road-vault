@@ -55,6 +55,18 @@ The public website's **[Audit Register](https://forestroadvault.com/docs/audit)*
 [`audit-reports/`](audit-reports/README.md) directory provide dated review scopes, material
 findings, public executive summaries (Markdown & PDF), and current dispositions, newest first:
 
+- **18 December 2026 - Core Smart-Contract Math Formal Verification (Internal Machine-Checked
+  Proof Suite: Halmos `0.3.3` + Lean `4.14.0`):** [`docs/formal-methods-amenability.md`](docs/formal-methods-amenability.md)
+  ([Audit Register report](https://forestroadvault.com/docs/audit/2026-12-18-formal-math-verification))
+  - **`0` mathematical bugs or counterexamples** across unmodified live Ethereum V2 core accounting
+  libraries and `YieldNetworkVaultMath v5.0` (`PR #195`, `30ead8da`, `0` changes to `contracts/src/`):
+  `62/62` Halmos `0.3.3` real-bytecode symbolic properties across 9 suites (`2,813` paths, `0`
+  bounded loops, `14/14` non-vacuity witnesses, `7/7` deliberate math bugs caught with
+  counterexamples), `89/89` Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0`
+  `sorry`, `0` custom axioms, `12` SHA-256 Solidity provenance locks), `20,011` Foundry
+  differential fuzz runs (`0` divergences), 8 internal adversarial proof-audit rounds (`0C/0H/0M/0L`),
+  and continuous CI enforcement (`lean-math` + `symbolic`). Complements, and does not replace,
+  independent third-party human audits.
 - **14 December 2026 — Core Smart-Contract & 4-Chain Verification Brief (Public Production
   Edition):** [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md)
   ([PDF](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf)) — `0C/0H/0M`

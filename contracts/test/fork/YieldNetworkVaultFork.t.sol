@@ -31,7 +31,13 @@ interface IQueueSettlement {
     function request(uint256 requestId)
         external
         view
-        returns (address owner, uint256 sharesRemaining, uint256 assetsClaimable, uint256 epochRequested, uint256 requestedAt);
+        returns (
+            address owner,
+            uint256 sharesRemaining,
+            uint256 assetsClaimable,
+            uint256 epochRequested,
+            uint256 requestedAt
+        );
     function closeEpoch(uint256 maxRequests) external;
 }
 
@@ -98,17 +104,7 @@ contract YieldNetworkVaultForkTest is Test {
         _upgradeSusdfrOnFork();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK,
-            OPS_SAFE,
-            OPS_SAFE,
-            sylva,
-            USDC,
-            USDFR,
-            SUSDFR,
-            CONTROLLER,
-            QUEUE,
-            COMPLIANCE,
-            10_000_000 * 1e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 10_000_000 * 1e6
         );
         assertEq(address(yn.reserves()), RESERVES);
 
@@ -143,12 +139,12 @@ contract YieldNetworkVaultForkTest is Test {
         vm.warp(block.timestamp + 35 days);
         _catchUpAccrual();
         {
-            (uint8 tier, uint16 bps, ) = yn.currentFloorTier();
+            (uint8 tier, uint16 bps,) = yn.currentFloorTier();
             assertEq(tier, 2);
             assertEq(bps, 1_300);
         }
 
-        (uint256 previewShares, , , ) = yn.previewUserFloor(depositor);
+        (uint256 previewShares,,,) = yn.previewUserFloor(depositor);
         assertEq(previewShares, shares);
 
         // Advance +12s to verify atomic requestWithdrawAll queues 100% of shares with zero skimming!
@@ -162,7 +158,7 @@ contract YieldNetworkVaultForkTest is Test {
 
         // Full exit unlocks Sylva shortfall claim immediately if live sUSDfr underperformed
         {
-            (, , , , , , , , uint256 expectedUsdc, , ) = yn.users(depositor);
+            (,,,,,,,, uint256 expectedUsdc,,) = yn.users(depositor);
             vm.prank(depositor);
             uint256 shortfallPaid = yn.claimShortfall();
             assertEq(shortfallPaid, expectedUsdc);
@@ -184,7 +180,7 @@ contract YieldNetworkVaultForkTest is Test {
             for (uint256 ep = 0; ep < 5; ++ep) {
                 vm.prank(forkKeeper);
                 IQueueSettlement(QUEUE).closeEpoch(32);
-                (, , assetsClaimable, , ) = IQueueSettlement(QUEUE).request(reqId);
+                (,, assetsClaimable,,) = IQueueSettlement(QUEUE).request(reqId);
                 if (assetsClaimable > 0) break;
                 uint64 nextEnd = IQueueSettlement(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -231,17 +227,7 @@ contract YieldNetworkVaultForkTest is Test {
         _upgradeSusdfrOnFork();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK,
-            OPS_SAFE,
-            OPS_SAFE,
-            sylva,
-            USDC,
-            USDFR,
-            SUSDFR,
-            CONTROLLER,
-            QUEUE,
-            COMPLIANCE,
-            10_000_000 * 1e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 10_000_000 * 1e6
         );
         vm.prank(OPS_SAFE);
         IComplianceAdmin(COMPLIANCE).setAllowed(address(yn), true);
@@ -287,17 +273,7 @@ contract YieldNetworkVaultForkTest is Test {
         vm.createSelectFork(rpcUrl, POST_UPGRADE_MAINNET_BLOCK);
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK,
-            OPS_SAFE,
-            OPS_SAFE,
-            sylva,
-            USDC,
-            USDFR,
-            SUSDFR,
-            CONTROLLER,
-            QUEUE,
-            COMPLIANCE,
-            10_000_000 * 1e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 10_000_000 * 1e6
         );
 
         // Option A Day 0: ONLY OperationsSafe.setAllowed(yn, true) - isProtocolExempt remains FALSE!
@@ -326,7 +302,7 @@ contract YieldNetworkVaultForkTest is Test {
             vm.warp(block.timestamp + 5 days);
             _catchUpAccrual();
             IPointsModuleAdmin(POINTS).reconcile(address(yn));
-            (uint256 preTrackedShares, ) = IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
+            (uint256 preTrackedShares,) = IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
             uint256 prePoints = IPointsModuleAdmin(POINTS).pointsOfWallet(address(yn));
             assertGt(preTrackedShares, 0, "expected live pre-exemption custody tracked shares");
             assertGt(prePoints, 0, "expected live pre-exemption custody points");
@@ -340,7 +316,8 @@ contract YieldNetworkVaultForkTest is Test {
             vm.stopPrank();
 
             assertTrue(IComplianceAdmin(COMPLIANCE).isProtocolExempt(address(yn)));
-            (uint256 postTrackedShares, uint256 postTrackedUsdfr) = IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
+            (uint256 postTrackedShares, uint256 postTrackedUsdfr) =
+                IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
             assertEq(postTrackedShares, 0, "tracked shares must clear to exact 0");
             assertEq(postTrackedUsdfr, 0, "tracked USDfr must clear to exact 0");
             assertEq(IPointsModuleAdmin(POINTS).pointsOfWallet(address(yn)), 0, "custody points must clear to exact 0");
@@ -353,7 +330,7 @@ contract YieldNetworkVaultForkTest is Test {
             vm.prank(depositor);
             yn.requestWithdrawAll(c1Shares);
 
-            (, , uint256 c1Shortfall, , bool c1Unlocked) = yn.previewUserShortfall(depositor);
+            (,, uint256 c1Shortfall,, bool c1Unlocked) = yn.previewUserShortfall(depositor);
             assertTrue(c1Unlocked);
             assertGt(c1Shortfall, 0, "diluted mainnet APY must generate positive Cycle-1 shortfall");
 
@@ -361,7 +338,7 @@ contract YieldNetworkVaultForkTest is Test {
             vm.prank(depositor);
             yn.deposit(1_000_000 * 1e6, 1, block.timestamp + 1 hours);
 
-            (, , uint256 claimableDuringC2, , bool unlockedDuringC2) = yn.previewUserShortfall(depositor);
+            (,, uint256 claimableDuringC2,, bool unlockedDuringC2) = yn.previewUserShortfall(depositor);
             assertTrue(unlockedDuringC2, "CRV-YN5-03: Cycle-1 receivable must stay unlocked after Cycle-2 deposit");
             assertEq(claimableDuringC2, c1Shortfall);
 
@@ -375,7 +352,8 @@ contract YieldNetworkVaultForkTest is Test {
         // Confirm PointsModule custody remains exact 0 even after post-exemption Cycle-2 deposit!
         {
             IPointsModuleAdmin(POINTS).reconcile(address(yn));
-            (uint256 finalTrackedShares, uint256 finalTrackedUsdfr) = IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
+            (uint256 finalTrackedShares, uint256 finalTrackedUsdfr) =
+                IPointsModuleAdmin(POINTS).trackedBalances(address(yn));
             assertEq(finalTrackedShares, 0);
             assertEq(finalTrackedUsdfr, 0);
             assertEq(IPointsModuleAdmin(POINTS).pointsOfWallet(address(yn)), 0);

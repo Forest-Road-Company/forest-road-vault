@@ -15,10 +15,12 @@ import {ICollateralRegistry} from "../interfaces/ICollateralRegistry.sol";
 
 interface IMixedInterestReserveStatus {
     function mixedInterestEnabled() external view returns (bool);
+    function thirty360Used() external view returns (bool);
 }
 
 interface IMixedInterestWaterfallImplementation {
     function mixedInterestVersion() external pure returns (bytes32);
+    function thirty360Version() external pure returns (bytes32);
 }
 
 /// @title WaterfallAccrualLib
@@ -27,6 +29,7 @@ interface IMixedInterestWaterfallImplementation {
 ///      native identities, never replacement modules, and authenticates the governed binding.
 library WaterfallAccrualLib {
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
     uint256 private constant _ACTUAL360_YEAR = 360 days;
     uint256 private constant _MAX_PIK_EXPOSURE = type(uint256).max / Config.BPS;
 
@@ -133,16 +136,34 @@ library WaterfallAccrualLib {
         return ClaimBridge(bridge).isMixedInterest(tokenId);
     }
 
-    /// @notice Prevents an activated waterfall proxy from downgrading away mixed receipt handling.
-    function requireMixedImplementation(address reserve, address implementation) public view {
-        (bool ok, bytes memory data) =
-            reserve.staticcall(abi.encodeCall(IMixedInterestReserveStatus.mixedInterestEnabled, ()));
-        if (!ok || data.length != 32 || !abi.decode(data, (bool))) return;
-        (ok, data) =
-            implementation.staticcall(abi.encodeCall(IMixedInterestWaterfallImplementation.mixedInterestVersion, ()));
-        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
-            revert WaterfallAccrual_InvalidReserve(reserve);
+    /// @notice Prevents an activated waterfall proxy from downgrading away mixed or 30/360 handling.
+    function requireMixedImplementation(address reserve, address bridge, address implementation) public view {
+        address reported = reserve != address(0) ? reserve : bridge;
+        bool mixed = _flag(reserve, IMixedInterestReserveStatus.mixedInterestEnabled.selector);
+        if (mixed) {
+            (bool ok, bytes memory data) = implementation.staticcall(
+                abi.encodeCall(IMixedInterestWaterfallImplementation.mixedInterestVersion, ())
+            );
+            if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+                revert WaterfallAccrual_InvalidReserve(reported);
+            }
         }
+        if (
+            mixed || _flag(reserve, IMixedInterestReserveStatus.thirty360Used.selector)
+                || _flag(bridge, IMixedInterestReserveStatus.thirty360Used.selector)
+        ) {
+            (bool ok, bytes memory data) =
+                implementation.staticcall(abi.encodeCall(IMixedInterestWaterfallImplementation.thirty360Version, ()));
+            if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _THIRTY_360_VERSION) {
+                revert WaterfallAccrual_InvalidReserve(reported);
+            }
+        }
+    }
+
+    function _flag(address target, bytes4 selector) private view returns (bool enabled) {
+        if (target == address(0)) return false;
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSelector(selector));
+        enabled = ok && data.length == 32 && abi.decode(data, (bool));
     }
 
     /// @notice Calculates one signed legacy PIK coupon and its next frozen basis.
@@ -180,7 +201,9 @@ library WaterfallAccrualLib {
         WaterfallEngine.PikCursor memory cur = $.pikCursor[tokenId];
         if (cur.lastAt == 0) revert IWaterfallEngine.Waterfall_PikNotFunded(tokenId);
         if (cur.interval == 0) revert IWaterfallEngine.Waterfall_PikNotFunded(tokenId);
-        plan.dueAt = cur.lastAt + cur.interval;
+        uint256 dueAt = uint256(cur.lastAt) + cur.interval;
+        if (dueAt > type(uint64).max) revert IWaterfallEngine.Waterfall_PikPastMaturity(tokenId, f.maturity);
+        plan.dueAt = uint64(dueAt);
         if (block.timestamp < plan.dueAt) revert IWaterfallEngine.Waterfall_PikIntervalNotElapsed(tokenId, plan.dueAt);
         if (plan.dueAt > f.maturity) revert IWaterfallEngine.Waterfall_PikPastMaturity(tokenId, f.maturity);
         uint256 outstanding = $.reserves.deployedTo(tokenId);
@@ -188,8 +211,7 @@ library WaterfallAccrualLib {
         uint64 accrualFrom = cur.lastAt;
         if (cur.fundedAt > accrualFrom) accrualFrom = cur.fundedAt;
         if (accrualFrom >= plan.dueAt) revert IWaterfallEngine.Waterfall_PikNotFunded(tokenId);
-        uint256 accrualWindow = uint256(plan.dueAt) - uint256(accrualFrom);
-        plan.amount = AccrualMath.earnedInterest(cur.basis, cur.rateBps, uint64(accrualWindow), _ACTUAL360_YEAR);
+        plan.amount = AccrualMath.earnedInterest(cur.basis, cur.rateBps, plan.dueAt - accrualFrom, _ACTUAL360_YEAR);
         uint256 scale = $.reserves.normalizeUSDC(1);
         plan.amount = (plan.amount / scale) * scale;
         if (plan.amount == 0) revert IWaterfallEngine.Waterfall_PikBelowScaleGrid(tokenId, scale);
@@ -197,7 +219,7 @@ library WaterfallAccrualLib {
             revert IWaterfallEngine.Waterfall_PikExposureCapacity(tokenId);
         }
         plan.periodRateBps = cur.rateBps;
-        bool caughtUp = plan.dueAt + cur.interval > block.timestamp;
+        bool caughtUp = uint256(plan.dueAt) + cur.interval > block.timestamp;
         plan.nextRateBps = caughtUp ? f.interestRateBps : cur.rateBps;
         plan.nextInterval = caughtUp ? f.paymentInterval : cur.interval;
         plan.interval = plan.nextInterval;
@@ -228,12 +250,13 @@ library WaterfallAccrualLib {
     {
         WaterfallEngine.PikCursor memory cur = $.pikCursor[tokenId];
         if (cur.lastAt == 0 || cur.interval == 0) revert IWaterfallEngine.Waterfall_PikNotFunded(tokenId);
-        dueAt = cur.lastAt + cur.interval;
-        if (dueAt > block.timestamp || dueAt > maturity) return 0;
+        uint256 due = uint256(cur.lastAt) + cur.interval;
+        if (due > block.timestamp || due > maturity) return 0;
+        dueAt = uint64(due);
         uint64 from = cur.lastAt > cur.fundedAt ? cur.lastAt : cur.fundedAt;
         if (from >= dueAt) revert IWaterfallEngine.Waterfall_PikNotFunded(tokenId);
         uint256 coupon = AccrualMath.earnedInterest(cur.basis, cur.rateBps, dueAt - from, 360 days);
-        uint256 scale = 1e12;
+        uint256 scale = $.reserves.normalizeUSDC(1);
         if (coupon < scale) return 0;
     }
 

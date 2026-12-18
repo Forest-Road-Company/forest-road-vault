@@ -134,6 +134,28 @@ export default function AuditRegisterPage() {
             </Link>
           ))}
         </div>
+        <Link
+          href="/docs/audit/2026-12-18-formal-math-verification"
+          className="group mt-4 flex flex-col justify-between gap-4 rounded-card border border-navy-border bg-navy-deep p-5 transition-colors hover:border-on-navy-accent lg:flex-row lg:items-center"
+        >
+          <div className="min-w-0">
+            <p className="running-head text-on-navy-accent">
+              Machine-checked math proofs (internal formal verification · 18 Dec 2026)
+            </p>
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-on-navy">
+              <strong>0 math defects</strong> across live Ethereum V2 core accounting libraries and{" "}
+              <code className="font-mono text-[12.5px]">YieldNetworkVaultMath v5.0</code>:{" "}
+              <strong>62/62</strong> Halmos 0.3.3 real-bytecode symbolic proofs (2,813 paths, 7/7
+              injected math bugs caught), <strong>89/89</strong> Lean 4.14.0 theorems (879 kernel
+              declarations, 0 <code className="font-mono text-[12.5px]">sorry</code>, 0 custom
+              axioms, 12 SHA-256 source locks), and <strong>20,011</strong> differential fuzz runs
+              (0 divergences), enforced in CI.
+            </p>
+          </div>
+          <span className="shrink-0 text-[12px] font-medium text-on-navy-accent transition-transform group-hover:translate-x-0.5">
+            View proof report →
+          </span>
+        </Link>
         <div className="mt-6">
           <HighlightBox tone="navy" title="Scope and unresolved findings stay visible">
             Because a protocol that custodies capital against legal claims

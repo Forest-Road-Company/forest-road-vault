@@ -100,6 +100,35 @@ library AccrualMath {
         amount = (amount / scale) * scale;
     }
 
+    /// @notice Period-exact linearized 30/360 interest on a fixed basis over [0, actualDuration].
+    /// @dev Computes floor(min(basis * rateBps * nominalSeconds * elapsed / (10_000 * 360 days * actualDuration), cap) / scale) * scale.
+    ///      At elapsed == actualDuration, actualDuration cancels exactly, yielding the exact US 30/360 period amount.
+    ///      Smoothly linear in elapsed seconds across [0, actualDuration] with zero calendar step jumps.
+    function periodAmountLinearized(
+        uint256 basis,
+        uint16 rateBps,
+        uint64 elapsed,
+        uint64 actualDuration,
+        uint64 nominalSeconds,
+        uint256 scale,
+        uint256 cap
+    ) internal pure returns (uint256 amount) {
+        if (scale == 0) revert AccrualMath_ZeroScale();
+        if (actualDuration == 0) revert AccrualMath_ZeroDuration();
+        if (elapsed > actualDuration) revert AccrualMath_ElapsedExceedsDuration(elapsed, actualDuration);
+        uint256 baseDenom = _validateTerms(basis, rateBps, 360 days);
+        uint256 denominator = baseDenom * uint256(actualDuration);
+        uint256 coefficient = uint256(rateBps) * uint256(nominalSeconds) * uint256(elapsed);
+        (uint256 high,) = Math.mul512(basis, coefficient);
+        if (high >= denominator) {
+            amount = cap;
+        } else {
+            amount = Math.mulDiv(basis, coefficient, denominator);
+            if (amount > cap) amount = cap;
+        }
+        amount = (amount / scale) * scale;
+    }
+
     /// @notice Cumulative linear fraction of an already fixed endpoint amount.
     /// @dev Floors once to normalized wei. At zero elapsed it returns zero; at the exact duration
     ///      it returns the endpoint, even for uint256-max amounts. This is an optional interpolation

@@ -255,7 +255,7 @@ library ReserveMigrationLib {
             if (f.pik) {
                 // The quorum authenticates the pending coupon and its frozen epoch. Legacy
                 // receipts can advance the bridge's servicing date independently of that coupon.
-                ceiling = AccrualCeiling.pik(
+                ceiling = ReserveAccrualLib.loanCeiling(
                     AccrualCeiling.Terms({
                         face: face,
                         frozenBasis: opening.frozenPikBasis == 0 ? opening.principal : opening.frozenPikBasis,
@@ -265,8 +265,10 @@ library ReserveMigrationLib {
                         at: cutoff,
                         nextCapitalization: opening.nextCapitalization,
                         paymentInterval: f.paymentInterval,
-                        maturity: f.maturity
-                    })
+                        maturity: f.maturity,
+                        thirty360: false
+                    }),
+                    true
                 );
             } else {
                 uint256 end = AccrualMath.earnedInterest(
@@ -293,7 +295,8 @@ library ReserveMigrationLib {
                 maturity: f.maturity,
                 pik: f.pik,
                 keys: ReserveAccrualStorageLib.keys(f.classId, f.borrowerId, f.stateId),
-                frozenPikBasis: opening.frozenPikBasis
+                frozenPikBasis: opening.frozenPikBasis,
+                thirty360: false
             }),
             recordedFace: row.recorded,
             interest: opening.interest,

@@ -46,7 +46,8 @@ contract AccrualOpeningSequencesTest is AccrualLoanSequencesTest {
             maturity: n.maturity,
             pik: n.pik,
             keys: _keys(index),
-            frozenPikBasis: n.pik ? n.frozenBasis : 0
+            frozenPikBasis: n.pik ? n.frozenBasis : 0,
+            thirty360: false
         });
         opening.interest = n.interest;
         opening.periodStart = n.epochStart;

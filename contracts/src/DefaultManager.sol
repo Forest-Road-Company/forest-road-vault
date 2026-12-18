@@ -71,6 +71,7 @@ contract DefaultManager is
     IAccrualRoundingRisk
 {
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
     // Native backstop capability probes live in DefaultBackstopLib.
 
     /// @custom:storage-location erc7201:forestroad.storage.DefaultManager
@@ -318,6 +319,11 @@ contract DefaultManager is
     /// @notice Exact compatibility identifier required by atomic mixed-interest activation.
     function mixedInterestVersion() external pure returns (bytes32) {
         return _MIXED_INTEREST_VERSION;
+    }
+
+    /// @notice Exact US 30/360 capability version used by rollout and downgrade checks.
+    function thirty360Version() external pure returns (bytes32) {
+        return _THIRTY_360_VERSION;
     }
 
     /// @inheritdoc IAccrualRisk

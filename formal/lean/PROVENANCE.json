@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "leanToolchain": "leanprover/lean4:v4.14.0",
+  "bindings": [
+    {
+      "id": "mulmod_mersenne_exact",
+      "leanModule": "ForestRoadMath/MulDiv.lean",
+      "leanSymbols": [
+        "mod_mersenne_fold",
+        "mulmod_mersenne_exact",
+        "mulmod_mersenne_no_overflow",
+        "mulmod_mersenne_single_sub"
+      ],
+      "sourcePath": "tools/run-halmos-symbolic.py",
+      "startLine": 360,
+      "endLine": 436,
+      "fileSha256": "f54199c33d4fe8c22301c3445ef5a854a67d9c3f5c6601fafbee6bfbad640dac",
+      "sliceSha256": "eb7680bf97735833e5d77685acf2ded9399bc66b65b4cd6c63c9bda8112ec59c"
+    },
+    {
+      "id": "accrual_ceiling_pik",
+      "leanModule": "ForestRoadMath/AccrualCeiling.lean",
+      "leanSymbols": [
+        "powMulUp",
+        "powMulUp_sound",
+        "migration_first_period_bound",
+        "stepFactor",
+        "single_simple_step_le_factor",
+        "stepFactor_mul_febFactor_dominates",
+        "foldActualPik_rational_bound",
+        "pik_ceiling_sound"
+      ],
+      "sourcePath": "contracts/src/libraries/AccrualCeiling.sol",
+      "startLine": 42,
+      "endLine": 106,
+      "fileSha256": "2c4402c0fd640a53de9c3687fcd69033ddbffecb843770bda6d38e80b3ff12ad",
+      "sliceSha256": "1a303a186e355ffed8ff7862fa60c24f19c9e273d19c80b4ddae9dcbc1713ffb"
+    },
+    {
+      "id": "accrual_math_period_amount",
+      "leanModule": "ForestRoadMath/AccrualCeiling.lean",
+      "leanSymbols": [
+        "periodInterest",
+        "single_compounded_step_le_factor"
+      ],
+      "sourcePath": "contracts/src/libraries/AccrualMath.sol",
+      "startLine": 81,
+      "endLine": 101,
+      "fileSha256": "b2d59a2d3aee2a0940bb6fa1a82e1be0b374683ef5cac45734987008e0d152d5",
+      "sliceSha256": "c712be52e630ec23e68967e66d0313c8a504895a283b23ce1fe654b397744492"
+    },
+    {
+      "id": "accrual_index_close_segment",
+      "leanModule": "ForestRoadMath/AccrualCeiling.lean",
+      "leanSymbols": [
+        "accrualIndex_closeSegment_exact"
+      ],
+      "sourcePath": "contracts/src/libraries/AccrualIndex.sol",
+      "startLine": 57,
+      "endLine": 128,
+      "fileSha256": "7ec4f81f7c695fb9b6bbbee8707287e8589c0dfdc97dc143a980ac9735996387",
+      "sliceSha256": "b605babf60fd71358c9c348b00d5240bdba1b13bf6168392073646427c709d8b"
+    },
+    {
+      "id": "civil_date_us30360",
+      "leanModule": "ForestRoadMath/AccrualCeiling.lean",
+      "leanSymbols": [
+        "isLeapYear",
+        "daysInMonth",
+        "isEndOfFeb",
+        "us30360Days",
+        "us30360_feb_two_day_excess_exact",
+        "bilinearNominalSeconds",
+        "us30360Seconds_bilinear_two_day_bound"
+      ],
+      "sourcePath": "contracts/src/libraries/CivilDate30360.sol",
+      "startLine": 67,
+      "endLine": 192,
+      "fileSha256": "b0b83690e2a259b798890a98bd0ea1614cfece5b6dfffc305c6ab271bf65f0d3",
+      "sliceSha256": "802e2a091cf2fff76c9fbc537b14dd179afabb5d0a96fc6e4fa3dd800383eb0f"
+    },
+    {
+      "id": "vault_fee_math",
+      "leanModule": "ForestRoadMath/VaultFeeHWM.lean",
+      "leanSymbols": [
+        "feeSharesForAssets",
+        "calculateFees",
+        "adjustForAssetFlowHwm",
+        "fee_zero_at_or_below_hurdle",
+        "fee_depositor_favorable_bps",
+        "feeShares_depositor_favorable",
+        "vaultFee_one_wei_rounding_bound",
+        "adjustForAssetFlow_deposit_bounds",
+        "no_spurious_fee_after_deposit",
+        "adjustForAssetFlow_withdraw_bounds",
+        "adjustForAssetFlow_withdraw_never_lowers_hwm",
+        "no_double_charge_on_watermarked_gains"
+      ],
+      "sourcePath": "contracts/src/libraries/VaultFeeMath.sol",
+      "startLine": 50,
+      "endLine": 207,
+      "fileSha256": "3f7663d2ed9055ce9a860a7a74791fef3252927f07dbf68a33f2f8e8590a274e",
+      "sliceSha256": "12a293575194a3f1d245d3a76a7feb3231d7de8f26ccc2679fe64b3ae4a55adb"
+    },
+    {
+      "id": "loss_protection_sync",
+      "leanModule": "ForestRoadMath/VaultFeeHWM.lean",
+      "leanSymbols": [
+        "lossProtectionSyncHwm",
+        "lossProtectionSync_hurdle_conservation",
+        "multi_step_nonDeposit_trace_hwm_monotone"
+      ],
+      "sourcePath": "contracts/src/libraries/LossProtectionLib.sol",
+      "startLine": 82,
+      "endLine": 107,
+      "fileSha256": "7e4660397ec7e8c519f13e6dde5ceac3b392773ac09ddfe4191a27f55290c6e9",
+      "sliceSha256": "45f37d4cec4aa36829e7813edb0153688d2ee83e1f581f1f7283685c7b5c6832"
+    },
+    {
+      "id": "yield_network_constants",
+      "leanModule": "ForestRoadMath/YieldNetworkAccounting.lean",
+      "leanSymbols": [
+        "YN_WAD",
+        "YN_SHARE_UNIT",
+        "YN_USDC_TO_WAD",
+        "YN_BPS",
+        "YN_YEAR_SECONDS",
+        "YN_TIER1_FLOOR_BPS",
+        "YN_TIER2_FLOOR_BPS",
+        "YN_TIER3_FLOOR_BPS",
+        "YN_PROGRAM_DURATION"
+      ],
+      "sourcePath": "contracts/src/partners/YieldNetworkVaultMath.sol",
+      "startLine": 22,
+      "endLine": 43,
+      "fileSha256": "5f8c97e2ea11056ca1b250f2da705557f72d1bb04f5f81eb8c6d36104619de65",
+      "sliceSha256": "a606075afe4f81691b49442d46b6cc9fe13f9309cf0284777e8ebb5fa5a4a35d"
+    },
+    {
+      "id": "yield_network_floor_and_muldiv_signed",
+      "leanModule": "ForestRoadMath/YieldNetworkAccounting.lean",
+      "leanSymbols": [
+        "computeMaxFloorFactor",
+        "floorFactorAt",
+        "floorFactorAt_monotone",
+        "floorFactorAt_le_max",
+        "mulDivSigned"
+      ],
+      "sourcePath": "contracts/src/partners/YieldNetworkVaultMath.sol",
+      "startLine": 185,
+      "endLine": 223,
+      "fileSha256": "5f8c97e2ea11056ca1b250f2da705557f72d1bb04f5f81eb8c6d36104619de65",
+      "sliceSha256": "59aab6c489267f635ec4b9a467a66dd386be1cc35423a6b1b2816055f004e23d"
+    },
+    {
+      "id": "yield_network_checkpoint_and_retire",
+      "leanModule": "ForestRoadMath/YieldNetworkAccounting.lean",
+      "leanSymbols": [
+        "simulateGlobalCheckpoint",
+        "applyCheckpointGlobal",
+        "simulate_eq_checkpoint",
+        "checkpoint_idempotent",
+        "full_exit_retire_conserves_shortfall_exact",
+        "partial_exit_retire_positive_preserves_unpaid_exact"
+      ],
+      "sourcePath": "contracts/src/partners/YieldNetworkVaultMath.sol",
+      "startLine": 474,
+      "endLine": 627,
+      "fileSha256": "5f8c97e2ea11056ca1b250f2da705557f72d1bb04f5f81eb8c6d36104619de65",
+      "sliceSha256": "a6ced700e32296f941ebcf5a81a092861fa038730665bf884eac54fd14c768dc"
+    },
+    {
+      "id": "yield_network_settle_user",
+      "leanModule": "ForestRoadMath/YieldNetworkAccounting.lean",
+      "leanSymbols": [
+        "activeUnpaid18",
+        "storedOwedUsdc",
+        "userPostSettleOwedUsdc"
+      ],
+      "sourcePath": "contracts/src/partners/YieldNetworkVaultMath.sol",
+      "startLine": 665,
+      "endLine": 730,
+      "fileSha256": "5f8c97e2ea11056ca1b250f2da705557f72d1bb04f5f81eb8c6d36104619de65",
+      "sliceSha256": "32b16a895f3b8651877fb098f0a6a1b4dbae0cd436729896c6d2f80d404a2228"
+    },
+    {
+      "id": "yield_network_reserved_solvency",
+      "leanModule": "ForestRoadMath/YieldNetworkAccounting.lean",
+      "leanSymbols": [
+        "reservedSubsidyObligationUsdc",
+        "multi_user_floor_conservation",
+        "multi_user_reserved_upper_bounds_all_owed",
+        "AllClaimsCovered",
+        "escrow_solvency_arbitrary_claim_order"
+      ],
+      "sourcePath": "contracts/src/partners/YieldNetworkVaultMath.sol",
+      "startLine": 813,
+      "endLine": 843,
+      "fileSha256": "5f8c97e2ea11056ca1b250f2da705557f72d1bb04f5f81eb8c6d36104619de65",
+      "sliceSha256": "f799615d0d0b81cf059025b623f07ce8720987ea9f708fa102355380cb540de5"
+    }
+  ]
+}

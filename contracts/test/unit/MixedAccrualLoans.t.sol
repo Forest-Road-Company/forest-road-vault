@@ -201,7 +201,8 @@ contract MixedAccrualLoansTest is Test {
             rateBps: f.pikTerms.rateBps,
             nextPaymentDue: f.pikTerms.nextPaymentDue,
             paymentInterval: f.pikTerms.paymentInterval,
-            maturity: f.pikTerms.maturity
+            maturity: f.pikTerms.maturity,
+            thirty360: false
         });
         vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_MixedLifecycleRequired.selector, 1));
         h.amendLegacy(1, a, T + 1 days);
@@ -216,7 +217,8 @@ contract MixedAccrualLoansTest is Test {
             rateBps: 1000,
             nextPaymentDue: T + 120 days,
             paymentInterval: 90 days,
-            maturity: T + 360 days
+            maturity: T + 360 days,
+            thirty360: false
         });
         AccrualLoans.LifecycleWork memory work =
             h.amendMixed(1, AccrualLoans.MixedAmendment({pikTerms: next, cashRateBps: 700}), T + 30 days);
@@ -837,7 +839,8 @@ contract MixedAccrualLoansTest is Test {
             maturity: T + 4 * Q,
             pik: true,
             keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: false
         });
         f.cashRateBps = cashRate;
     }
