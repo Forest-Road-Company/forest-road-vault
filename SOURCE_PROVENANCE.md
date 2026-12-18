@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 18 December 2026 Public V2 Audit Summaries, PDFs, `SECURITY.md` & `/docs/audit` Baseline Sync (`9` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `SECURITY.md`, `audit-reports/README.md`, `audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf`, `audit-reports/corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.{md,pdf}`, `audit-reports/corrovera-yield-network-vault-v5-audit-2026-12-13.{md,pdf}`, `frontend/src/app/docs/audit/page.tsx` (`9` files) | `386ee1528c9c105fc24d62fae1ad9257eb0651b4` (PR #193 `f7e0e9314e603865808f641783c7c68ec98e68de`) | Exact allowlisted sync (`--scope frontend`, `UNDECIDED: 0`, `Secret scan: clean`, `591` allowlisted blobs scanned, `0` transformations). Publishes owner-approved public V2 executive summaries and PDFs (21-24 Nov Full-System V2 Audit & LMV Delta Re-Audit `PASS`, 13 Dec Yield Network Vault v5.0 Round-2 `GO`, and 14 Dec Core Smart-Contract & 4-Chain Verification Brief PDF) alongside intact August 2026 historical PDFs, reorganizes `audit-reports/README.md` and `README.md` newest-first, updates `SECURITY.md` to current live V2 scope, and adds the 4-card Live V2 Assurance Baseline strip to `/docs/audit`. Private keepers, signers, raw audit archives, and withheld pre-launch modules remain blocked (`4,392` blocked paths, `0` leaks). |
+
 ## 15 December 2026 Frontend & Points Server RPC Optimization Sync (`49` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

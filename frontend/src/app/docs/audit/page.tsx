@@ -85,7 +85,56 @@ export default function AuditRegisterPage() {
             },
           ]}
         />
-        <div className="mt-8">
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              eyebrow: "Latest full-system V2 audit",
+              date: "21 Nov 2026",
+              detail:
+                "22-workstream Corrovera audit (1a26a72b, 0 C / 0 H); delta re-audit PASS 24 Nov (ee9b228a); Stage 2 live 6 Dec.",
+              href: "/docs/audit/2026-11-21-lmv-full-system-corrovera",
+            },
+            {
+              eyebrow: "Latest contract release audit",
+              date: "13 Dec 2026",
+              detail:
+                "Yield Network Vault v5.0 Option A Round-2 GO (0023e07c): 0 C / 0 H / 0 M / 0 L, 11/11 prior findings closed.",
+              href: "/docs/audit/2026-12-13-yield-network-vault-v5-corrovera-reaudit-r2",
+            },
+            {
+              eyebrow: "Latest protocol verification",
+              date: "14 Dec 2026",
+              detail:
+                "Core & 4-chain automated verification brief: 0 C / 0 H / 0 M, 1,378,304 invariant calls, 0-wei bridge conservation (automated benchmark, not a human audit).",
+              href: "/docs/audit/2026-12-14-core-verification-brief-corrovera",
+            },
+            {
+              eyebrow: "External human-firm review",
+              date: "27 Aug 2026",
+              detail:
+                "Cantina Managed narrow 2-file review (MintRedeemController.sol & Roles.sol): 5 Informational, 0 C / 0 H / 0 M / 0 L.",
+              href: "/docs/audit/2026-08-27-cantina-managed-review",
+            },
+          ].map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="group flex flex-col rounded-card border border-navy-border bg-navy-deep p-5 transition-colors hover:border-on-navy-accent"
+            >
+              <p className="running-head text-on-navy-accent">{item.eyebrow}</p>
+              <p className="display mt-2 text-[22px] leading-tight text-on-navy">
+                {item.date}
+              </p>
+              <p className="mt-2.5 text-[12.5px] leading-relaxed text-on-navy-muted">
+                {item.detail}
+              </p>
+              <span className="mt-auto pt-3 text-[12px] font-medium text-on-navy-accent transition-transform group-hover:translate-x-0.5">
+                View record →
+              </span>
+            </Link>
+          ))}
+        </div>
+        <div className="mt-6">
           <HighlightBox tone="navy" title="Scope and unresolved findings stay visible">
             Because a protocol that custodies capital against legal claims
             should be reviewable before it is trusted. Most of these are
@@ -187,9 +236,9 @@ export default function AuditRegisterPage() {
           }
           lede="Forest Road maintains an ongoing adversarial-testing programme. We fork the deployed Ethereum contracts and current pre-deployment integrations together with real mainnet state, then deliberately try to break accounting, authorization, loan lifecycles, liquidity and redemption boundaries without touching live assets."
           note={
-            "Attack-ledger snapshot through " +
+            "Initial post-V2 launch attack-ledger snapshot through " +
             ADVERSARIAL_PROGRAM.asOf +
-            ". A scenario is classified as novel only after its mechanism, target, trigger, state transition, consequence and cross-contract composition are screened against the ledger; regression-only and harness-validation entries are excluded."
+            " (subsequent November–December 2026 external audits and live-fork invariant campaigns are tracked individually in the external register above). A scenario is classified as novel only after its mechanism, target, trigger, state transition, consequence and cross-contract composition are screened against the ledger; regression-only and harness-validation entries are excluded."
           }
         />
 

@@ -51,33 +51,41 @@ a basis, rate or earning status. The loss cascade runs curator first-loss, then 
 
 ## Assurance and audit history
 
-The public website's **[Audit Register](https://forestroadvault.com/docs/audit)** is the dated
-source for review scope, material findings and current dispositions, spanning:
+The public website's **[Audit Register](https://forestroadvault.com/docs/audit)** and the
+[`audit-reports/`](audit-reports/README.md) directory provide dated review scopes, material
+findings, public executive summaries (Markdown & PDF), and current dispositions, newest first:
 
-- **August 2026 V1 external engagements:** Corrovera V1 full audit (`2026-08-16`) and Cantina
-  managed review (`2026-08-27`);
+- **14 December 2026 — Core Smart-Contract & 4-Chain Verification Brief (Public Production
+  Edition):** [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md)
+  ([PDF](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf)) — `0C/0H/0M`
+  across live production Ethereum V2 core, `YieldNetworkVault v5.0`, `sGROVE`, and 4-chain
+  LayerZero v2 OFT bridge (`42` stateful invariants + `15` ACL/queue tests / `1,378,304` calls
+  including `2,048` live Ethereum fork calls at block `26,626,822` with `0` reverts, exact `0`-wei
+  4-chain `sUSDfr` conservation across Ethereum, Base, BSC, and Solana, `17/17` runtime bytecode
+  parity, and `0/4` deployer roles; automated benchmark, not a human audit).
+- **13 December 2026 — Yield Network Vault v5.0 Option A Round-2 `GO`:**
+  [`corrovera-yield-network-vault-v5-audit-2026-12-13.md`](audit-reports/corrovera-yield-network-vault-v5-audit-2026-12-13.md)
+  ([PDF](audit-reports/corrovera-yield-network-vault-v5-audit-2026-12-13.pdf)) — Corrovera Round-1
+  (`CONDITIONAL GO`, `0C/0H/3M/3L`) + independent second review + **Corrovera Round-2 `GO`**
+  (`0C/0H/0M/0L`, `11/11` closed on `0023e07c`, merged in PR #149 `acfb8fec`).
+- **21–24 November 2026 (live 6 December 2026) — Latest Full-System V2 Audit & LMV Delta Re-Audit
+  `PASS`:** [`corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md`](audit-reports/corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md)
+  ([PDF](audit-reports/corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.pdf)) —
+  22-workstream pre-upgrade audit of `1a26a72b` (`2026-11-21`, `0C/0H`, `FRV-NEW-01` to
+  `FRV-NEW-07`), delta audit of `58e651f1` (`2026-11-23`), and independent delta re-audit `PASS` on
+  `ee9b228a` (`2026-11-24`, alongside hosted CI Run #753 `66/66` green; **executed on Ethereum
+  mainnet 6 December 2026**). Followed by December delta/fix-check clearances: US 30/360 accrual
+  (`2026-12-01`, `0C/0H/0M/0L`; live 13 Dec via `FRV-30360-01`), Core Ethereum Keeper Upgrade Wave
+  Fix-Check #3 `GO_FOR_MERGE` (`2026-12-06`, `0C/0H/0M`), Yield Network Vault v4.5 + Step 0 Option-1
+  Fix-Check #5 `UNCONDITIONAL GO` (`2026-12-07`; `FRV-YN-STEP0-01` live 13 Dec), Website FC11
+  `GO_FOR_MERGE` (`2026-12-07`), and Tier 2-4 Mobile Track A & Keepers/Publisher Fix-Check
+  `UNCONDITIONAL GO` + `yn-checkpoint-keeper` closure (`2026-12-09`).
 - **September 2026 dual-chain & curator reviews:** Corrovera dual-chain ensemble (`2026-09-13`, 317
   unverified single-file claims with recorded limits), diff reviews (`2026-09-17`), and Solana
-  curator-vault audit + 2 re-verifications (`2026-09-20`);
-- **November-December 2026 Corrovera LMV, keeper, mobile & partner reviews:** full-system
-  22-workstream pre-upgrade audit of `1a26a72b` (`2026-11-21`, `0C/0H`, `FRV-NEW-01` to
-  `FRV-NEW-07`), delta audit of `58e651f1` (`2026-11-23`), independent delta re-audit `PASS` on
-  `ee9b228a` (`2026-11-24`, alongside hosted CI Run #753 `66/66` green; **executed on Ethereum
-  mainnet 6 December 2026**), US 30/360 accrual delta & fix-check (`2026-12-01`, `0C/0H/0M/0L`;
-  **executed on Ethereum mainnet 13 December 2026** via `FRV-30360-01`), Core Ethereum Keeper
-  Upgrade Wave Fix-Check #3 `GO_FOR_MERGE` (`2026-12-06`, `0C/0H/0M`), Yield Network Vault v4.5 +
-  Step 0 Option-1 Fix-Check #5 `UNCONDITIONAL GO` (`2026-12-07`; `FRV-YN-STEP0-01` executed 13 Dec),
-  Website FC11 `GO_FOR_MERGE` (`2026-12-07`), Tier 2-4 Mobile Track A & Keepers/Publisher Fix-Check
-  `UNCONDITIONAL GO` + `yn-checkpoint-keeper` closure (`2026-12-09`), and **Yield Network Vault
-  v5.0 Option A** Corrovera Round-1 (`CONDITIONAL GO`, `0C/0H/3M/3L`) + independent second review +
-  **Corrovera Round-2 `GO`** (`2026-12-13`, **`0C/0H/0M/0L`**, **`11/11` closed** on `0023e07c`,
-  merged in PR #149 `acfb8fec`), and the **Corrovera Core Smart-Contract & 4-Chain Verification
-  Brief (Public Production Edition)** (`2026-12-14`,
-  [`audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md),
-  `0C/0H/0M` across live production contracts, `42` stateful invariants + `15` ACL/queue tests /
-  `1,378,304` calls including `2,048` live Ethereum fork calls at block `26,626,822` with `0`
-  reverts, exact `0`-wei 4-chain `sUSDfr` conservation across Ethereum, Base, BSC, and Solana,
-  `17/17` runtime bytecode parity, and `0/4` deployer roles).
+  curator-vault audit + 2 re-verifications (`2026-09-20`).
+- **August 2026 historical / narrow-scope engagements (retained for provenance):** Cantina managed
+  review (`2026-08-27`, human-firm review strictly scoped to 2 files: `MintRedeemController.sol` &
+  `Roles.sol`, 5 Informational) and Corrovera V1 full audit (`2026-08-16`, retired Ethereum V1).
 
 Evidence reduces risk; it does not prove that contracts, governance, custody, keepers, signers or
 loan facts cannot fail. Material open items and retained limits include:
