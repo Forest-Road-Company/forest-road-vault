@@ -1,19 +1,26 @@
 # Published Audit Reports
 
-This directory holds the Forest Road owner-approved public assurance artifacts:
+This directory holds Forest Road Vault's owner-approved public assurance artifacts, published in
+both Markdown and PDF form where noted. Full dated records, findings, and current dispositions also
+live on the **[Audit Register](https://forestroadvault.com/docs/audit)** and
+**[Live Deployment Status](https://forestroadvault.com/docs/status)**.
 
-- [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md):
-  Corrovera Automated Security & Formal Verification Suite core smart-contract and 4-chain
-  verification brief (Public Production Edition, 14 December 2026; `0 C / 0 H / 0 M`, `42`
-  invariants + `15` ACL/queue tests across `1,378,304` stateful calls including `2,048` live
-  Ethereum mainnet fork calls at block `26,626,822` with `0` reverts, exact `0`-wei 4-chain bridge
-  supply conservation).
-- `corrovera-mainnet-v1-full-audit-20260816.pdf`: Corrovera Security review of the retired
-  Ethereum V1 deployment (16 August 2026).
-- `cantina-managed-review-20260827.pdf`: Cantina Managed review of the supply gateway (27 August
-  2026).
+## Current Live Ethereum V2 & Multi-Chain Assurance (Newest First)
 
-## Later Ethereum V2, Solana, Cross-Chain & December 2026 Reviews
+| Date (UTC) | Report | Scope & Result | Formats |
+| --- | --- | --- | --- |
+| **14 Dec 2026** | **Corrovera Core Smart-Contract & 4-Chain Verification Brief** (Public Production Edition) | Live Ethereum V2 core, `YieldNetworkVault v5.0`, `sGROVE`, and 4-chain LayerZero v2 OFT bridge: `0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue tests (`1,378,304` calls including `2,048` live mainnet-fork calls at block `26,626,822`, `0` reverts), exact `0`-wei 4-chain conservation. Automated verification (`AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY`), not a substitute for human audit. | [Markdown](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md) · [PDF](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf) |
+| **13 Dec 2026** | **Yield Network Vault v5.0 Option A — Round-1 Delta, Independent Review & Round-2 Re-Audit `GO`** | Commit `0023e07c` (`acfb8fec`), deployed live at `0xc995...DEd5` / `0x891c...49C1`: **`0 C / 0 H / 0 M / 0 L`**, `11/11` prior findings verified `CLOSED`, `123/123` Foundry suites (`163,840` invariant calls, `0` reverts), paired with Forest Road live fork (`26,619,800`) and Anvil rehearsal (`26,620,639`). | [Markdown](corrovera-yield-network-vault-v5-audit-2026-12-13.md) · [PDF](corrovera-yield-network-vault-v5-audit-2026-12-13.pdf) |
+| **21–24 Nov 2026** *(live 6 Dec 2026)* | **Corrovera V2 Full-System Pre-Upgrade Audit (`1a26a72b`) & LMV Delta Re-Audit `PASS` (`ee9b228a`)** | **Latest full-system V2 audit** (22 workstreams across all 98 production Ethereum V2 Solidity files, Stage 1 monitor, BSC bridge, keepers, liquidation-bot snapshot, and frontend; `0 C / 0 H`) followed by delta re-audit **`PASS`** (`ee9b228a`, `66/66` CI Run #753). Stage 2 executed **6 Dec 2026** (`0xdd4b...00f3`, block `26,569,101`), upgrading all 11 core UUPS proxies and closing `LMV-09`, `LMV-14`, `LMV-18`, `FRV-NEW-01`, and `FRV-NEW-03..07` live. | [Markdown](corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md) · [PDF](corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.pdf) |
+
+## Historical / Narrow-Scope August 2026 Reports (Retained for Provenance)
+
+| Date (UTC) | Report | Scope & Status | Format |
+| --- | --- | --- | --- |
+| **27 Aug 2026** | **Cantina Managed Review** | External human-firm engagement scoped strictly to **2 files** (`MintRedeemController.sol` and `Roles.sol` at `71c285ec`): `0 C / 0 H / 0 M / 0 L`, 5 Informational (1 fixed, 4 acknowledged). Narrow scope — not a protocol-wide audit. | [PDF](cantina-managed-review-20260827.pdf) |
+| **16 Aug 2026** | **Corrovera Mainnet V1 Full Audit** | Historical audit of the **retired Ethereum V1 deployment** (superseded by September 2026 V2 launch and November–December 2026 V2 audits above). Retained intact for historical provenance. | [PDF](corrovera-mainnet-v1-full-audit-20260816.pdf) |
+
+## Full Chronology of Ethereum V2, Solana, Cross-Chain & December 2026 Reviews
 
 All subsequent external and internal reviews are published with full scopes, findings, caveats,
 and current dispositions on the live **[Audit Register](https://forestroadvault.com/docs/audit)**
@@ -22,7 +29,8 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
 - **20 September 2026:** Corrovera Security Solana curator-vault audit and two re-verifications
   (devnet preview).
 - **21 November 2026:** Corrovera Security 22-workstream full-system pre-upgrade audit
-  (`1a26a72b`, `0 C / 0 H`, confirming `FRV-NEW-01` through `FRV-NEW-07`).
+  (`1a26a72b`, `0 C / 0 H`, confirming `FRV-NEW-01` through `FRV-NEW-07`) — see
+  [`corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md`](corrovera-v2-full-system-audit-2026-11-21-and-reaudit-2026-11-24.md).
 - **23 November 2026:** Corrovera Security LMV protocol delta audit (`58e651f1`).
 - **24 November 2026:** Corrovera Security independent delta re-audit **`PASS`** (`ee9b228a`,
   paired with `66/66` green hosted CI `Security gates` Run #753).
@@ -48,16 +56,17 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   7 L`), followed by **Corrovera Round-2 Re-Audit `GO`** (`0023e07c`, **`0 C / 0 H / 0 M / 0 L`**,
   **`11/11` prior findings verified CLOSED**, 5/5 ZDR model lineages 0 new actionable findings;
   merged onto `main` in PR #149 `acfb8fec`, paired with live mainnet fork tests at block
-  `26,619,800` and full end-to-end Anvil fork rehearsal at block `26,620,639`). Deployed LIVE on
-  Ethereum mainnet the same day (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`,
-  `YieldNetworkVault` `0xc995...DEd5` at block `26,622,821`, `allowlistEnabled = true`, `$100M`
-  initial TVL cap, `yn-checkpoint-keeper` live in active `BOT_MODE=send`) and opened live on
+  `26,619,800` and full end-to-end Anvil fork rehearsal at block `26,620,639`) — see
+  [`corrovera-yield-network-vault-v5-audit-2026-12-13.md`](corrovera-yield-network-vault-v5-audit-2026-12-13.md).
+  Deployed LIVE on Ethereum mainnet the same day (`YieldNetworkVaultMath` `0x891c...49C1` at block
+  `26,622,820`, `YieldNetworkVault` `0xc995...DEd5` at block `26,622,821`, `allowlistEnabled = true`,
+  `$100M` initial TVL cap, `yn-checkpoint-keeper` live in active `BOT_MODE=send`) and opened live on
   `https://forestroadvault.com/yn` in Phase 1 (`PR #152`, `YN_POINTS_ENABLED=false` pending 5-day
   `FRV-YN-EXEMPT-02` governance execution for retroactive points cutover).
-
 - **14 December 2026:** **Corrovera Core Smart-Contract & 4-Chain Verification Brief (Public
   Production Edition)** published at
   [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md)
+  ([PDF](FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf))
   and indexed on the live **[Audit Register](https://forestroadvault.com/docs/audit/2026-12-14-core-verification-brief-corrovera)**
   (`AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY`): `0 C / 0 H / 0 M` across live
   production Ethereum V2 core, `YieldNetworkVault v5.0`, `sGROVE` governance, and 4-chain LayerZero
@@ -67,7 +76,7 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   Ethereum, Base, BSC, and Solana); `17/17` runtime bytecode parity; `48h` Ethereum / `5-day`
   Solana timelocks; and `0/4` deployer admin roles.
 
-### Current Open-Finding Status (14 December 2026)
+### Current Open-Finding Status (18 December 2026)
 
 - **`LMV-09`, `LMV-14`, and `LMV-18`:** Remediated on live Ethereum mainnet proxies via Stage 2 on
   6 December 2026 (block `26,569,101`, tx `0xdd4b...00f3`).
