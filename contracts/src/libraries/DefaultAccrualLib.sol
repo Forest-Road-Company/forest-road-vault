@@ -22,10 +22,12 @@ import {IAccrualMigration} from "../interfaces/IAccrualMigration.sol";
 
 interface IMixedInterestDefaultImplementation {
     function mixedInterestVersion() external pure returns (bytes32);
+    function thirty360Version() external pure returns (bytes32);
 }
 
 interface IMixedInterestReserveStatusForDefault {
     function mixedInterestEnabled() external view returns (bool);
+    function thirty360Used() external view returns (bool);
 }
 
 /// @title DefaultAccrualLib
@@ -35,6 +37,7 @@ interface IMixedInterestReserveStatusForDefault {
 ///      its additional unposted marked cohort. Posting transfers between those terms neutrally.
 library DefaultAccrualLib {
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
     /// @dev Retain one half of sampled gas; no return-data allocation follows a failed call.
     uint256 private constant PIK_SETTLE_RESERVE_SHIFT = 1;
     bytes4 private constant PIK_CAPITALIZE_SELECTOR = 0x41a3f095;
@@ -342,21 +345,37 @@ library DefaultAccrualLib {
         try IReliefPricingCache(address(this)).prepareReliefPricing{gas: 3_000_000}() {} catch {} // Optional optimization.
     }
 
-    /// @notice Prevents a post-activation manager downgrade from losing mixed due-date semantics.
+    /// @notice Prevents a post-activation manager downgrade from losing mixed or 30/360 semantics.
     function requireMixedImplementation(DefaultManager.DefaultStorage storage $, address implementation) public view {
-        if (!_mixedEnabled(address($.accrualReserve))) return;
-        (bool ok, bytes memory data) =
-            implementation.staticcall(abi.encodeCall(IMixedInterestDefaultImplementation.mixedInterestVersion, ()));
-        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
-            revert DefaultAccrual_MixedVersionMismatch(implementation);
+        address reserve = address($.accrualReserve);
+        bool mixed = _mixedEnabled(reserve);
+        if (mixed) {
+            (bool ok, bytes memory data) =
+                implementation.staticcall(abi.encodeCall(IMixedInterestDefaultImplementation.mixedInterestVersion, ()));
+            if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+                revert DefaultAccrual_MixedVersionMismatch(implementation);
+            }
+        }
+        if (
+            mixed || _flag(reserve, IMixedInterestReserveStatusForDefault.thirty360Used.selector)
+                || _flag(address($.bridge), IMixedInterestReserveStatusForDefault.thirty360Used.selector)
+        ) {
+            (bool ok, bytes memory data) =
+                implementation.staticcall(abi.encodeCall(IMixedInterestDefaultImplementation.thirty360Version, ()));
+            if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _THIRTY_360_VERSION) {
+                revert DefaultAccrual_MixedVersionMismatch(implementation);
+            }
         }
     }
 
     /// @dev Missing/malformed during a staged upgrade means the legacy behavior remains active.
     function _mixedEnabled(address reserve) private view returns (bool enabled) {
-        if (reserve == address(0)) return false;
-        (bool ok, bytes memory data) =
-            reserve.staticcall(abi.encodeCall(IMixedInterestReserveStatusForDefault.mixedInterestEnabled, ()));
+        return _flag(reserve, IMixedInterestReserveStatusForDefault.mixedInterestEnabled.selector);
+    }
+
+    function _flag(address target, bytes4 selector) private view returns (bool enabled) {
+        if (target == address(0)) return false;
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSelector(selector));
         enabled = ok && data.length == 32 && abi.decode(data, (bool));
     }
 

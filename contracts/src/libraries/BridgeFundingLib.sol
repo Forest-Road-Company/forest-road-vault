@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IContinuousAccrual} from "../interfaces/IContinuousAccrual.sol";
 import {BridgeMixedInterestLib} from "./BridgeMixedInterestLib.sol";
+import {CivilDate30360} from "./CivilDate30360.sol";
 import {Config} from "./Config.sol";
 import {ClaimBridge} from "../ClaimBridge.sol";
 import {IAttestationOracle} from "../interfaces/IAttestationOracle.sol";
@@ -218,6 +219,12 @@ library BridgeFundingLib {
         if (!p.active) revert ClaimBridge.Bridge_ClassInactive(f.classId);
         if (f.maturity <= block.timestamp) revert ClaimBridge.Bridge_FacilityMatured(tokenId);
         if (f.nextPaymentDue <= block.timestamp) revert ClaimBridge.Bridge_BadFacility();
+        if (
+            f.dayCountConvention == ClaimBridge.DayCountConvention.Thirty360
+                && CivilDate30360.isZeroNominalWindow(uint64(block.timestamp), f.nextPaymentDue)
+        ) {
+            revert ClaimBridge.Bridge_BadFacility();
+        }
         if (_accrualEnabled($)) _requireAccrualTerms(tokenId, f.pik, f.rateType, f.dayCountConvention);
 
         // AUDIT FIX (P-32): re-check every deal-identity attestation against the stored terms;
@@ -271,9 +278,11 @@ library BridgeFundingLib {
         ClaimBridge.RateType rateType,
         ClaimBridge.DayCountConvention dayCount
     ) private pure {
-        if (
-            rateType != ClaimBridge.RateType.Fixed || dayCount == ClaimBridge.DayCountConvention.Thirty360
-                || (pik && dayCount != ClaimBridge.DayCountConvention.Actual360)
-        ) revert ClaimBridge.Bridge_AccrualUnsupportedTerms(tokenId);
+        bool supportedDayCount = dayCount == ClaimBridge.DayCountConvention.Actual360
+            || dayCount == ClaimBridge.DayCountConvention.Thirty360
+            || (!pik && dayCount == ClaimBridge.DayCountConvention.Actual365);
+        if (rateType != ClaimBridge.RateType.Fixed || !supportedDayCount) {
+            revert ClaimBridge.Bridge_AccrualUnsupportedTerms(tokenId);
+        }
     }
 }

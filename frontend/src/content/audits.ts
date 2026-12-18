@@ -88,6 +88,25 @@ export type AuditReport = {
 /** Newest first. This is the order the register renders. */
 export const AUDITS: AuditReport[] = [
   {
+    slug: "2026-12-18-formal-math-verification",
+    file: "audits/2026-12-18-formal-math-verification.md",
+    title: "Core smart-contract math formal verification: Halmos 0.3.3 & Lean 4.14.0 (18 December 2026)",
+    eyebrow: "Formal verification (internal)",
+    date: "2026-12-18",
+    dateLabel: "18 December 2026",
+    external: false,
+    baseline:
+      "Merged PR #195 at commit 30ead8dacf8f1ad06266fa7076381239ed3aaefb (zero changes to deployed contracts/src/; verifying unmodified Ethereum V2 core accounting libraries and YieldNetworkVaultMath v5.0)",
+    scope:
+      "Live Ethereum V2 core math libraries (AccrualMath, AccrualIndex, AccrualSegments, AccrualCeiling, CivilDate30360, VaultFeeMath, VaultStreamLib, LossProtectionLib, SettlementLiquidityLib, ReserveRoundingLib, DefaultReliefLib, PastDueReliefIndex, BridgeMixedInterestLib, WaterfallAccrualLib, plus BackingSymbolic/CascadeSymbolic/ReserveIncidentSymbolic) and YieldNetworkVaultMath v5.0. Explicitly excludes multi-proxy SafeERC20 whole-contract composition (scoped for Phase 4), off-chain custody/attestation truthfulness, legal enforceability, and governance key security.",
+    method:
+      "Machine-checked internal formal verification: Halmos 0.3.3 real-bytecode symbolic execution (9 suites / 62 properties / 2,813 paths / fail-closed num_bounded_loops == 0 / 14 concrete witnesses / 7 of 7 deliberate math bugs caught with counterexamples), Lean 4.14.0 algebraic proofs (89 public theorems / 879 kernel declarations / 0 sorry / 0 custom axioms / 12 SHA-256 Solidity provenance bindings), Foundry differential fuzzing (11 tests / 20,011 runs / 0 divergences), 8 internal adversarial proof-audit rounds (0 C / 0 H / 0 M / 0 L), and continuous CI gates (.github/workflows/ci.yml). Machine-checked math complements, and does not replace, independent third-party human audits.",
+    archive: "docs/formal-methods-amenability.md",
+    summary:
+      "0 mathematical bugs or counterexamples discovered in deployed contracts/src/ (0 production contract edits). Proved 62/62 real-bytecode Halmos 0.3.3 symbolic properties across 9 suites (2,813 paths, 0 bounded loops, 14 witnesses, 7/7 deliberate math bugs killed with counterexamples) and 89/89 Lean 4.14.0 algebraic theorems (879 kernel declarations, 0 sorry, 0 custom axioms, 12 SHA-256 provenance locks) cross-checked via 20,011 Foundry differential fuzz runs with 0 divergences, audited across 8 internal adversarial rounds (0 C / 0 H / 0 M / 0 L) and wired into CI.",
+    findings: [],
+  },
+  {
     slug: "2026-12-14-core-verification-brief-corrovera",
     file: "audits/2026-12-14-core-verification-brief-corrovera.md",
     title: "Corrovera core smart-contract & 4-chain verification brief (14 December 2026)",

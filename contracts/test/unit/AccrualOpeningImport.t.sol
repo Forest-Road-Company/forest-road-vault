@@ -118,7 +118,8 @@ contract AccrualOpeningImportTest is Test {
             maturity: T + 365 days,
             pik: pik,
             keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: false
         });
         o.recordedFace = 100_000e18;
         o.interest = 1_750e18;
@@ -341,7 +342,8 @@ contract AccrualOpeningImportTest is Test {
             rateBps: 1400,
             nextPaymentDue: CUT + Q,
             paymentInterval: Q,
-            maturity: CUT + 365 days
+            maturity: CUT + 365 days,
+            thirty360: false
         });
         h.amend(1, changed, CUT);
         assertTrue(h.loan(1).active);
@@ -440,7 +442,8 @@ contract AccrualOpeningImportTest is Test {
             rateBps: 1400,
             nextPaymentDue: CUT + Q,
             paymentInterval: Q,
-            maturity: CUT + 365 days
+            maturity: CUT + 365 days,
+            thirty360: false
         });
         vm.expectRevert(abi.encodeWithSelector(AccrualLoans.AccrualLoans_Inactive.selector, 1));
         h.amend(1, changed, CUT);

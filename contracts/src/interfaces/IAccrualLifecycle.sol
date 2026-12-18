@@ -6,6 +6,7 @@ pragma solidity 0.8.30;
 /// @dev These methods accept no caller-selected accounting timestamp or interest correction.
 interface IAccrualLifecycle {
     /// @notice Supported forward fixed-rate terms, projected from a consumed bridge amendment.
+    /// @dev `yearSeconds` is `360 days` (Actual/360), `365 days` (Actual/365), or `30` (US 30/360).
     struct Terms {
         uint16 rateBps;
         uint32 yearSeconds;
@@ -14,7 +15,8 @@ interface IAccrualLifecycle {
         uint64 maturity;
     }
 
-    /// @notice Prospective fixed Actual/360 terms for one concurrent cash/PIK facility.
+    /// @notice Prospective fixed Actual/360 or US 30/360 terms for one concurrent cash/PIK facility.
+    /// @dev `yearSeconds` is `360 days` (Actual/360) or `30` (US 30/360).
     struct MixedTerms {
         uint16 cashRateBps;
         uint16 pikRateBps;

@@ -19,6 +19,7 @@ import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib
 import {AccrualLoans} from "../../src/libraries/AccrualLoans.sol";
 import {AccrualBook} from "../../src/libraries/AccrualBook.sol";
 import {AccrualMath} from "../../src/libraries/AccrualMath.sol";
+import {CivilDate30360} from "../../src/libraries/CivilDate30360.sol";
 import {Roles} from "../../src/libraries/Roles.sol";
 
 /// @dev Fixed identity replies isolate module wiring from unrelated token/custody implementations.
@@ -103,6 +104,7 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
         waterfall.reply(
             bytes4(keccak256("mixedInterestVersion()")), abi.encode(keccak256("forestroad.mixed-interest.v1"))
         );
+        waterfall.reply(bytes4(keccak256("thirty360Version()")), abi.encode(keccak256("forestroad.thirty360.v1")));
         nativeController = address(controller);
         loans.initialize(uint64(block.timestamp), 0);
     }
@@ -113,6 +115,10 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
 
     function mixedInterestVersion() external pure returns (bytes32) {
         return keccak256("forestroad.mixed-interest.v1");
+    }
+
+    function thirty360Version() external pure returns (bytes32) {
+        return keccak256("forestroad.thirty360.v1");
     }
 
     function enableMixedInterest() external {
@@ -192,7 +198,7 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
             principal: f.principal,
             balanceCeiling: f.principal * 3,
             scale: 1,
-            yearSeconds: f.dayCountConvention == ClaimBridge.DayCountConvention.Actual360 ? 360 days : 365 days,
+            yearSeconds: f.dayCountConvention == ClaimBridge.DayCountConvention.Actual365 ? 365 days : 360 days,
             rateBps: f.interestRateBps,
             fundedAt: uint64(block.timestamp),
             nextPaymentDue: f.nextPaymentDue,
@@ -204,7 +210,8 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
                 keccak256(abi.encode(uint8(2), f.borrowerId)),
                 keccak256(abi.encode(uint8(3), f.stateId))
             ],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: f.dayCountConvention == ClaimBridge.DayCountConvention.Thirty360
         });
         if (bridge.isMixedInterest(id)) {
             BridgeMixedInterestLib.InterestLegTerms memory legs = bridge.mixedInterestTerms(id);
@@ -231,15 +238,17 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
         lastTerms_ = terms;
         amendmentAt = uint64(block.timestamp);
         ++amendments;
+        bool thirty360 = terms.yearSeconds == CivilDate30360.THIRTY_360_CONVENTION;
         AccrualLoans.LifecycleWork memory work = loans.amend(
             id,
             AccrualLoans.Amendment({
                 balanceCeiling: loans.loans[id].balanceCeiling,
-                yearSeconds: terms.yearSeconds,
+                yearSeconds: thirty360 ? uint32(360 days) : terms.yearSeconds,
                 rateBps: terms.rateBps,
                 nextPaymentDue: terms.nextPaymentDue,
                 paymentInterval: terms.paymentInterval,
-                maturity: terms.maturity
+                maturity: terms.maturity,
+                thirty360: thirty360
             }),
             uint64(block.timestamp)
         );
@@ -261,16 +270,18 @@ contract BridgeAccrualSource is IAccrualExposure, IERC721Receiver {
         lastMixedTerms_ = terms;
         amendmentAt = uint64(block.timestamp);
         ++amendments;
+        bool thirty360 = terms.yearSeconds == CivilDate30360.THIRTY_360_CONVENTION;
         AccrualLoans.LifecycleWork memory work = loans.amendMixed(
             id,
             AccrualLoans.MixedAmendment({
                 pikTerms: AccrualLoans.Amendment({
                     balanceCeiling: loans.loans[id].balanceCeiling,
-                    yearSeconds: terms.yearSeconds,
+                    yearSeconds: thirty360 ? uint32(360 days) : terms.yearSeconds,
                     rateBps: terms.pikRateBps,
                     nextPaymentDue: terms.nextPikCapitalization,
                     paymentInterval: terms.pikCapitalizationInterval,
-                    maturity: terms.maturity
+                    maturity: terms.maturity,
+                    thirty360: thirty360
                 }),
                 cashRateBps: terms.cashRateBps
             }),
@@ -556,16 +567,20 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         t.rateType = ClaimBridge.RateType.Variable;
         t.rateIndexRef = keccak256("future-benchmark");
         uint256 variableId = _originate(t, address(this));
+        bridge.checkFundable(variableId);
+
+        // US 30/360 requires bound and enabled continuous accrual before origination.
         t.rateType = ClaimBridge.RateType.Fixed;
         t.rateIndexRef = 0;
         t.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
-        uint256 thirtyId = _originate(t, address(this));
-        bridge.checkFundable(variableId);
-        bridge.checkFundable(thirtyId);
+        vm.expectRevert(abi.encodeWithSelector(BridgeAccrualLib.BridgeAccrual_InvalidReserve.selector, address(0)));
+        bridge.originate(address(this), t);
+
         _activate();
         vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_AccrualUnsupportedTerms.selector, variableId));
         bridge.checkFundable(variableId);
-        vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_AccrualUnsupportedTerms.selector, thirtyId));
+        // Once continuous accrual is active, US 30/360 fixed cash originates and is fundable.
+        uint256 thirtyId = _originate(t, address(this));
         bridge.checkFundable(thirtyId);
     }
 
@@ -657,10 +672,18 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         ClaimBridge.Amendment memory a = _amendment(cash, 2000, uint64(START + 100 days));
         a.rateType = ClaimBridge.RateType.Variable;
         a.rateIndexRef = keccak256("legacy-index");
-        a.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
+        a.dayCountConvention = ClaimBridge.DayCountConvention.Actual365;
         _amend(cash, a, keccak256("disabled-amend"));
         assertEq(source.amendments(), 0);
         assertEq(uint8(bridge.facility(cash).rateType), uint8(ClaimBridge.RateType.Variable));
+        // US 30/360 amendment remains refused while continuous accrual is bound but not yet enabled.
+        ClaimBridge.Amendment memory a30 = _amendment(cash, 2000, uint64(START + 120 days));
+        a30.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
+        bytes32 disabled30 = keccak256("disabled-30360-amend");
+        _attestAmendment(cash, a30, disabled30);
+        vm.expectRevert(abi.encodeWithSelector(BridgeAccrualLib.BridgeAccrual_InvalidReserve.selector, address(source)));
+        bridge.amendTerms(cash, disabled30, a30);
+        assertFalse(bridge.thirty360Used());
         uint256 pik = _originate(_terms(true), address(this));
         bridge.transitionState(pik, ClaimBridge.LoanState.Active);
         bridge.setNextPaymentDue(pik, uint64(START + 180 days));
@@ -741,12 +764,17 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
         vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_AccrualUnsupportedTerms.selector, id));
         bridge.amendTerms(id, amendment, a);
         assertTrue(oracle.isSatisfied(id, IAttestationOracle.AttestationKind.TermsAmended));
-        a.rateType = ClaimBridge.RateType.Fixed;
-        a.rateIndexRef = 0;
-        a.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
-        vm.expectRevert(abi.encodeWithSelector(ClaimBridge.Bridge_AccrualUnsupportedTerms.selector, id));
-        bridge.amendTerms(id, amendment, a);
         assertEq(source.amendments(), 0);
+
+        // US 30/360 fixed amendment on a fresh loan is supported and forwards the THIRTY_360_CONVENTION wire tag.
+        uint256 id2 = _fund(false);
+        ClaimBridge.Amendment memory a2 = _amendment(id2, 2000, uint64(START + 100 days));
+        a2.dayCountConvention = ClaimBridge.DayCountConvention.Thirty360;
+        bytes32 thirtyAmendment = keccak256("supported-thirty360");
+        _attestAmendment(id2, a2, thirtyAmendment);
+        bridge.amendTerms(id2, thirtyAmendment, a2);
+        assertEq(source.amendments(), 1);
+        assertEq(source.lastTerms().yearSeconds, CivilDate30360.THIRTY_360_CONVENTION);
     }
 
     function test_amendmentFailureRollsBackOracleBridgeBookAndRegistry() public {
@@ -1087,6 +1115,13 @@ contract ClaimBridgeAccrualTest is Test, IERC721Receiver {
 
         source.waterfall().reply(
             bytes4(keccak256("mixedInterestVersion()")), abi.encode(keccak256("forestroad.mixed-interest.v1"))
+        );
+        source.waterfall().reply(bytes4(keccak256("thirty360Version()")), abi.encode(bytes32(uint256(2))));
+        vm.expectRevert(abi.encodeWithSelector(BridgeAccrualLib.BridgeAccrual_InvalidReserve.selector, address(source)));
+        bridge.enableMixedInterest();
+        assertFalse(bridge.mixedInterestEnabled());
+        source.waterfall().reply(
+            bytes4(keccak256("thirty360Version()")), abi.encode(keccak256("forestroad.thirty360.v1"))
         );
         source.setBusy(true);
         vm.expectRevert(BridgeAccrualSource.Fixture_Busy.selector);

@@ -75,6 +75,34 @@ contracts (`0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regressi
 `0` reverts, exact `0`-wei 4-chain `sUSDfr` bridge supply conservation at `100,787.172802 sUSDfr`,
 `17/17` runtime bytecode parity, and `0/4` deployer admin roles; published as the
 [14 December 2026 Verification Brief](/docs/audit/2026-12-14-core-verification-brief-corrovera)).
+
+**Formal mathematical verification of core accounting libraries (18 December 2026).** Building on
+the original 8 Halmos symbolic properties at launch, Forest Road completed a machine-checked formal
+math verification suite covering the unmodified deployed Ethereum V2 core accounting libraries
+(`AccrualMath`, `AccrualIndex`, `AccrualSegments`, `AccrualCeiling`, `CivilDate30360`,
+`VaultFeeMath`, `VaultStreamLib`, `LossProtectionLib`, `SettlementLiquidityLib`,
+`ReserveRoundingLib`, `DefaultReliefLib`, `PastDueReliefIndex`, `BridgeMixedInterestLib`,
+`WaterfallAccrualLib`) and `YieldNetworkVaultMath v5.0` (`PR #195`, commit `30ead8da`, `0` changes
+to `contracts/src/`, `0` mathematical bugs or counterexamples found):
+
+- **62 of 62 Halmos `0.3.3` real-bytecode symbolic properties** across 9 suites (`2,813` paths,
+  fail-closed `num_bounded_loops == 0`, `14/14` non-vacuity concrete witnesses, and `7/7`
+  deliberate math mutations killed with concrete counterexamples);
+- **89 of 89 Lean `4.14.0` algebraic theorems** (`879` kernel declarations across 5 modules,
+  `0` `sorry`, `0` custom axioms, locked via `12` SHA-256 Solidity provenance bindings) proving
+  unbounded-loop PIK accrual ceilings, universal Gregorian US 30/360 bounds, nonlinear 512-bit
+  `Math.mulDiv` fee/HWM inequalities, and `YieldNetworkVault` multi-user conservation and escrow
+  solvency;
+- **11 Foundry differential fuzz tests (`20,011` runs, `0` divergences)** binding the Lean models
+  directly to compiled Solidity bytecode, reviewed across 8 internal adversarial proof-audit rounds
+  (`0 C / 0 H / 0 M / 0 L`) and wired into continuous CI (`lean-math` + 9-suite `symbolic`).
+
+See the [18 December 2026 Formal Math Verification Report](/docs/audit/2026-12-18-formal-math-verification)
+for full per-suite counts, theorem inventories, and explicit trust boundaries (multi-proxy
+`SafeERC20` whole-contract composition remains scoped for Phase 4, and custody, off-chain
+attestation truthfulness, legal enforceability, and governance key security remain outside
+mathematical proof).
+
 See the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
 
 ## Continuous adversarial testing

@@ -31,7 +31,8 @@ contract PikPaidCapitalRegressionTest is Test {
             maturity: START + 4 * PERIOD,
             pik: true,
             keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: false
         });
     }
 
@@ -121,7 +122,8 @@ contract PikPaidCapitalRegressionTest is Test {
                 maturity: START + 4 * PERIOD,
                 pik: true,
                 keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-                frozenPikBasis: 0
+                frozenPikBasis: 0,
+                thirty360: false
             })
         );
         (, uint256 quoteInterest,) = model.face(1, quoted);

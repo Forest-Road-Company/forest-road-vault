@@ -72,7 +72,13 @@ interface ILiveQueue {
     function request(uint256 requestId)
         external
         view
-        returns (address owner, uint256 sharesRemaining, uint256 assetsClaimable, uint256 epochRequested, uint256 requestedAt);
+        returns (
+            address owner,
+            uint256 sharesRemaining,
+            uint256 assetsClaimable,
+            uint256 epochRequested,
+            uint256 requestedAt
+        );
     function grantRole(bytes32 role, address account) external;
     function pricingSessionCount() external view returns (uint256);
 }
@@ -136,7 +142,9 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         vm.prank(TIMELOCK);
         IUUPSUpgradeable(SUSDFR).upgradeToAndCall(address(newImpl), "");
 
-        assertEq(ILiveSusdfr(SUSDFR).currentExchangeRate(), preRate, "zero exchange-rate discontinuity on sUSDfr upgrade");
+        assertEq(
+            ILiveSusdfr(SUSDFR).currentExchangeRate(), preRate, "zero exchange-rate discontinuity on sUSDfr upgrade"
+        );
         assertEq(ILiveSusdfr(SUSDFR).totalSupply(), preSupply, "zero totalSupply drift on sUSDfr upgrade");
         assertEq(ILiveSusdfr(SUSDFR).highWaterMark(), preHwm, "zero HWM drift on sUSDfr upgrade");
         assertEq(ILiveSusdfr(SUSDFR).impairmentSource(), preImp, "zero impairmentSource drift on sUSDfr upgrade");
@@ -164,17 +172,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
 
     function _deployAndAllowYn() internal returns (YieldNetworkVault yn) {
         yn = new YieldNetworkVault(
-            TIMELOCK,
-            OPS_SAFE,
-            OPS_SAFE,
-            sylva,
-            USDC,
-            USDFR,
-            SUSDFR,
-            CONTROLLER,
-            QUEUE,
-            COMPLIANCE,
-            25_000_000 * 1e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000 * 1e6
         );
         vm.prank(OPS_SAFE);
         ILiveCompliance(COMPLIANCE).setAllowed(address(yn), true);
@@ -244,7 +242,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 i = 0; i < 4; ++i) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, uint256 rem, , , ) = ILiveQueue(QUEUE).request(whaleReqId);
+                (, uint256 rem,,,) = ILiveQueue(QUEUE).request(whaleReqId);
                 if (rem == 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -277,7 +275,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         );
         assertEq(yn.lossScaleWad(), 1e18, "lossScaleWad unslashed during reversible impairment");
 
-        (, uint256 aboveFloor18, , ) = yn.previewUserFloor(alice);
+        (, uint256 aboveFloor18,,) = yn.previewUserFloor(alice);
         assertEq(aboveFloor18, 0, "ZERO phantom above-floor yield booked against Alice while impaired");
     }
 
@@ -322,7 +320,11 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         yn.checkpoint();
         assertEq(yn.lossScaleWad(), 1e18, "deferred perf-fee crystallization did NOT slash lossScaleWad!");
         assertEq(yn.lastRate(), netRateAfterCure);
-        assertEq(yn.accNetYieldPerShare(), int256(netRateAfterCure - rateAtDeposit), "accNetYieldPerShare matches exact net gain");
+        assertEq(
+            yn.accNetYieldPerShare(),
+            int256(netRateAfterCure - rateAtDeposit),
+            "accNetYieldPerShare matches exact net gain"
+        );
 
         // Warp +10 days: ZERO double-counting of crystallized fee drop!
         vm.warp(block.timestamp + 10 days);
@@ -353,7 +355,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         vm.stopPrank();
 
         vm.prank(alice);
-        (uint256 reqId, ) = yn.requestWithdrawAll(1);
+        (uint256 reqId,) = yn.requestWithdrawAll(1);
 
         {
             uint256 eligAt = ILiveQueue(QUEUE).eligibleToSettleAt(reqId);
@@ -368,7 +370,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 ep = 0; ep < 5; ++ep) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, , uint256 claimable, , ) = ILiveQueue(QUEUE).request(reqId);
+                (,, uint256 claimable,,) = ILiveQueue(QUEUE).request(reqId);
                 if (claimable > 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -409,7 +411,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         vm.stopPrank();
 
         vm.prank(alice);
-        (uint256 reqId, ) = yn.requestWithdrawAll(1);
+        (uint256 reqId,) = yn.requestWithdrawAll(1);
 
         {
             uint256 eligAt = ILiveQueue(QUEUE).eligibleToSettleAt(reqId);
@@ -424,7 +426,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 ep = 0; ep < 5; ++ep) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, , uint256 claimable, , ) = ILiveQueue(QUEUE).request(reqId);
+                (,, uint256 claimable,,) = ILiveQueue(QUEUE).request(reqId);
                 if (claimable > 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -584,8 +586,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         _catchUpAccrual();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
-            USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
         vm.prank(OPS_SAFE);
         ILiveCompliance(COMPLIANCE).setAllowed(address(yn), true);
@@ -608,18 +609,22 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         ILivePoints(POINTS).retireProtocolCustodyPoints(address(yn));
         vm.stopPrank();
 
-        (uint256 trackedBalAfter, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        (uint256 trackedBalAfter,) = ILivePoints(POINTS).trackedBalances(address(yn));
         assertEq(trackedBalAfter, 0, "retireProtocolCustodyPoints zeros trackedBalances(yn)");
-        assertEq(ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "retireProtocolCustodyPoints zeros pointsOfWallet(yn)");
+        assertEq(
+            ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "retireProtocolCustodyPoints zeros pointsOfWallet(yn)"
+        );
 
         // Subsequent deposit accrues ZERO points on protocol-exempt address(yn)
         vm.prank(alice);
         yn.deposit(500_000e6, 1, block.timestamp + 1 hours);
         vm.warp(block.timestamp + 10 days);
         _catchUpAccrual();
-        (uint256 trackedBalLater, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        (uint256 trackedBalLater,) = ILivePoints(POINTS).trackedBalances(address(yn));
         assertEq(trackedBalLater, 0, "live PointsModule tracks 0 shares on protocol-exempt YN vault!");
-        assertEq(ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "ZERO stranded PointsModule points on address(yn)!");
+        assertEq(
+            ILivePoints(POINTS).pointsOfWallet(address(yn)), 0, "ZERO stranded PointsModule points on address(yn)!"
+        );
     }
 
     /// @notice Inverts CRV-YN41-01 [HIGH] on live Ethereum mainnet block 26,559,720:
@@ -831,8 +836,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         _catchUpAccrual();
 
         YieldNetworkVault yn = new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
-            USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
         vm.prank(OPS_SAFE);
         ILiveCompliance(COMPLIANCE).setAllowed(address(yn), true);
@@ -856,7 +860,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         vm.prank(TIMELOCK);
         yn.rescueExcessToken(SUSDFR, TREASURY_SAFE, dustShares);
 
-        (uint256 staleTracked, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        (uint256 staleTracked,) = ILivePoints(POINTS).trackedBalances(address(yn));
         assertEq(staleTracked, dustShares, "stale tracked balance exists prior to launch deposit");
 
         // Launch deposit automatically self-heals PointsModule.trackedBalances(yn) -> 0 on-chain!
@@ -866,7 +870,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         yn.deposit(100_000e6, 1, block.timestamp + 1 hours);
         vm.stopPrank();
 
-        (uint256 healedTracked, ) = ILivePoints(POINTS).trackedBalances(address(yn));
+        (uint256 healedTracked,) = ILivePoints(POINTS).trackedBalances(address(yn));
         assertEq(healedTracked, 0, "launch deposit self-healed stale PointsModule.trackedBalances(yn) to 0!");
         uint256 pointsAtLaunch = ILivePoints(POINTS).pointsOfWallet(address(yn));
         vm.warp(block.timestamp + 10 days);
@@ -890,8 +894,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         // (1) Un-upgraded live sUSDfr lacks accountingIndices() -> constructor reverts fail-closed!
         vm.expectRevert();
         new YieldNetworkVault(
-            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva,
-            USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
+            TIMELOCK, OPS_SAFE, OPS_SAFE, sylva, USDC, USDFR, SUSDFR, CONTROLLER, QUEUE, COMPLIANCE, 25_000_000e6
         );
 
         // (2) Upgrade live mainnet sUSDfr via Timelock with zero migration/reinitializer call & assert exact parity
@@ -923,7 +926,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         // (3a) Cure -> RT-08 view BEFORE accrueFees() vs post-checkpoint parity, PLUS RT-01a feeRecipient transfer
         //      and RT-02 mid-interval setPerformanceFee(1000 -> 500) -> ZERO false Layer-3 slash!
         vm.clearMockedCalls();
-        (uint256 preActive, uint256 preAboveFloor, uint256 preShortfall, ) = yn.previewUserFloor(alice);
+        (uint256 preActive, uint256 preAboveFloor, uint256 preShortfall,) = yn.previewUserFloor(alice);
 
         uint256 treasBal = ILiveSusdfr(SUSDFR).balanceOf(TREASURY_SAFE);
         if (treasBal > 0) {
@@ -936,7 +939,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         yn.checkpoint();
         assertEq(yn.lossEventCount(), 0, "live mainnet RT-01a + RT-02: ZERO false Layer-3 slash!");
         assertEq(yn.lossScaleWad(), 1e18);
-        (uint256 postActive, uint256 postAboveFloor, uint256 postShortfall, ) = yn.previewUserFloor(alice);
+        (uint256 postActive, uint256 postAboveFloor, uint256 postShortfall,) = yn.previewUserFloor(alice);
         assertEq(preActive, postActive, "live mainnet RT-08: exact view vs state activeShares parity");
         assertEq(preAboveFloor, postAboveFloor, "live mainnet RT-08: exact view vs state aboveFloorYield parity");
         assertEq(preShortfall, postShortfall, "live mainnet RT-08: exact view vs state unpaidShortfall parity");
@@ -1019,14 +1022,16 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 i = 0; i < 4; ++i) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, uint256 rem, , , ) = ILiveQueue(QUEUE).request(reqId);
+                (, uint256 rem,,,) = ILiveQueue(QUEUE).request(reqId);
                 if (rem == 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
                 _catchUpAccrual();
             }
             (, uint256 exitIdxAfter) = ILiveSusdfr(SUSDFR).accountingIndices();
-            assertGt(exitIdxAfter, exitIdxBefore, "live mainnet conservative-NAV queue exit uplifted exitForfeitureIndexRay");
+            assertGt(
+                exitIdxAfter, exitIdxBefore, "live mainnet conservative-NAV queue exit uplifted exitForfeitureIndexRay"
+            );
         }
 
         yn.checkpoint();
@@ -1043,7 +1048,11 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             yn.deposit(500_000e6, 1, block.timestamp + 1 hours);
             vm.stopPrank();
         }
-        assertEq(yn.lastRate(), ILiveSusdfr(SUSDFR).currentExchangeRate(), "post-cure deposit rebased loss anchor to live NAV");
+        assertEq(
+            yn.lastRate(),
+            ILiveSusdfr(SUSDFR).currentExchangeRate(),
+            "post-cure deposit rebased loss anchor to live NAV"
+        );
 
         // Real 1% Layer-3 credit burnLoss (smaller than exit uplift!) MUST slash lossScaleWad accurately to ~0.99!
         uint256 rateBeforeBurn = ILiveSusdfr(SUSDFR).currentExchangeRate();
@@ -1135,7 +1144,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 i = 0; i < 4; ++i) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, uint256 rem, , , ) = ILiveQueue(QUEUE).request(reqId);
+                (, uint256 rem,,,) = ILiveQueue(QUEUE).request(reqId);
                 if (rem == 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -1209,9 +1218,15 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         _catchUpAccrual();
 
         address liveStage2 = ILiveSusdfr(SUSDFR).impairmentSource();
-        assertEq(liveStage2, LIVE_STAGE2_SOURCE, "post-Stage-2 block 26,576,475 sUSDfr uses ConservativeExitImpairmentSource");
+        assertEq(
+            liveStage2, LIVE_STAGE2_SOURCE, "post-Stage-2 block 26,576,475 sUSDfr uses ConservativeExitImpairmentSource"
+        );
         assertEq(ILiveStage2(liveStage2).base(), LIVE_DEFAULT_MANAGER, "Stage-2 base() is live DefaultManager");
-        assertEq(ILiveStage2(liveStage2).assessed(), LIVE_ASSESSED_SOURCE, "Stage-2 assessed() is live AssessedImpairmentSource");
+        assertEq(
+            ILiveStage2(liveStage2).assessed(),
+            LIVE_ASSESSED_SOURCE,
+            "Stage-2 assessed() is live AssessedImpairmentSource"
+        );
 
         YieldNetworkVault yn = _deployAndAllowYn();
         uint256 reqId;
@@ -1261,7 +1276,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             for (uint256 i = 0; i < 4; ++i) {
                 vm.prank(forkKeeper);
                 ILiveQueue(QUEUE).closeEpoch(32);
-                (, uint256 rem, , , ) = ILiveQueue(QUEUE).request(reqId);
+                (, uint256 rem,,,) = ILiveQueue(QUEUE).request(reqId);
                 if (rem == 0) break;
                 uint64 nextEnd = ILiveQueue(QUEUE).epochEndsAt();
                 vm.warp(uint256(nextEnd) + 1 hours);
@@ -1271,7 +1286,11 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
 
         yn.checkpoint();
         uint256 uninflatedAnchor = yn.lastRate();
-        assertLt(uninflatedAnchor, ILiveSusdfr(SUSDFR).currentExchangeRate() - 1e15, "Stage-2 conservative exit created carry");
+        assertLt(
+            uninflatedAnchor,
+            ILiveSusdfr(SUSDFR).currentExchangeRate() - 1e15,
+            "Stage-2 conservative exit created carry"
+        );
 
         // Phase 2: Execute REAL governance setAssessment(0) on AssessedImpairmentSource, then simulate a junior
         // backstop top-up on DefaultManager (senior = 0, gross perf-fee = $3M) so Stage-2 top-level reports (0, 0)!
@@ -1290,11 +1309,23 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             abi.encode(uint256(3_000_000e18))
         );
         assertEq(IImpairmentSource(liveStage2).pendingSeniorImpairment(), 0, "Stage-2 top-level senior is 0");
-        assertEq(IImpairmentSource(liveStage2).performanceFeeImpairment(), 0, "Stage-2 top-level perf-fee is 0 via real assessment");
-        assertEq(IImpairmentSource(LIVE_DEFAULT_MANAGER).performanceFeeImpairment(), 3_000_000e18, "DefaultManager still holds $3M gross");
+        assertEq(
+            IImpairmentSource(liveStage2).performanceFeeImpairment(),
+            0,
+            "Stage-2 top-level perf-fee is 0 via real assessment"
+        );
+        assertEq(
+            IImpairmentSource(LIVE_DEFAULT_MANAGER).performanceFeeImpairment(),
+            3_000_000e18,
+            "DefaultManager still holds $3M gross"
+        );
 
         yn.checkpoint();
-        assertLe(yn.lastRate(), uninflatedAnchor, "Stage-2 live fork: BFS walk catches DefaultManager perf-fee mark and refuses rebase");
+        assertLe(
+            yn.lastRate(),
+            uninflatedAnchor,
+            "Stage-2 live fork: BFS walk catches DefaultManager perf-fee mark and refuses rebase"
+        );
 
         deal(USDC, sylva, 100e6);
         vm.startPrank(sylva);
@@ -1376,7 +1407,11 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
             vm.prank(forkKeeper);
             ILiveQueue(QUEUE).closeEpoch(32);
             (, uint256 exitIdxAfter) = ILiveSusdfr(SUSDFR).accountingIndices();
-            assertGt(exitIdxAfter, exitIdxBefore, "confirmed live VaultAccrualLib double-Ceil ticked exitIndex by O(1..150) RAY");
+            assertGt(
+                exitIdxAfter,
+                exitIdxBefore,
+                "confirmed live VaultAccrualLib double-Ceil ticked exitIndex by O(1..150) RAY"
+            );
         }
 
         // Bob MUST be able to deposit $1,000 cleanly without false YN_SeniorImpairmentActive DoS!
@@ -1386,7 +1421,11 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         IERC20(USDC).approve(address(yn), 1_000e6);
         uint256 bobShares = yn.deposit(1_000e6, 1, block.timestamp + 1 hours);
         vm.stopPrank();
-        assertGt(bobShares, 0, "ADV-V44-SOL-01: par exit rounding dust healed cleanly; deposit succeeds under junior-covered I_p > 0!");
+        assertGt(
+            bobShares,
+            0,
+            "ADV-V44-SOL-01: par exit rounding dust healed cleanly; deposit succeeds under junior-covered I_p > 0!"
+        );
         assertEq(yn.lastRate(), ILiveSusdfr(SUSDFR).currentExchangeRate(), "anchor cleanly healed with zero dust gap");
     }
 
@@ -1416,9 +1455,7 @@ contract CorroveraYnMainnetForkRemediationTest is Test {
         activeDelivery.active = true;
         activeDelivery.pricing = snap;
         vm.mockCall(
-            RESERVES,
-            abi.encodeWithSelector(IContinuousAccrual.accrualDelivery.selector),
-            abi.encode(activeDelivery)
+            RESERVES, abi.encodeWithSelector(IContinuousAccrual.accrualDelivery.selector), abi.encode(activeDelivery)
         );
 
         (uint256 feeIdxDuring, uint256 exitIdxDuring) = ILiveSusdfr(SUSDFR).accountingIndices();

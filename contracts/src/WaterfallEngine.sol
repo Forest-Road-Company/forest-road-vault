@@ -163,6 +163,7 @@ contract WaterfallEngine is
     ///      convention the facility signed.
     uint256 internal constant _ACTUAL360_YEAR = 360 days;
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.WaterfallEngine")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant WATERFALL_STORAGE_LOCATION =
@@ -286,6 +287,11 @@ contract WaterfallEngine is
     /// @notice Exact cross-module version used by activation and downgrade checks.
     function mixedInterestVersion() external pure returns (bytes32) {
         return _MIXED_INTEREST_VERSION;
+    }
+
+    /// @notice Exact US 30/360 capability version used by rollout and downgrade checks.
+    function thirty360Version() external pure returns (bytes32) {
+        return _THIRTY_360_VERSION;
     }
 
     /// @inheritdoc IWaterfallEngine
@@ -1356,8 +1362,8 @@ contract WaterfallEngine is
 
     function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         _requireAccrualIdle();
-        address reserve = _storage().accrualReserve;
-        if (reserve != address(0)) WaterfallAccrualLib.requireMixedImplementation(reserve, implementation);
+        WaterfallStorage storage $ = _storage();
+        WaterfallAccrualLib.requireMixedImplementation($.accrualReserve, address($.bridge), implementation);
     }
 
     function _storage() private pure returns (WaterfallStorage storage $) {

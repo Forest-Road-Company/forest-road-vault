@@ -41,7 +41,8 @@ contract MixedAmendmentBoundaryTest is Test {
             maturity: START + 360 days,
             pik: true,
             keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: false
         });
         loans.fund(1, AccrualLoans.MixedFunding(funding, 550));
     }
@@ -53,7 +54,8 @@ contract MixedAmendmentBoundaryTest is Test {
             rateBps: 1000,
             nextPaymentDue: START + 120 days,
             paymentInterval: 90 days,
-            maturity: START + 360 days
+            maturity: START + 360 days,
+            thirty360: false
         });
         next.cashRateBps = 700;
     }

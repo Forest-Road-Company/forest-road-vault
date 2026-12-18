@@ -1172,13 +1172,14 @@ contract AccrualLoansTest is Test {
             maturity: T + 4 * Q,
             pik: pik,
             keys: [bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3))],
-            frozenPikBasis: 0
+            frozenPikBasis: 0,
+            thirty360: false
         });
     }
 
     function _amendment(AccrualLoans.Funding memory f) private pure returns (AccrualLoans.Amendment memory) {
         return AccrualLoans.Amendment(
-            f.balanceCeiling, f.yearSeconds, f.rateBps, f.nextPaymentDue, f.paymentInterval, f.maturity
+            f.balanceCeiling, f.yearSeconds, f.rateBps, f.nextPaymentDue, f.paymentInterval, f.maturity, f.thirty360
         );
     }
 

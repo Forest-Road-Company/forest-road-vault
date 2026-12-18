@@ -799,6 +799,25 @@ contract SUSDfrAccrualTest is Test {
         vault.accrueFees();
         assertEq(vault.totalSupply(), supply);
     }
+
+    function test_accountingIndices_tracksPassiveFeeDilutionAndForfeiture() public {
+        (uint256 feeBefore, uint256 exitBefore) = vault.accountingIndices();
+        assertEq(feeBefore, 1e27);
+        assertEq(exitBefore, 1e27);
+
+        vault.setManagementFee(200);
+        reserve.addInterest(10e18, 365 days);
+        vm.warp(block.timestamp + 90 days);
+
+        (uint256 feeProjected, uint256 exitProjected) = vault.accountingIndices();
+        assertLt(feeProjected, feeBefore);
+        assertEq(exitProjected, 1e27);
+
+        vault.accrueFees();
+        (uint256 feeAfter, uint256 exitAfter) = vault.accountingIndices();
+        assertEq(feeAfter, feeProjected);
+        assertEq(exitAfter, exitProjected);
+    }
 }
 
 /// @dev Independent bounded integer arithmetic for the pre-extraction numeric formula.

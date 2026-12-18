@@ -6,6 +6,7 @@ import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualMath} from "./AccrualMath.sol";
 import {AccrualSchedule} from "./AccrualSchedule.sol";
 import {AccrualSegments} from "./AccrualSegments.sol";
+import {CivilDate30360} from "./CivilDate30360.sol";
 
 /// @title AccrualLoans
 /// @notice Reserve-local coordination of proved fixed cash and PIK loan terms.
@@ -47,8 +48,9 @@ library AccrualLoans {
     /// @dev unpaidInterest is canonical through the last closed technical segment. Current
     ///      unclosed interest is supplied by loanFace. Cash never adds unpaidInterest to basis.
     ///      Cap-paused loans retain active and their work reservation. nextCapitalization is zero
-    ///      when no further signed PIK boundary fits before maturity; for cash it stores the signed
-    ///      payment due date and is changed only by an authenticated amendment.
+    ///      when no further signed boundary fits before maturity; for cash Actual/360 and Actual/365
+    ///      it stores the signed payment due date, and for cash US 30/360 it tracks the internal
+    ///      coupon period boundary without advancing ClaimBridge.nextPaymentDue.
     struct Loan {
         AccrualSegments.Terms terms;
         uint256 principal;
@@ -78,6 +80,13 @@ library AccrualLoans {
         uint64 mixedRateStart;
         uint16 mixedCashRateBps;
         bool mixed;
+        // Period-exact linearized US 30/360 fields pack into the remaining 21 bytes of this tail slot
+        // (1 + 8 + 8 + 1 = 18 bytes used; 3 bytes remain free; 0 new storage slots).
+        // Existing live entries read zero (thirty360 == false), preserving exact Actual/360 and Actual/365 curves.
+        bool thirty360;
+        uint64 periodNominalSeconds;
+        uint64 periodActualSeconds;
+        uint8 anchorDay;
     }
 
     /// @notice Validated funded terms; rate/day-count support is explicit in this representation.
@@ -97,11 +106,12 @@ library AccrualLoans {
         bool pik;
         bytes32[3] keys;
         uint256 frozenPikBasis;
+        bool thirty360;
     }
 
     /// @notice New-facility terms for concurrent cash and PIK accrual.
     /// @dev `pikTerms.rateBps` is the PIK rate and its dates are capitalization dates. Cash and
-    ///      PIK share Actual/360, maturity, scale and the admitted aggregate balance ceiling.
+    ///      PIK share Actual/360 or US 30/360, maturity, scale and the admitted aggregate ceiling.
     struct MixedFunding {
         Funding pikTerms;
         uint16 cashRateBps;
@@ -130,6 +140,7 @@ library AccrualLoans {
         uint64 nextPaymentDue;
         uint64 paymentInterval;
         uint64 maturity;
+        bool thirty360;
     }
 
     /// @notice Prospective concurrent-leg terms proved by the bridge's mixed amendment path.
@@ -231,6 +242,7 @@ library AccrualLoans {
         if (funded.frozenPikBasis > MAX_BASIS || (!funded.pik && funded.frozenPikBasis != 0)) {
             revert AccrualLoans_InvalidFunding();
         }
+        if (funded.thirty360 && funded.yearSeconds != 360 days) revert AccrualLoans_InvalidFunding();
         _validateCeiling(funded.balanceCeiling);
         _validateSchedule(funded.fundedAt, funded.nextPaymentDue, funded.paymentInterval, funded.maturity);
         AccrualMath.periodAmount(
@@ -249,6 +261,8 @@ library AccrualLoans {
         loan.active = true;
         loan.configured = true;
         loan.mixed = mixed;
+        loan.thirty360 = funded.thirty360;
+        loan.anchorDay = funded.thirty360 ? CivilDate30360.anchorDayOf(funded.nextPaymentDue) : 0;
         loan.mixedCashBasis = mixed ? funded.principal : 0;
         loan.mixedCashRateBps = cashRateBps;
         loan.mixedRateStart = mixed ? funded.fundedAt : 0;
@@ -256,7 +270,7 @@ library AccrualLoans {
         loan.terms.yearSeconds = funded.yearSeconds;
         loan.terms.scale = funded.scale;
         uint16 workRate = mixed ? funded.rateBps + cashRateBps : funded.rateBps;
-        _replaceWork(self, loan, _weight(funded.pik, workRate, funded.paymentInterval));
+        _replaceWork(self, loan, _weight(funded.pik || funded.thirty360, workRate, funded.paymentInterval));
         _newEpoch(loan, funded.fundedAt);
         _open(self, facilityId, loan, funded.fundedAt);
     }
@@ -281,7 +295,7 @@ library AccrualLoans {
         if (income != 0) self.book.creditStoppedCorrection(facilityId, income, at);
         if (loan.active) {
             _replaceWork(self, loan, _weight(loan.pik, loan.terms.rateBps, loan.paymentInterval));
-            _open(self, facilityId, loan, at);
+            _openLegacySingle(self, facilityId, loan, at);
         }
     }
 
@@ -294,7 +308,7 @@ library AccrualLoans {
             revert AccrualLoans_InvalidOpening();
         }
         _validateCeiling(f.balanceCeiling);
-        if (f.frozenPikBasis > MAX_BASIS || (!f.pik && f.frozenPikBasis != 0)) {
+        if (f.frozenPikBasis > MAX_BASIS || (!f.pik && f.frozenPikBasis != 0) || f.thirty360) {
             revert AccrualLoans_InvalidOpening();
         }
         bool active = !opening.permanentlyStopped && at < f.maturity;
@@ -355,8 +369,13 @@ library AccrualLoans {
             loan.lastSettlement = boundary;
             if (loan.pik && boundary == loan.nextCapitalization) {
                 _capitalize(loan, item);
-                loan.nextCapitalization = _nextDue(boundary, loan.paymentInterval, loan.legalMaturity);
+                loan.nextCapitalization = _nextDue(loan, boundary);
                 item.nextDue = loan.nextCapitalization;
+                if (boundary < loan.legalMaturity) _newEpoch(loan, boundary);
+            } else if (!loan.pik && loan.thirty360 && boundary == loan.nextCapitalization) {
+                // Cash-only 30/360 rolls its internal coupon period without capitalizing interest
+                // and without advancing the bridge's delinquency due date (item.nextDue remains 0).
+                loan.nextCapitalization = _nextDue(loan, boundary);
                 if (boundary < loan.legalMaturity) _newEpoch(loan, boundary);
             }
             if (boundary == loan.legalMaturity) {
@@ -429,13 +448,20 @@ library AccrualLoans {
             work.stopped = true;
             work.repaid = true;
         } else if (loan.active && at < loan.legalMaturity) {
+            if (!loan.pik && loan.thirty360) _advanceCashPeriod(loan, at);
             // Replenishing a binding cap starts now; it cannot backfill clipped historical time.
-            // Cash principal changes rebase only prospectively. Otherwise keep the original
-            // epoch/curve, especially for a partial PIK principal payment in a frozen period.
-            if (
-                capPaused || (!loan.pik && principalLeg != 0) || at >= loan.terms.periodEnd
-                    || (retiredPikCapital && !loan.mixed)
+            // Cash principal changes rebase only prospectively. On US 30/360 mid-period rebases
+            // preserve the epoch's fixed (periodNominalSeconds / periodActualSeconds) slope so
+            // partial principal repayments or cap recoveries never double-count February or leak
+            // 31-day months. Otherwise keep the original epoch/curve, especially for a partial
+            // PIK principal payment in a frozen period.
+            if (at >= loan.terms.periodEnd) {
+                _newEpoch(loan, at);
+            } else if (
+                loan.thirty360 && (capPaused || (!loan.pik && principalLeg != 0) || (retiredPikCapital && !loan.mixed))
             ) {
+                _rebaseThirty360(loan, at);
+            } else if (capPaused || (!loan.pik && principalLeg != 0) || (retiredPikCapital && !loan.mixed)) {
                 _newEpoch(loan, at);
             } else if (loan.mixed && (work.principalReduction != 0 || retiredPikCapital)) {
                 if (!retiredPikCapital) _rollMixedRates(loan, at);
@@ -464,12 +490,13 @@ library AccrualLoans {
         Loan storage loan = _loan(self, facilityId);
         if (loan.mixed) revert AccrualLoans_MixedLifecycleRequired(facilityId);
         if (loan.permanentlyStopped) revert AccrualLoans_Inactive(facilityId);
+        if (changed.thirty360 && changed.yearSeconds != 360 days) revert AccrualLoans_InvalidFunding();
         _validateCeiling(changed.balanceCeiling);
         _validateSchedule(at, changed.nextPaymentDue, changed.paymentInterval, changed.maturity);
         AccrualMath.periodAmount(loan.terms.basis, changed.rateBps, 0, changed.yearSeconds, loan.terms.scale, 0);
         uint64 previousDue = loan.nextCapitalization;
         work = _close(self, facilityId, loan, at);
-        _replaceWork(self, loan, _weight(loan.pik, changed.rateBps, changed.paymentInterval));
+        _replaceWork(self, loan, _weight(loan.pik || changed.thirty360, changed.rateBps, changed.paymentInterval));
         loan.active = true;
         work.previousDue = previousDue;
         work.nextDue = changed.nextPaymentDue;
@@ -479,6 +506,8 @@ library AccrualLoans {
         loan.balanceCeiling = changed.balanceCeiling;
         loan.terms.rateBps = changed.rateBps;
         loan.terms.yearSeconds = changed.yearSeconds;
+        loan.thirty360 = changed.thirty360;
+        loan.anchorDay = changed.thirty360 ? CivilDate30360.anchorDayOf(changed.nextPaymentDue) : 0;
         _newEpoch(loan, at);
         _open(self, facilityId, loan, at);
     }
@@ -515,6 +544,8 @@ library AccrualLoans {
         loan.terms.rateBps = pikTerms.rateBps;
         loan.terms.yearSeconds = pikTerms.yearSeconds;
         loan.mixedCashRateBps = changed.cashRateBps;
+        loan.thirty360 = pikTerms.thirty360;
+        loan.anchorDay = pikTerms.thirty360 ? CivilDate30360.anchorDayOf(pikTerms.nextPaymentDue) : 0;
         _newEpoch(loan, at);
         _open(self, facilityId, loan, at);
     }
@@ -530,7 +561,8 @@ library AccrualLoans {
     }
 
     /// @notice Services signed PIK dates that have no positive queued interest work.
-    /// @dev Scheduled loans, cash loans, inactive loans and future dormant dates are unchanged.
+    /// @dev Scheduled loans, non-30/360 cash loans, inactive loans and future dormant dates are
+    ///      unchanged. Dormant cash-only 30/360 loans deactivate cleanly at or after legal maturity.
     ///      Existing unpaid PIK is capitalized once; only proven zero-income successors are
     ///      skipped arithmetically. The shared Book checkpoint stores already-visible growth
     ///      without adding entitlement, posting, closing/reopening a segment or minting yield.
@@ -543,10 +575,11 @@ library AccrualLoans {
         Loan storage loan = _loan(self, facilityId);
         self.book.requireFresh(at);
         work = _work(facilityId, at);
-        if (self.book.entries[facilityId].scheduled || !loan.active || !loan.pik) return work;
+        if (self.book.entries[facilityId].scheduled || !loan.active) return work;
+        if (!loan.pik && (!loan.thirty360 || at < loan.legalMaturity)) return work;
         if (at < loan.legalMaturity && (loan.nextCapitalization == 0 || loan.nextCapitalization > at)) return work;
         self.book.checkpoint(at);
-        _settleDormantPik(loan, work, at);
+        if (loan.pik) _settleDormantPik(loan, work, at);
         loan.lastSettlement = at;
         if (at >= loan.legalMaturity) {
             _deactivate(self, loan);
@@ -679,6 +712,51 @@ library AccrualLoans {
         // income, so a pending capitalization that enables a positive next coupon is scheduled.
         // A longer first period is not mistaken for a zero regular short coupon.
         if (loan.pik) {
+            uint256 remaining = _cumulativeSingle(loan, loan.terms.periodEnd) - _cumulativeSingle(loan, at);
+            uint256 nextBasis = _add(_add(loan.principal, loan.unpaidInterest), remaining);
+            uint256 room = nextBasis < loan.balanceCeiling ? loan.balanceCeiling - nextBasis : 0;
+            uint64 nextSpan = loan.thirty360 && loan.paymentInterval <= type(uint64).max - 2 days
+                ? loan.paymentInterval + 2 days
+                : loan.paymentInterval;
+            if (
+                remaining == 0
+                    && AccrualMath.periodAmount(
+                        nextBasis, loan.terms.rateBps, nextSpan, loan.terms.yearSeconds, loan.terms.scale, room
+                    ) == 0
+            ) return;
+        } else if (loan.thirty360) {
+            uint64 effectiveEnd = loan.terms.periodEnd < loan.legalMaturity ? loan.terms.periodEnd : loan.legalMaturity;
+            uint256 remaining = _cumulativeSingle(loan, effectiveEnd) - _cumulativeSingle(loan, at);
+            uint256 face = _add(loan.principal, loan.unpaidInterest);
+            uint256 room = face < loan.balanceCeiling ? loan.balanceCeiling - face : 0;
+            uint64 nextSpan =
+                loan.paymentInterval <= type(uint64).max - 2 days ? loan.paymentInterval + 2 days : loan.paymentInterval;
+            if (
+                remaining == 0
+                    && (
+                        effectiveEnd == loan.legalMaturity
+                            || AccrualMath.periodAmount(
+                                loan.terms.basis, loan.terms.rateBps, nextSpan, loan.terms.yearSeconds, loan.terms.scale, room
+                            ) == 0
+                    )
+            ) return;
+        } else {
+            if (AccrualSegments.cumulative(loan.terms, loan.legalMaturity) == 0) return;
+        }
+        AccrualSegments.Segment memory segment = loan.thirty360
+            ? CivilDate30360.planThirty360(loan.terms, loan.periodNominalSeconds, loan.periodActualSeconds, at)
+            : AccrualSegments.plan(loan.terms, at);
+        if (segment.end == at) return;
+        loan.segmentBookBase = self.book.earned(id, at);
+        loan.segmentCumulativeStart = segment.cumulativeStart;
+        self.book.open(id, segment.amount, at, segment.end);
+    }
+
+    /// @dev Legacy-migration opener for non-mixed, non-30/360 single-leg loans.
+    function _openLegacySingle(State storage self, uint256 id, Loan storage loan, uint64 at) private {
+        if (!loan.active || at >= loan.legalMaturity) return;
+        if (loan.terms.rateBps == 0 || (!loan.pik && loan.terms.basis == 0)) return;
+        if (loan.pik) {
             uint256 remaining = AccrualSegments.cumulative(loan.terms, loan.terms.periodEnd)
                 - AccrualSegments.cumulative(loan.terms, at);
             uint256 nextBasis = _add(_add(loan.principal, loan.unpaidInterest), remaining);
@@ -689,8 +767,9 @@ library AccrualLoans {
                         nextBasis, loan.terms.rateBps, loan.paymentInterval, loan.terms.yearSeconds, loan.terms.scale, room
                     ) == 0
             ) return;
+        } else {
+            if (AccrualSegments.cumulative(loan.terms, loan.legalMaturity) == 0) return;
         }
-        if (!loan.pik && AccrualSegments.cumulative(loan.terms, loan.legalMaturity) == 0) return;
         AccrualSegments.Segment memory segment = AccrualSegments.plan(loan.terms, at);
         if (segment.end == at) return;
         loan.segmentBookBase = self.book.earned(id, at);
@@ -702,8 +781,34 @@ library AccrualLoans {
     function _newEpoch(Loan storage loan, uint64 at) private {
         loan.terms.basis = loan.pik ? loan.frozenPikBasis : loan.principal;
         loan.terms.periodStart = at;
-        loan.terms.periodEnd = loan.pik && loan.nextCapitalization != 0 ? loan.nextCapitalization : loan.legalMaturity;
+        loan.terms.periodEnd =
+            (loan.pik || loan.thirty360) && loan.nextCapitalization != 0 ? loan.nextCapitalization : loan.legalMaturity;
         loan.terms.maturity = loan.legalMaturity;
+        uint256 face = _add(loan.principal, loan.unpaidInterest);
+        loan.terms.cap = face < loan.balanceCeiling ? loan.balanceCeiling - face : 0;
+        if (loan.thirty360) {
+            uint64 effectiveEnd = loan.terms.periodEnd < loan.legalMaturity ? loan.terms.periodEnd : loan.legalMaturity;
+            loan.periodActualSeconds = at < effectiveEnd ? effectiveEnd - at : 0;
+            loan.periodNominalSeconds = at < effectiveEnd ? CivilDate30360.us30360Seconds(at, effectiveEnd) : 0;
+        } else {
+            loan.periodNominalSeconds = 0;
+            loan.periodActualSeconds = 0;
+        }
+        if (loan.mixed) {
+            loan.mixedCashBasis = loan.principal;
+            loan.mixedCashCarry = 0;
+            loan.mixedPikCarry = 0;
+            loan.mixedCashRemainder = 0;
+            loan.mixedPikRemainder = 0;
+            loan.mixedRateStart = at;
+            loan.mixedCashSegmentCumulativeStart = 0;
+        }
+    }
+
+    /// @dev Mid-period US 30/360 rebase preserving the epoch's original linearized nominal slope.
+    function _rebaseThirty360(Loan storage loan, uint64 at) private {
+        loan.terms.basis = loan.pik ? loan.frozenPikBasis : loan.principal;
+        loan.terms.periodStart = at;
         uint256 face = _add(loan.principal, loan.unpaidInterest);
         loan.terms.cap = face < loan.balanceCeiling ? loan.balanceCeiling - face : 0;
         if (loan.mixed) {
@@ -717,16 +822,29 @@ library AccrualLoans {
         }
     }
 
+    /// @dev Advances a dormant cash-only 30/360 loan's internal accrual boundary past `at` before rebasing.
+    function _advanceCashPeriod(Loan storage loan, uint64 at) private {
+        uint64 due = loan.nextCapitalization;
+        if (due == 0 || due > at || due > loan.legalMaturity) return;
+        loan.nextCapitalization =
+            CivilDate30360.advanceDate(due, loan.paymentInterval, loan.legalMaturity, at, loan.anchorDay);
+    }
+
     /// @dev A paused cap or zero-rate interval has no unseen interest recurrence. Capitalize its
     ///      existing PIK U once, then skip only further zero-income dates arithmetically in O(1).
     function _settleDormantPik(Loan storage loan, LifecycleWork memory work, uint64 at) private {
         uint64 due = loan.nextCapitalization;
         if (!loan.pik || due == 0 || due > at || due > loan.legalMaturity) return;
         _capitalize(loan, work);
-        uint64 through = at < loan.legalMaturity ? at : loan.legalMaturity;
-        uint256 count = uint256(through - due) / loan.paymentInterval + 1;
-        uint256 remaining = uint256(loan.legalMaturity - due) / loan.paymentInterval;
-        loan.nextCapitalization = count > remaining ? 0 : due + uint64(count * loan.paymentInterval);
+        if (loan.thirty360) {
+            loan.nextCapitalization =
+                CivilDate30360.advanceDate(due, loan.paymentInterval, loan.legalMaturity, at, loan.anchorDay);
+        } else {
+            uint64 through = at < loan.legalMaturity ? at : loan.legalMaturity;
+            uint256 count = uint256(through - due) / loan.paymentInterval + 1;
+            uint256 remaining = uint256(loan.legalMaturity - due) / loan.paymentInterval;
+            loan.nextCapitalization = count > remaining ? 0 : due + uint64(count * loan.paymentInterval);
+        }
         work.nextDue = loan.nextCapitalization;
     }
 
@@ -744,9 +862,15 @@ library AccrualLoans {
         return _segmentEarned(loan, at);
     }
 
+    function _cumulativeSingle(Loan storage loan, uint64 at) private view returns (uint256) {
+        return loan.thirty360
+            ? CivilDate30360.cumulativeThirty360(loan.terms, loan.periodNominalSeconds, loan.periodActualSeconds, at)
+            : AccrualSegments.cumulative(loan.terms, at);
+    }
+
     function _segmentEarned(Loan storage loan, uint64 at) private view returns (uint256 total, uint256 cash) {
         if (!loan.mixed) {
-            total = AccrualSegments.cumulative(loan.terms, at) - loan.segmentCumulativeStart;
+            total = _cumulativeSingle(loan, at) - loan.segmentCumulativeStart;
             return (total, 0);
         }
         (uint256 cumulative, uint256 cashCumulative) = _mixedCumulative(loan, at);
@@ -786,8 +910,17 @@ library AccrualLoans {
         segment.amount = cumulativeEnd - segment.cumulativeStart;
     }
 
+    /// @dev Returns the shared mixed-leg denominator and per-second nominal weight for the current epoch.
+    function _mixedClock(Loan storage loan) private view returns (uint256 denominator, uint256 timeWeight) {
+        if (!loan.thirty360) return (10_000 * loan.terms.yearSeconds, 1);
+        if (loan.periodActualSeconds == 0) revert AccrualLoans_InvalidSchedule();
+        denominator = 10_000 * uint256(360 days) * uint256(loan.periodActualSeconds);
+        timeWeight = uint256(loan.periodNominalSeconds);
+    }
+
     /// @dev Aggregate grid rounding occurs once; any cross-leg grid remainder belongs to PIK.
     function _mixedCumulative(Loan storage loan, uint64 at) private view returns (uint256 total, uint256 cash) {
+        (uint256 denominator, uint256 timeWeight) = _mixedClock(loan);
         (uint256 cashWhole, uint256 cashRemainder) = _legPreview(
             loan.mixedCashCarry,
             loan.mixedCashRemainder,
@@ -795,7 +928,8 @@ library AccrualLoans {
             loan.mixedCashRateBps,
             loan.mixedRateStart,
             at,
-            loan.terms.yearSeconds
+            denominator,
+            timeWeight
         );
         (uint256 pikWhole, uint256 pikRemainder) = _legPreview(
             loan.mixedPikCarry,
@@ -804,16 +938,19 @@ library AccrualLoans {
             loan.terms.rateBps,
             loan.mixedRateStart,
             at,
-            loan.terms.yearSeconds
+            denominator,
+            timeWeight
         );
-        uint256 raw = _add(cashWhole, pikWhole);
-        // The two legs share one Actual/360 denominator. Carry their fractional wei into the
-        // aggregate before applying the native asset grid; otherwise independently flooring
-        // each leg can lose the aggregate carry and make endpoint interpolation exceed the
-        // canonical curve by one whole grid unit.
-        uint256 denominator = 10_000 * loan.terms.yearSeconds;
-        if (cashRemainder >= denominator - pikRemainder) raw = _add(raw, 1);
-        if (raw > loan.terms.cap) raw = loan.terms.cap;
+        uint256 raw;
+        if (cashWhole > type(uint256).max - pikWhole) {
+            raw = loan.terms.cap;
+        } else {
+            raw = cashWhole + pikWhole;
+            // Both legs share one denominator (Actual/360 or Period-Exact Linearized US 30/360).
+            // Carry their fractional wei into the aggregate before applying the native asset grid.
+            if (cashRemainder >= denominator - pikRemainder && raw < type(uint256).max) ++raw;
+            if (raw > loan.terms.cap) raw = loan.terms.cap;
+        }
         total = raw - raw % loan.terms.scale;
         cash = cashWhole - cashWhole % loan.terms.scale;
         if (cash > total) cash = total;
@@ -821,6 +958,7 @@ library AccrualLoans {
 
     /// @dev Carries exact rational remainders when a principal change alters only the cash basis.
     function _rollMixedRates(Loan storage loan, uint64 at) private {
+        (uint256 denominator, uint256 timeWeight) = _mixedClock(loan);
         (loan.mixedCashCarry, loan.mixedCashRemainder) = _legPreview(
             loan.mixedCashCarry,
             loan.mixedCashRemainder,
@@ -828,7 +966,8 @@ library AccrualLoans {
             loan.mixedCashRateBps,
             loan.mixedRateStart,
             at,
-            loan.terms.yearSeconds
+            denominator,
+            timeWeight
         );
         (loan.mixedPikCarry, loan.mixedPikRemainder) = _legPreview(
             loan.mixedPikCarry,
@@ -837,7 +976,8 @@ library AccrualLoans {
             loan.terms.rateBps,
             loan.mixedRateStart,
             at,
-            loan.terms.yearSeconds
+            denominator,
+            timeWeight
         );
         loan.mixedRateStart = at;
     }
@@ -849,19 +989,23 @@ library AccrualLoans {
         uint16 rateBps,
         uint64 start,
         uint64 at,
-        uint256 yearSeconds
+        uint256 denominator,
+        uint256 timeWeight
     ) private pure returns (uint256 whole, uint256 nextRemainder) {
         if (at < start) revert AccrualLoans_InvalidSchedule();
-        uint256 denominator = 10_000 * yearSeconds;
         uint256 coefficient = basis * rateBps;
-        uint256 elapsed = at - start;
-        uint256 quotient = Math.mulDiv(coefficient, elapsed, denominator);
-        nextRemainder = mulmod(coefficient, elapsed, denominator) + remainder;
+        uint256 scaledElapsed = uint256(at - start) * timeWeight;
+        (uint256 high,) = Math.mul512(coefficient, scaledElapsed);
+        if (high >= denominator) return (type(uint256).max, 0);
+        uint256 quotient = Math.mulDiv(coefficient, scaledElapsed, denominator);
+        nextRemainder = mulmod(coefficient, scaledElapsed, denominator) + remainder;
         if (nextRemainder >= denominator) {
             nextRemainder -= denominator;
-            quotient = _add(quotient, 1);
+            if (quotient == type(uint256).max) return (type(uint256).max, 0);
+            ++quotient;
         }
-        whole = _add(carry, quotient);
+        if (quotient > type(uint256).max - carry) return (type(uint256).max, 0);
+        whole = carry + quotient;
     }
 
     function _mixedCapReached(Loan storage loan, uint64 at) private view returns (bool) {
@@ -875,13 +1019,20 @@ library AccrualLoans {
     }
 
     function _capReached(Loan storage loan, uint64 at) private view returns (bool) {
-        AccrualSegments.Segment memory prior = AccrualSegments.plan(loan.terms, loan.terms.periodStart);
+        AccrualSegments.Segment memory prior = loan.thirty360
+            ? CivilDate30360.planThirty360(
+                loan.terms, loan.periodNominalSeconds, loan.periodActualSeconds, loan.terms.periodStart
+            )
+            : AccrualSegments.plan(loan.terms, loan.terms.periodStart);
         return prior.capReachable && prior.capHit <= at;
     }
 
-    /// @dev Returns only a real next contractual capitalization date, never inventing maturity compounding.
-    function _nextDue(uint64 previous, uint64 interval, uint64 maturity) private pure returns (uint64) {
-        return interval <= maturity - previous ? previous + interval : 0;
+    /// @dev Returns only a real next contractual boundary, never inventing maturity compounding.
+    function _nextDue(Loan storage loan, uint64 previous) private view returns (uint64) {
+        if (loan.thirty360) {
+            return CivilDate30360.nextDate(previous, loan.paymentInterval, loan.legalMaturity, loan.anchorDay);
+        }
+        return loan.paymentInterval <= loan.legalMaturity - previous ? previous + loan.paymentInterval : 0;
     }
 
     /// @dev Reservations persist during cap pauses and are released only on permanent stopping.

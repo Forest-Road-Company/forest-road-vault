@@ -270,6 +270,7 @@ contract ClaimBridge is
 
     uint16 public constant MAX_INTEREST_RATE_BPS = 10_000;
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -332,6 +333,7 @@ contract ClaimBridge is
         BridgeAccrualLib.validate(reserve, address($.registry), address($.oracle));
         IAccrualExposure(reserve).requireAccrualIdle();
         $.accrualReserve = reserve;
+        if (BridgeMixedInterestLib.thirty360Used()) _requireThirty360Ready(0, false);
         emit AccrualReserveSet(reserve);
     }
 
@@ -349,14 +351,7 @@ contract ClaimBridge is
 
     /// @notice Irreversibly enables new mixed facilities after every accounting module matches.
     function enableMixedInterest() external onlyRole(DEFAULT_ADMIN_ROLE) {
-        BridgeStorage storage $ = _storage();
-        address reserve = $.accrualReserve;
-        if (reserve == address(0) || !IContinuousAccrual(reserve).accrualSnapshot().enabled) {
-            revert Bridge_MixedInterestUnavailable();
-        }
-        IContinuousAccrual(reserve).requireAccrualFresh();
-        IAccrualExposure(reserve).requireAccrualIdle();
-        BridgeAccrualLib.activateMixed(reserve);
+        BridgeAccrualLib.activateMixed(_storage().accrualReserve);
         BridgeMixedInterestLib.enable();
     }
 
@@ -365,8 +360,18 @@ contract ClaimBridge is
         return _MIXED_INTEREST_VERSION;
     }
 
+    /// @notice Exact US 30/360 capability version used by post-upgrade downgrade checks.
+    function thirty360Version() external pure returns (bytes32) {
+        return _THIRTY_360_VERSION;
+    }
+
     function mixedInterestEnabled() external view returns (bool) {
         return BridgeMixedInterestLib.enabled();
+    }
+
+    /// @notice True once any US 30/360 facility has been originated, funded, or amended on this bridge.
+    function thirty360Used() external view returns (bool) {
+        return BridgeMixedInterestLib.thirty360Used();
     }
 
     /// @notice Stages the current next id's encoded common and leg terms for attester review.
@@ -382,6 +387,9 @@ contract ClaimBridge is
         _requireAccrualFresh();
         tokenId = _storage().nextId;
         termsHash = BridgeMixedInterestLib.stageOrigination(tokenId, encoded);
+        if (abi.decode(encoded[352:384], (uint8)) == uint8(DayCountConvention.Thirty360)) {
+            _requireThirty360Ready(abi.decode(encoded[288:320], (uint64)), true);
+        }
         emit MixedInterestOriginationPrepared(tokenId, termsHash);
     }
 
@@ -408,6 +416,9 @@ contract ClaimBridge is
         if (f.state != LoanState.Active && f.state != LoanState.Amortizing) revert Bridge_BadFacility();
         if (amendmentId == bytes32(0)) revert Bridge_BadFacility();
         termsHash = BridgeMixedInterestLib.stageAmendment(tokenId, amendmentId, encoded);
+        if (abi.decode(encoded[160:192], (uint8)) == uint8(DayCountConvention.Thirty360)) {
+            _requireThirty360Ready(0, true);
+        }
         emit MixedInterestAmendmentPrepared(tokenId, amendmentId, termsHash);
     }
 
@@ -532,21 +543,12 @@ contract ClaimBridge is
         if (f.rateType == RateType.Variable && f.rateIndexRef == bytes32(0)) revert Bridge_BadFacility();
         if (f.rateType == RateType.Fixed && f.rateIndexRef != bytes32(0)) revert Bridge_BadFacility();
         if (f.renewable != (f.renewalTermsHash != bytes32(0))) revert Bridge_BadFacility();
-        // PIK ONLY SERVICES FIXED / ACTUAL-360, SO REFUSE THE COMBINATION AT THE DOOR.
-        // `WaterfallEngine._planPik` reverts `Waterfall_PikRateTypeUnsupported` and
-        // `Waterfall_PikDayCountUnsupported` for anything else, and `capitalizePik` is the ONLY
-        // writer of `nextPaymentDue` for a PIK facility. Without this check a PIK facility could be
-        // created, or amended into, a shape whose crank can never run: the schedule would stop
-        // advancing immediately and the borrower would become permissionlessly markable past due,
-        // for a term combination the PROTOCOL has not implemented rather than anything they did.
-        //
-        // `pik` is set once at origination and `Amendment` deliberately does not carry it, so the
-        // two sides of this check can never be amended apart. Added 2026-09-10 after an adversarial
-        // round found the resulting freeze as the SEVENTH member of the PIK liveness family; the
-        // sheltering half of the fix is in `WaterfallEngine.pikCrankBlockedByProtocol`, and this is
-        // the half that stops the state arising at all.
-        if (f.pik && (f.rateType != RateType.Fixed || f.dayCountConvention != DayCountConvention.Actual360)) {
-            revert Bridge_BadFacility();
+        // PIK requires fixed rate on Actual/360 or US 30/360; every US 30/360 facility (cash or PIK) requires
+        // fixed rate, bound and enabled continuous accrual, non-zero opening nominal seconds, and thirty360Version() v1.
+        if (f.pik || f.dayCountConvention == DayCountConvention.Thirty360) {
+            BridgeAccrualLib.validateOriginationTerms(
+                $.accrualReserve, f.pik, f.rateType, f.dayCountConvention, f.nextPaymentDue
+            );
         }
         // AND THE THIRD SCOPE CONDITION, WHICH THE FIRST VERSION OF THIS GATE MISSED. `_planPik`
         // enforces THREE things, not two: Fixed, Actual-360, and a RECEIVABLE class. Gating only
@@ -580,6 +582,7 @@ contract ClaimBridge is
 
         tokenId = $.nextId++;
         $.facilities[tokenId] = f;
+        if (f.dayCountConvention == DayCountConvention.Thirty360) BridgeMixedInterestLib.markThirty360();
         BridgeFundingLib.addPending($, tokenId);
         _safeMint(holder, tokenId);
         emit Originated(tokenId, f.classId, f.borrowerId, termsHash);
@@ -601,7 +604,9 @@ contract ClaimBridge is
     /// @param tokenId The pending facility about to be funded.
     function checkFundable(uint256 tokenId) external view {
         _requireAccrualFresh();
-        BridgeFundingLib.checkFundable(_storage(), tokenId);
+        BridgeStorage storage $ = _storage();
+        BridgeFundingLib.checkFundable($, tokenId);
+        if ($.facilities[tokenId].dayCountConvention == DayCountConvention.Thirty360) _requireThirty360Ready(0, false);
     }
 
     /// @notice Retires a PENDING facility that will never be funded (AUDIT FIX M-02):
@@ -646,6 +651,10 @@ contract ClaimBridge is
         if (from == LoanState.Pending) {
             BridgeFundingLib.requireReady();
             BridgeFundingLib.removePending($, tokenId);
+            if (to == LoanState.Active && f.dayCountConvention == DayCountConvention.Thirty360) {
+                _requireThirty360Ready(f.nextPaymentDue, false);
+                BridgeMixedInterestLib.markThirty360();
+            }
         }
         f.state = to;
         emit StateChanged(tokenId, from, to);
@@ -689,6 +698,7 @@ contract ClaimBridge is
     {
         _requireAccrualFresh();
         BridgeMixedInterestLib.amendTerms(tokenId, amendmentId, abi.encode(a));
+        if (a.dayCountConvention == DayCountConvention.Thirty360) _requireThirty360Ready(0, false);
     }
 
     // -- views ------------------------------------------------------------
@@ -879,7 +889,9 @@ contract ClaimBridge is
     /// @dev An upgrade cannot replace lifecycle accounting during a protected source operation.
     function _authorizeUpgrade(address implementation) internal view override onlyRole(Roles.UPGRADER_ROLE) {
         _requireAccrualIdle();
-        if (BridgeMixedInterestLib.enabled()) BridgeAccrualLib.validateMixedImplementation(implementation);
+        BridgeAccrualLib.validateUpgrade(
+            implementation, BridgeMixedInterestLib.enabled(), BridgeMixedInterestLib.thirty360Used()
+        );
     }
 
     /// @dev Admissions and prospective economic amendments require the authoritative current book.
@@ -892,6 +904,10 @@ contract ClaimBridge is
     function _requireAccrualIdle() private view {
         address reserve = _storage().accrualReserve;
         if (reserve != address(0)) IAccrualExposure(reserve).requireAccrualIdle();
+    }
+
+    function _requireThirty360Ready(uint64 nextDue, bool mixedStage) private view {
+        BridgeAccrualLib.requireThirty360Ready(_storage().accrualReserve, nextDue, mixedStage);
     }
 
     function _storage() private pure returns (BridgeStorage storage $) {

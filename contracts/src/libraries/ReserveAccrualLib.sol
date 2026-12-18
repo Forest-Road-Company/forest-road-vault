@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ReserveManager} from "../ReserveManager.sol";
+import {IReserveManager} from "../interfaces/IReserveManager.sol";
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -18,12 +19,15 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {AccrualBook} from "./AccrualBook.sol";
 import {AccrualLoans} from "./AccrualLoans.sol";
 import {AccrualCeiling} from "./AccrualCeiling.sol";
+import {AccrualMath} from "./AccrualMath.sol";
 import {Config} from "./Config.sol";
 import {ReserveAccrualStorageLib} from "./ReserveAccrualStorageLib.sol";
 import {ReserveStorageLib} from "./ReserveStorageLib.sol";
 
 interface IMixedReserveImplementation {
     function mixedInterestVersion() external pure returns (bytes32);
+    function thirty360Version() external pure returns (bytes32);
+    function thirty360Used() external view returns (bool);
 }
 
 /// @title ReserveAccrualLib
@@ -32,6 +36,7 @@ interface IMixedReserveImplementation {
 ///      guards. All backing proofs use this reserve's own storage, independently of cached views.
 library ReserveAccrualLib {
     bytes32 private constant _MIXED_INTEREST_VERSION = keccak256("forestroad.mixed-interest.v1");
+    bytes32 private constant _THIRTY_360_VERSION = keccak256("forestroad.thirty360.v1");
     /// @notice Preserves the credit adapter's existing cash-capacity error selector.
 
     error AccrualCredit_ExposureCapacity();
@@ -39,18 +44,35 @@ library ReserveAccrualLib {
     /// @notice Capacity for the full signed obligation, with fixed cash or scheduled PIK terms.
     /// @dev Shares one call encoding in the size-constrained credit adapter. For cash,
     ///      frozenBasis is present principal and face additionally includes already-earned interest.
+    ///      Callers always start a fresh epoch at `terms.at` (`periodStart == at`).
     function loanCeiling(AccrualCeiling.Terms memory terms, bool pik) public pure returns (uint256 ceiling) {
         if (pik) return AccrualCeiling.pik(terms);
         uint256 principal = terms.frozenBasis;
         if (principal > AccrualLoans.MAX_BASIS || terms.face < principal || terms.face > AccrualLoans.MAX_BASIS) {
             revert AccrualCredit_ExposureCapacity();
         }
+        if (terms.rateBps > 10_000) revert AccrualMath.AccrualMath_RateTooLarge(terms.rateBps);
+        if (terms.yearSeconds != 360 days && (terms.thirty360 || terms.yearSeconds != 365 days)) {
+            revert AccrualMath.AccrualMath_UnsupportedYear(terms.yearSeconds);
+        }
+        uint256 baseDenom = terms.yearSeconds * 10_000;
+        if (terms.scale == 0) revert AccrualMath.AccrualMath_ZeroScale();
+        if (terms.scale > type(uint256).max / baseDenom) revert AccrualCredit_ExposureCapacity();
         if (terms.maturity <= terms.at) revert AccrualLoans.AccrualLoans_InvalidSchedule();
-        uint256 units =
-            Math.mulDiv(principal * terms.rateBps, terms.maturity - terms.at, terms.yearSeconds * 10_000 * terms.scale);
-        ceiling = terms.face;
-        if (units > (AccrualLoans.MAX_BASIS - ceiling) / terms.scale) revert AccrualCredit_ExposureCapacity();
-        return ceiling + units * terms.scale;
+        uint256 span = uint256(terms.maturity - terms.at);
+        uint256 boundSpan = terms.thirty360 ? span + 2 days * (2 + span / 365 days) : span;
+        uint256 denominator = baseDenom * terms.scale;
+        uint256 weightedBasis = principal * terms.rateBps;
+        (uint256 high,) = Math.mul512(weightedBasis, boundSpan);
+        if (high >= denominator) revert AccrualCredit_ExposureCapacity();
+        uint256 units = Math.mulDiv(weightedBasis, boundSpan, denominator);
+        uint256 maxUnits = (AccrualLoans.MAX_BASIS - terms.face) / terms.scale;
+        if (units > maxUnits) revert AccrualCredit_ExposureCapacity();
+        if (terms.thirty360 && mulmod(weightedBasis, boundSpan, denominator) != 0) {
+            if (units == maxUnits) revert AccrualCredit_ExposureCapacity();
+            ++units;
+        }
+        return terms.face + units * terms.scale;
     }
 
     using AccrualBook for AccrualBook.Book;
@@ -168,13 +190,51 @@ library ReserveAccrualLib {
         emit MixedInterestEnabled(_MIXED_INTEREST_VERSION);
     }
 
-    /// @notice Probes a prospective implementation after the irreversible feature latch is set.
+    /// @notice Verifies continuous accrual has never left the pre-activation legacy rollback state.
+    function requireLegacyRollbackSafe() public view {
+        ReserveAccrualStorageLib.State storage s = ReserveAccrualStorageLib.state();
+        if (
+            s.enabled || s.migration.active || s.recordedFace != 0 || s.roundingUnabsorbed != 0
+                || _bridgeThirty360Used(s.modules.bridge)
+        ) {
+            revert IReserveManager.ReserveManager_LegacyRollbackUnsafe();
+        }
+    }
+
+    /// @notice Verifies every module decoding ClaimBridge.Facility supports DayCountConvention.Thirty360.
+    function requireThirty360Ready() public view {
+        ReserveAccrualStorageLib.State storage s = ReserveAccrualStorageLib.state();
+        _requireThirty360Version(s.modules.bridge);
+        _requireThirty360Version(s.modules.waterfall);
+        _requireThirty360Version(s.modules.defaultManager);
+    }
+
+    /// @notice Probes a prospective implementation after irreversible feature latches are set.
     function requireMixedImplementation(address implementation) public view {
-        if (!ReserveAccrualStorageLib.state().mixedInterestEnabled) return;
+        ReserveAccrualStorageLib.State storage s = ReserveAccrualStorageLib.state();
+        if (s.mixedInterestEnabled) {
+            (bool ok, bytes memory data) =
+                implementation.staticcall(abi.encodeCall(IMixedReserveImplementation.mixedInterestVersion, ()));
+            if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
+                revert ReserveAccrual_MixedVersionMismatch(implementation);
+            }
+        }
+        if (s.mixedInterestEnabled || s.thirty360Used || _bridgeThirty360Used(s.modules.bridge)) {
+            _requireThirty360Version(implementation);
+        }
+    }
+
+    function _bridgeThirty360Used(address bridge) private view returns (bool) {
+        if (bridge == address(0)) return false;
+        (bool ok, bytes memory data) = bridge.staticcall(abi.encodeCall(IMixedReserveImplementation.thirty360Used, ()));
+        return ok && data.length == 32 && abi.decode(data, (bool));
+    }
+
+    function _requireThirty360Version(address target) private view {
         (bool ok, bytes memory data) =
-            implementation.staticcall(abi.encodeCall(IMixedReserveImplementation.mixedInterestVersion, ()));
-        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _MIXED_INTEREST_VERSION) {
-            revert ReserveAccrual_MixedVersionMismatch(implementation);
+            target.staticcall(abi.encodeCall(IMixedReserveImplementation.thirty360Version, ()));
+        if (!ok || data.length != 32 || abi.decode(data, (bytes32)) != _THIRTY_360_VERSION) {
+            revert ReserveAccrual_MixedVersionMismatch(target);
         }
     }
 
