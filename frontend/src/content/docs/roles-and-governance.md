@@ -2,10 +2,13 @@
 
 **Audience:** external auditors. Derived from `src/libraries/Roles.sol`, the V2 deployment
 handover and `script/ValidateMainnetProductionV2.s.sol`, which asserts the live topology,
-positive and negative holdings. All non-admin roles are admin'd by
-`DEFAULT_ADMIN_ROLE`; there is **no `_setRoleAdmin` override anywhere**, so no non-admin role can
-grant itself (under standard OpenZeppelin `AccessControl`, `DEFAULT_ADMIN_ROLE` — held solely by the
-governance timelock on mainnet — is its own role admin across all 17 contracts).
+positive and negative holdings (updated 18 December 2026 for 13 December `FRV-30360-01`,
+`FRV-YN-STEP0-01`, and `YieldNetworkVault` v5.0 Option A). Across all 17 core Ethereum V2
+contracts, all non-admin roles are admin'd by `DEFAULT_ADMIN_ROLE`; there is **no
+`_setRoleAdmin` override anywhere** in the core protocol, so no non-admin role can grant itself
+(under standard OpenZeppelin `AccessControl`, `DEFAULT_ADMIN_ROLE`, held solely by the governance
+timelock on mainnet, is its own role admin across all 17 contracts). Standalone partner wrapper
+`YieldNetworkVault` v5.0 sits outside the core 17 and is documented in its own section below.
 
 > **Mainnet.** In Ethereum V2, `DEFAULT_ADMIN_ROLE` and `UPGRADER_ROLE` are held **only** by
 > the governance timelock (`KEEP_OPS_ADMIN=false`), and the deployment validator rejects any
@@ -133,6 +136,29 @@ It can **never** pause `absorbLoss`, `coverShortfall`, `burnLoss`, `realizeLoss`
 `LossRealized` fact; note, however, that admitting a **new** `LossRealized` attestation through
 `AttestationOracle.attest` requires `AttestationOracle` to be unpaused (`whenNotPaused`,
 `AttestationOracle.sol:130`).
+
+## Standalone partner wrapper: `YieldNetworkVault` v5.0 Option A
+
+Deployed live on Ethereum mainnet on **13 December 2026** (block `26,622,821`; `YieldNetworkVault`
+`0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5` linking `YieldNetworkVaultMath`
+`0x891cEabBba99068a56c4214E0aeD3499D60e49C1`, superseding dormant v4.5 `0xfA44...B6d7` at
+`tvlCapUsdc = 0`). `YieldNetworkVault` is an **immutable, non-upgradeable** standalone wrapper
+outside the core 17 UUPS modules (no `UPGRADER_ROLE`). It uses OpenZeppelin
+`AccessControlDefaultAdminRules` with a mandatory **2-day** `DEFAULT_ADMIN_ROLE` transfer delay
+and isolates Sylva's USDC subsidy escrow via a self-administered `SYLVA_ROLE`
+(`_setRoleAdmin(SYLVA_ROLE, SYLVA_ROLE)`).
+
+| Role | Live mainnet holder | Role admin | Purpose & limits |
+|---|---|---|---|
+| `DEFAULT_ADMIN_ROLE` | Treasury Safe (`0x0687...215E`) | Self (2-day transfer delay) | `setTvlCap`, `setDepositsPaused(true\|false)`, `rescueExcessToken` (stray/excess tokens only; never depositor shares or subsidy escrow), admin of `GUARDIAN_ROLE` and `COMPLIANCE_ROLE` only. Cannot grant or revoke `SYLVA_ROLE`. |
+| `GUARDIAN_ROLE` | Operations Safe (`0x297e...6c04`) | `DEFAULT_ADMIN_ROLE` | `setDepositsPaused(true)` (pause new deposits only; unpause requires `DEFAULT_ADMIN_ROLE`). Withdrawals, claims, settlement, and checkpoints are never pausable. |
+| `COMPLIANCE_ROLE` | Operations Safe (`0x297e...6c04`) | `DEFAULT_ADMIN_ROLE` | `setAllowlistEnabled`, `setDepositorsAllowed` (deposit admission only; never blocks existing depositor withdrawals or shortfall claims). |
+| `SYLVA_ROLE` | Operations Safe (`0x297e...6c04`) | `SYLVA_ROLE` (self-administered) | Pre-launch `fundSubsidy` and post-program/cooldown `withdrawExcessSubsidy` (bounded strictly to excess above maximum floor obligation or finalized unpaid liability). |
+| *Permissionless* (no role) | Anyone (automated by zero-role AWS KMS `yn-checkpoint-keeper` `0x3e1C...0d45`) | n/a | `checkpoint()`, `settleUsers(accounts)`, post-launch `fundSubsidy`, and depositor exit/claim paths (`requestWithdraw`, `requestWithdrawAll`, `withdrawDustAsSUSDfr`, `claimWithdrawal`, `claimWithdrawalAsUSDfr`, `claimShortfall`). |
+
+Core protocol governance (`FRGovernor` / `ForestRoadTimelock`) retains exclusive authority over
+`ComplianceRegistry.setProtocolExempt` and `PointsModule.retireProtocolCustodyPoints` for the
+vault address.
 
 ## Verification
 - **Static:** unit tests exercise every role-gated function with an authorized AND an

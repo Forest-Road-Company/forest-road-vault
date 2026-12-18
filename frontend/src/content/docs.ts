@@ -39,7 +39,7 @@ export const DOCS: DocEntry[] = [
     title: "Protocol guarantees",
     eyebrow: "Safety spec",
     summary:
-      "The nine system invariants: backing, value conservation, cascade ordering, the mint gate, FIFO redemption. Each is mapped to the on-chain mechanism that enforces it and the test that proves it.",
+      "The core system invariants (plus US 30/360 accrual and Yield Network Vault v5.0): backing, value conservation, cascade ordering, the mint gate, and FIFO redemption. Each is mapped to the on-chain mechanism that enforces it and the test that proves it.",
   },
   {
     slug: "roles-and-governance",

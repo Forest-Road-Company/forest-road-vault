@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 18 December 2026 Protocol Reference Specs Refresh (Yield Network v5.0 & US 30/360, `6` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `docs/access-control-matrix.md`, `docs/invariants.md`, `frontend/src/content/docs.ts`, `frontend/src/content/docs/invariants.md`, `frontend/src/content/docs/overview.md`, `frontend/src/content/docs/roles-and-governance.md` (`6` files) | `78e8a0ebb17a30e469807bf7503038335fb7a02c` (PR #196) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,137` allowlisted blobs scanned, `4,595` blocked paths, `0` leaks). Updates public access-control, invariant, and overview specifications for 13 December Ethereum mainnet executions (`FRV-30360-01` US 30/360 period-exact linearized accrual, `FRV-YN-STEP0-01` `sUSDfr.accountingIndices()`, and immutable standalone `YieldNetworkVault` v5.0 Option A `0xc995...DEd5`). Private operations manual (`docs/operations/`), source-hash manifest, `formal/`, keepers, signers, and withheld pre-launch modules remain blocked. |
+
 ## 18 December 2026 Public V2 Audit Summaries, PDFs, `SECURITY.md` & `/docs/audit` Baseline Sync (`9` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

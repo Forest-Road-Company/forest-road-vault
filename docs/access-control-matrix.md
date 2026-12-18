@@ -1,7 +1,9 @@
 # Access-Control Matrix — Forest Road Vault
 
 > **LIVE MAINNET PRINCIPALS (Ethereum V2, chain 1, deployed block 26,006,832, September 2026;
-> LMV Stage 2 executed 6 December 2026 at block 26,569,101; verified 10 December 2026).** This matrix
+> LMV Stage 2 executed 6 December 2026 at block 26,569,101; `FRV-30360-01` & `FRV-YN-STEP0-01`
+> executed 13 December 2026 at block 26,619,580; `YieldNetworkVault` v5.0 Option A deployed
+> 13 December 2026 at block 26,622,821; updated 18 December 2026).** This matrix
 > describes roles abstractly; these are the live Ethereum V2 principals actually holding them, so a
 > reader can check the matrix directly against chain state. Full live contract list:
 > `https://forestroadvault.com/docs/addresses`.
@@ -21,9 +23,11 @@
 
 **Audience:** external auditors. Derived 1:1 from `src/libraries/Roles.sol`,
 `script/Deploy.s.sol` (grants), and `script/Validate.s.sol` (which asserts the live
-topology — positive AND negative holdings — after every deploy). All roles are admin'd by
-`DEFAULT_ADMIN_ROLE`; there is **no `_setRoleAdmin` override anywhere**, so no role can
-grant itself (no escalation loop).
+topology, positive AND negative holdings, after every deploy). Across all 17 core Ethereum V2
+contracts, all roles are admin'd by `DEFAULT_ADMIN_ROLE`; there is **no `_setRoleAdmin` override
+anywhere** in the core protocol, so no role can grant itself (no escalation loop). Standalone
+partner wrapper `YieldNetworkVault` v5.0 sits outside the core 17 and is documented in its own
+section below.
 
 > **Production vs testnet.** In production, `DEFAULT_ADMIN_ROLE` and `UPGRADER_ROLE` are
 > held **only** by the governance timelock (`KEEP_OPS_ADMIN=false`). On the current Sepolia
@@ -888,6 +892,29 @@ Some of these are deliberate (the ops EOA is *supposed* to keep `SERVICER_ROLE` 
 | `Validate.s.sol:_printPosture` | `PrivilegeAudit.scanEverything(targets, names, a.timelock, a.queueKeeper)` |
 
 <!-- END GENERATED ACCESS-CONTROL MATRIX -->
+
+## Standalone partner wrapper: `YieldNetworkVault` v5.0 Option A
+
+Deployed live on Ethereum mainnet on **13 December 2026** (block `26,622,821`; `YieldNetworkVault`
+`0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5` linking `YieldNetworkVaultMath`
+`0x891cEabBba99068a56c4214E0aeD3499D60e49C1`, superseding dormant v4.5 `0xfA44...B6d7` at
+`tvlCapUsdc = 0`). `YieldNetworkVault` is an **immutable, non-upgradeable** standalone wrapper
+outside the core 17 UUPS modules (no `UPGRADER_ROLE`). It uses OpenZeppelin
+`AccessControlDefaultAdminRules` with a mandatory **2-day** `DEFAULT_ADMIN_ROLE` transfer delay
+and deliberately isolates Sylva's subsidy escrow via a self-administered `SYLVA_ROLE`
+(`_setRoleAdmin(SYLVA_ROLE, SYLVA_ROLE)`).
+
+| Role | Live mainnet holder | Role admin | Authorized functions & limits |
+|---|---|---|---|
+| `DEFAULT_ADMIN_ROLE` | Treasury Safe (`0x0687a13c490B2573d4666fb3a7c21826a621215E`) | Self (2-day transfer delay) | `setTvlCap`, `setDepositsPaused(true\|false)`, `rescueExcessToken` (stray/excess tokens only; cannot withdraw depositor shares or Sylva subsidy escrow), grants/revokes `GUARDIAN_ROLE` and `COMPLIANCE_ROLE` only. Cannot grant or revoke `SYLVA_ROLE`. |
+| `GUARDIAN_ROLE` | Operations Safe (`0x297e88C997c2e0EDF70A5F817AAdcA2858Aa6c04`) | `DEFAULT_ADMIN_ROLE` | `setDepositsPaused(true)` (pause new deposits only; unpausing requires `DEFAULT_ADMIN_ROLE`). Withdrawals, claims, shortfall settlement, and checkpoints are never pausable. |
+| `COMPLIANCE_ROLE` | Operations Safe (`0x297e88C997c2e0EDF70A5F817AAdcA2858Aa6c04`) | `DEFAULT_ADMIN_ROLE` | `setAllowlistEnabled`, `setDepositorsAllowed` (gates new vault deposits; never blocks existing depositor exits or shortfall claims). |
+| `SYLVA_ROLE` | Operations Safe (`0x297e88C997c2e0EDF70A5F817AAdcA2858Aa6c04`) | `SYLVA_ROLE` (self-administered) | Pre-launch `fundSubsidy` and post-program/cooldown `withdrawExcessSubsidy` (strictly capped to excess above maximum floor obligation or finalized unpaid liability). |
+| *Permissionless* (no role) | Anyone (automated by AWS KMS `yn-checkpoint-keeper` `0x3e1C83fe056f3734EC0E11E0AD434F69a8D20d45`) | n/a | `checkpoint()`, `settleUsers(accounts)`, post-launch `fundSubsidy`, plus depositor `requestWithdraw`, `requestWithdrawAll`, `withdrawDustAsSUSDfr`, `claimWithdrawal`, `claimWithdrawalAsUSDfr`, and `claimShortfall`. |
+
+Core protocol governance (`FRGovernor` / `ForestRoadTimelock`) retains exclusive control over
+`ComplianceRegistry.setProtocolExempt` and `PointsModule.retireProtocolCustodyPoints` for the
+vault address.
 
 ## Verification
 - **Static:** unit tests exercise every role-gated function with an authorized AND an

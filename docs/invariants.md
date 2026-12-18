@@ -1,9 +1,12 @@
 # Invariant Specification — Forest Road Vault
 
-**Audience:** external auditors and reviewers. **Status (updated 10 December 2026):** the properties
+**Audience:** external auditors and reviewers. **Status (updated 18 December 2026):** the properties
 below are the normative **Ethereum V2** safety specification (live on Ethereum mainnet since
-September 2026, block `26,006,832`, with **LMV Stage 2 (`ee9b228a`) executed on Ethereum mainnet
-6 December 2026** at block `26,569,101`, `0xdd4b...00f3`). Their named Foundry suites must pass at
+September 2026, block `26,006,832`, with **LMV Stage 2 (`ee9b228a`) executed 6 December 2026** at
+block `26,569,101`, `0xdd4b...00f3`; **`FRV-30360-01` (US 30/360 accrual) and `FRV-YN-STEP0-01`
+(`sUSDfr.accountingIndices()`) executed 13 December 2026** at block `26,619,580`, `0xcbbf...5e97`;
+and standalone **`YieldNetworkVault` v5.0 Option A deployed 13 December 2026** at block
+`26,622,821`, `0xc995...DEd5`). Their named Foundry suites must pass at
 the configured heavy profile before release (`heavy`: 10k fuzz runs; invariant runs ≥ 512,
 depth ≥ 256). This document is the protocol's **safety spec** — it maps each property to (a) the
 mechanism that enforces it on-chain and (b) the named test(s) that prove it.
@@ -192,10 +195,16 @@ losses enter **only** via the cascade. Due management/performance fees are refle
 deterministically in read previews and are minted only through explicit ADR-0031 events.
 
 **Enforcement.** Ethereum V2 supports continuous per-second cash and PIK interest accrual
-(ADR-0038) and mixed cash+PIK facilities (ADR-0039) from frozen contractual bases, accruing into
-`sUSDfr` NAV as earned while stopping immediately on default or maturity; optional governance-enabled
-vesting is permanently zero on continuous-accrual Ethereum V2 (any non-zero `setYieldVestingPeriod`
-call reverts `SUSDfr_AccrualVestingConflict`). A cascade burn is paired with a recorded loss. ERC-4626 conversions simulate the management and
+(ADR-0038), mixed cash+PIK facilities (ADR-0039), and period-exact linearized US 30/360
+day-count accrual (`CivilDate30360.sol`, activated via `FRV-30360-01` on 13 December 2026) from
+frozen contractual bases, accruing into `sUSDfr` NAV as earned while stopping immediately on
+default or maturity; optional governance-enabled vesting is permanently zero on
+continuous-accrual Ethereum V2 (any non-zero `setYieldVestingPeriod` call reverts
+`SUSDfr_AccrualVestingConflict`). Since `FRV-YN-STEP0-01` (13 December 2026), `sUSDfr` also
+exposes passive `accountingIndices()` (`feeDilutionIndexRay`, `exitForfeitureIndexRay` in `1e27`
+RAY scale via `VaultAccrualLib.accountingIndices`) so external wrappers can distinguish genuine
+credit or custody losses from protocol fee dilution and exit forfeiture without altering ERC-4626
+conversions. A cascade burn is paired with a recorded loss. ERC-4626 conversions simulate the management and
 performance shares due at the current timestamp, so a quote immediately before a
 checkpoint matches the post-checkpoint state; the later
 `ManagementFeeAccrued` / `PerformanceFeeAccrued` mint leaves vault assets unchanged and
@@ -320,6 +329,52 @@ disbursement by the Timelock-controlled borrower payout allowlist
 
 **Tests.** `invariant_reserves_reconcile`, `invariant_reserves_and_pools_reconcile`,
 `invariant_exposure_reconciles`.
+
+## 10. US 30/360 period-exact linearized accrual (`FRV-30360-01`)
+
+**Property.** For facilities on the US 30/360 (NASD / 30U/360) convention (`yearSeconds == 30`
+wire tag, activated on live Ethereum V2 via `FRV-30360-01` on 13 December 2026), nominal duration
+is exact on midnight-to-midnight period boundaries, continuous and monotone in both start
+(non-increasing) and end (non-decreasing) timestamps, universally bounded by
+`us30360Seconds(start, end) <= (end - start) + 2 days`, and never over-accrues beyond the
+contractual period ceiling.
+
+**Enforcement.** `CivilDate30360.sol` implements pure O(1) Gregorian civil-date conversion
+(Howard Hinnant algorithm), NASD 30/360 day-count adjustment, calendar-month end-of-month
+schedule stepping, and period-exact linearized planning with zero storage, clock reads, external
+calls, or loops proportional to period duration. Legacy actual-second facilities remain bit-exact
+on their existing path.
+
+**Tests.** `test/unit/CivilDate30360.t.sol` (`testFuzz_us30360SecondsMonotonicInStartAndEndAndBounded`,
+`testFuzz_us30360SecondsMonotonicAcrossFebAndDay31Boundaries`,
+`testFuzz_cumulativeThirty360IsMonotonicAndExactAtEffectiveEnd`,
+`testFuzz_planThirty360CapHitLocatesExactFirstGridCapSecond`).
+
+## 11. Standalone partner wrapper: `YieldNetworkVault` v5.0 Option A
+
+**Property.** `YieldNetworkVault` (`0xc995...DEd5`, deployed 13 December 2026) guarantees its
+allowlisted depositors a one-way cumulative 90-day floor (`14%` days 1-30, `13%` days 31-60,
+`12%` days 61-90 p.a.) funded strictly from Sylva's isolated USDC subsidy escrow, while passing
+through 100% of all `sUSDfr` upside above the floor. Core `sUSDfr` retains strictly variable-yield
+pass-through (ADR-0002) with zero fixed-rate obligation on Forest Road Vault's credit book. Across
+all reachable states: (a) summed user active shares, principal, and principal-floor products equal
+vault totals exactly; (b) vault `sUSDfr` balance covers all active user shares; (c) Sylva subsidy
+withdrawals cannot impair maximum open floor obligations or finalized unpaid shortfall claims;
+and (d) genuine credit/custody losses are scaled strictly via `lossScaleWad` (using
+`sUSDfr.accountingIndices()` to exclude protocol fee dilution and exit forfeiture) rather than
+inflating subsidy liability.
+
+**Enforcement.** Immutable contract linking `YieldNetworkVaultMath` via `DELEGATECALL`.
+Depositor withdrawals, claims, and permissionless `checkpoint()` / `settleUsers()` are never
+pausable. `SYLVA_ROLE` is self-administered so `DEFAULT_ADMIN_ROLE` cannot redirect the subsidy
+escrow, and `rescueExcessToken` blocks draining active shares or escrowed subsidy. Operational
+requirement: whenever the 90-day program is active (`launchAt > 0 && !programFinalized`),
+`YieldNetworkVault.checkpoint()` must execute immediately before and after any live
+`DefaultManager.realizeLoss` or `ReserveManager.ratifyAndOpen` to prevent same-interval
+yield/loss netting.
+
+**Tests.** `test/YieldNetworkVault.t.sol` (`YieldNetworkVaultInvariantTest::invariant_algebraicAccountingAndEscrowSolvency`)
+and `test/fork/YieldNetworkVaultFork.t.sol`.
 
 ---
 
