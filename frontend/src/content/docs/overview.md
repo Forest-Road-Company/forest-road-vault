@@ -76,10 +76,14 @@ same income twice. The vault crystallizes any global-HWM performance and time-ba
 fees through transparent share dilution. On default, earning stops, the remedy process runs and
 any realized loss cascades through the three layers.
 
-Accrual uses a frozen facility basis. PIK can be earned continuously without changing contractual
-principal every block; it capitalizes into principal only at the facility's scheduled compounding
-boundary. Keeper checkpoints make those boundaries and other lifecycle changes explicit, while
-the read path remains constant-time.
+Accrual uses a frozen facility basis, supporting both actual-second schedules and period-exact
+linearized US 30/360 (NASD / 30U/360) schedules (`FRV-30360-01`, live since 13 December 2026).
+PIK can be earned continuously without changing contractual principal every block; it capitalizes
+into principal only at the facility's scheduled compounding boundary. Keeper checkpoints make
+those boundaries and other lifecycle changes explicit, while the read path remains constant-time.
+Since 13 December 2026 (`FRV-YN-STEP0-01`), `sUSDfr` also exposes passive `accountingIndices()`
+(`feeDilutionIndexRay` and `exitForfeitureIndexRay`) so partner wrappers can isolate genuine
+credit or custody losses from protocol fee dilution and exit forfeiture.
 
 At launch, the Waterfall fee is 10% of earned gross interest, the vault performance
 fee is 10% of profit above one conservative protocol-wide high-water mark, and the
@@ -110,6 +114,17 @@ after any default, past-due, recovery, realization, curator-capacity change, bac
 displayed queue value is therefore an estimate at the current block, not a guaranteed settlement
 quote. The recovery top-up distributor is not deployed or wired in V2; no top-up or airdrop is
 promised, automatic, or included in the redemption preview.
+
+## Partner vaults: Yield Network Vault v5.0 (`/yn`)
+
+On **13 December 2026**, Forest Road deployed **Yield Network Vault v5.0 Option A**
+(`0xc995…DEd5`), an immutable standalone partner wrapper over canonical `USDfr`, `sUSDfr`, and the
+`RedemptionQueue`. Allowlisted partner depositors deposit USDC into the vault, which mints and
+stakes `sUSDfr` on their behalf and provides a one-way 90-day cumulative yield floor (`14%` days
+1-30, `13%` days 31-60, `12%` days 61-90 p.a.) funded strictly from Sylva's isolated USDC subsidy
+escrow while passing through **100% of all `sUSDfr` upside above the floor**. Core `sUSDfr`
+remains strictly variable-yield pass-through with zero fixed-rate obligation on Forest Road
+Vault's credit book; redemptions continue to clear through the canonical FIFO `RedemptionQueue`.
 
 Ethereum V2 is live and lending. See [Live deployment status](/docs/status) for the current
 loan book, what has run on mainnet, and the operating limits that apply, and the

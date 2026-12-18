@@ -1,11 +1,14 @@
 # Invariant Specification, Forest Road Vault
 
-**Audience:** external auditors and reviewers. **Status:** the invariants below are encoded
-as stateful fuzzing (Foundry) with handlers and hold at the configured run counts
-(`heavy` profile: 10k fuzz runs; invariants runs ≥ 512, depth ≥ 256); the backing and
-cascade sections additionally have Halmos transition/arithmetic proofs. This document is
-the protocol's **safety spec**. It maps each core safety property to (a) the
-mechanism that enforces it on-chain and (b) the named test(s) that prove it.
+**Audience:** external auditors and reviewers. **Status (updated 18 December 2026):** the
+invariants below are encoded as stateful fuzzing (Foundry) with handlers and hold at the
+configured run counts (`heavy` profile: 10k fuzz runs; invariants runs ≥ 512, depth ≥ 256); the
+backing and cascade sections additionally have Halmos transition/arithmetic proofs. This document
+covers live Ethereum V2 through LMV Stage 2 (6 December 2026), `FRV-30360-01` (US 30/360 accrual)
+and `FRV-YN-STEP0-01` (`sUSDfr.accountingIndices()`, 13 December 2026), and standalone
+`YieldNetworkVault` v5.0 Option A (13 December 2026). It is the protocol's **safety spec**,
+mapping each core safety property to (a) the mechanism that enforces it on-chain and (b) the
+named test(s) that prove it.
 
 Run: `FOUNDRY_PROFILE=heavy forge test` (from `contracts/`). Ethereum V2 is also
 rehearsed against canonical Ethereum-mainnet USDC and the exact deployed proxy addresses on forks.
@@ -149,8 +152,13 @@ fee-net `sUSDfr` exchange rate does not decrease from yield accrual alone. Credi
 losses enter **only** via the cascade; due fees are reflected deterministically in
 contract previews and crystallized through explicit events.
 
-**Enforcement.** Yield arrives as USDfr minted into the vault (rate up). A cascade
-burn is paired with a recorded loss. ERC-4626 conversions simulate fee shares due now,
+**Enforcement.** Yield arrives as USDfr minted into the vault (rate up) under continuous
+per-second accrual (including period-exact linearized US 30/360 accrual via `CivilDate30360.sol`,
+activated 13 December 2026 via `FRV-30360-01`). Since `FRV-YN-STEP0-01` (13 December 2026),
+`sUSDfr` also exposes passive `accountingIndices()` (`feeDilutionIndexRay`,
+`exitForfeitureIndexRay` in `1e27` RAY scale) so external wrappers can separate genuine credit or
+custody losses from protocol fee dilution and exit forfeiture without altering ERC-4626
+conversions. A cascade burn is paired with a recorded loss. ERC-4626 conversions simulate fee shares due now,
 so a pre-transaction quote matches the checkpointed state; the later fee event/mint
 leaves assets unchanged and does not create a second price jump. With management
 enabled: the fee-net view can decline predictably with elapsed time before
@@ -245,6 +253,43 @@ and backing.
 
 **Tests.** `invariant_reserves_reconcile`, `invariant_idleReserve_independentRecompute`,
 `invariant_supply_fullyAccounted`, and `ReserveManagerTest`.
+
+## 10. US 30/360 period-exact linearized accrual (`FRV-30360-01`)
+
+**Property.** For facilities on the US 30/360 (NASD / 30U/360) convention (activated on live
+Ethereum V2 on 13 December 2026), nominal duration is exact on midnight-to-midnight period
+boundaries, continuous and monotone in both start and end timestamps, universally bounded by
+`us30360Seconds(start, end) <= (end - start) + 2 days`, and never over-accrues beyond the
+contractual period ceiling.
+
+**Enforcement.** `CivilDate30360.sol` computes Gregorian civil dates, NASD 30/360 day counts,
+end-of-month schedule steps, and linearized period ceilings in pure O(1) arithmetic with no
+storage, clock reads, external calls, or loops proportional to period duration.
+
+**Tests.** `test/unit/CivilDate30360.t.sol` (`testFuzz_us30360SecondsMonotonicInStartAndEndAndBounded`,
+`testFuzz_us30360SecondsMonotonicAcrossFebAndDay31Boundaries`,
+`testFuzz_cumulativeThirty360IsMonotonicAndExactAtEffectiveEnd`,
+`testFuzz_planThirty360CapHitLocatesExactFirstGridCapSecond`).
+
+## 11. Standalone partner wrapper: `YieldNetworkVault` v5.0 Option A
+
+**Property.** `YieldNetworkVault` (`0xc995...DEd5`, deployed 13 December 2026) provides allowlisted
+depositors a one-way 90-day cumulative floor (`14%` / `13%` / `12%` p.a. across three 30-day
+tiers) funded strictly from Sylva's isolated USDC subsidy escrow, while passing through 100% of
+all `sUSDfr` yield above the floor. Core `sUSDfr` remains strictly variable-yield pass-through
+with zero fixed-rate obligation on Forest Road Vault's credit book. Across all reachable states,
+summed user active shares, principal, and principal-floor products equal vault totals; vault
+`sUSDfr` balance covers all active user shares; Sylva withdrawals cannot impair open floor
+obligations or finalized shortfall claims; and genuine credit/custody losses scale via
+`lossScaleWad` (using `sUSDfr.accountingIndices()` to isolate credit losses from fee dilution and
+exit forfeiture).
+
+**Enforcement.** Immutable contract linking `YieldNetworkVaultMath` via `DELEGATECALL`. Depositor
+withdrawals, claims, and permissionless `checkpoint()` / `settleUsers()` are never pausable;
+`SYLVA_ROLE` is self-administered so admin roles cannot redirect Sylva's subsidy escrow.
+
+**Tests.** `test/YieldNetworkVault.t.sol` (`YieldNetworkVaultInvariantTest::invariant_algebraicAccountingAndEscrowSolvency`)
+and `test/fork/YieldNetworkVaultFork.t.sol`.
 
 ---
 
