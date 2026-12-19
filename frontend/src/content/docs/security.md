@@ -85,17 +85,21 @@ math verification suite covering the unmodified deployed Ethereum V2 core accoun
 `WaterfallAccrualLib`) and `YieldNetworkVaultMath v5.0` (`PR #195`, commit `30ead8da`, `0` changes
 to `contracts/src/`, `0` mathematical bugs or counterexamples found):
 
-- **62 of 62 Halmos `0.3.3` real-bytecode symbolic properties** across 9 suites (`2,813` paths,
-  fail-closed `num_bounded_loops == 0`, `14/14` non-vacuity concrete witnesses, and `7/7`
-  deliberate math mutations killed with concrete counterexamples);
+- **68 of 68 Halmos `0.3.3` real-bytecode symbolic properties** across 9 suites (`3,122` paths via
+  patched Halmos `0.3.3` + `cvc5-int`, fail-closed `num_bounded_loops == 0`, in-repo wrapper
+  soundness gate `0` failures / `6/6` seeded bug controls, `14/14` concrete non-vacuity witness
+  tests, and `10/10` vacuity-gate mutations killed with concrete counterexamples; verified green in
+  hosted CI Run `50397580468`);
 - **89 of 89 Lean `4.14.0` algebraic theorems** (`879` kernel declarations across 5 modules,
   `0` `sorry`, `0` custom axioms, locked via `12` SHA-256 Solidity provenance bindings) proving
   unbounded-loop PIK accrual ceilings, universal Gregorian US 30/360 bounds, nonlinear 512-bit
   `Math.mulDiv` fee/HWM inequalities, and `YieldNetworkVault` multi-user conservation and escrow
   solvency;
-- **11 Foundry differential fuzz tests (`20,011` runs, `0` divergences)** binding the Lean models
-  directly to compiled Solidity bytecode, reviewed across 8 internal adversarial proof-audit rounds
-  (`0 C / 0 H / 0 M / 0 L`) and wired into continuous CI (`lean-math` + 9-suite `symbolic`).
+- **14 Foundry differential fuzz and regression tests** against a line-by-line verified Solidity
+  transcription of the Lean definitions (**22,003 local runs** at `--fuzz-runs 2000`, **11,267 CI
+  runs** at default `1,024`, **0 divergences**), reviewed across 8 internal adversarial rounds plus
+  remediation of all 4 Medium and 11 Low items from an independent internal proof review (recheck
+  pending) and wired into continuous CI (`lean-math` + 9-suite `symbolic`).
 
 See the [18 December 2026 Formal Math Verification Report](/docs/audit/2026-12-18-formal-math-verification)
 for full per-suite counts, theorem inventories, and explicit trust boundaries (multi-proxy

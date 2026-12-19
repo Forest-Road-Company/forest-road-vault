@@ -491,11 +491,58 @@ def solve_end_to_end_direct_refine_for_int(ctx: Any) -> Any:
             yices_out = _solve_with_alt_solver(target_ctx, "yices", timeout_sec=probe_timeout)
             if yices_out.result in (z3.sat, z3.unsat):
                 return yices_out
-        primary_out = _ORIG_SOLVE_END_TO_END(target_ctx)
-        if primary_out.result == z3.unknown:
-            yices_out = _solve_with_alt_solver(target_ctx, "yices")
-            if yices_out.result in (z3.sat, z3.unsat):
-                return yices_out
+        # Sound portfolio over the exact same refined SMT-LIB 2 query:
+        # 1) Fast cvc5-int (QF_AUFBV) resolves >99% of queries in milliseconds.
+        # 2) On unknown, cvc5-int with `--force-logic=ALL` enables cvc5's full integer
+        #    simplifier (solving Solc's checked-mul `bvudiv(c*q, q)` order-sensitive
+        #    hangs in ~20ms while keeping identical SMT-LIB 2 semantics).
+        # 3) On unknown, fast Yices BV probe catches queries where bit-blasting dominates.
+        # 4) If the caller requested a larger assertion timeout (>10s), run the full
+        #    budget under cvc5-int (QF_AUFBV) and then Yices before returning unknown.
+        full_timeout = float(ctx.args.solver_timeout_assertion or 0.0)
+        fast_cvc5_timeout = min(10.0, full_timeout) if full_timeout > 0 else 10.0
+        base_cmd = getattr(target_ctx.args, "resolved_solver_command", None)
+        if full_timeout > 10.0 and isinstance(base_cmd, (list, tuple)):
+            fast_ctx = dataclasses.replace(
+                target_ctx,
+                args=_AltSolverArgsProxy(
+                    target_ctx.args, "cvc5-int", list(base_cmd), timeout_sec=fast_cvc5_timeout
+                ),
+            )
+            primary_out = _ORIG_SOLVE_END_TO_END(fast_ctx)
+        else:
+            primary_out = _ORIG_SOLVE_END_TO_END(target_ctx)
+        if primary_out.result in (z3.sat, z3.unsat):
+            return primary_out
+
+        if isinstance(base_cmd, (list, tuple)) and "--force-logic=ALL" not in base_cmd:
+            all_timeout = min(5.0, full_timeout) if full_timeout > 0 else 5.0
+            all_ctx = dataclasses.replace(
+                target_ctx,
+                args=_AltSolverArgsProxy(
+                    target_ctx.args,
+                    "cvc5-int",
+                    [*base_cmd, "--force-logic=ALL"],
+                    timeout_sec=all_timeout,
+                ),
+            )
+            all_out = halmos_solve.solve_low_level(all_ctx)
+            if all_out.result in (z3.sat, z3.unsat):
+                return all_out
+
+        yices_fast_timeout = min(10.0, full_timeout) if full_timeout > 0 else 10.0
+        yices_out = _solve_with_alt_solver(target_ctx, "yices", timeout_sec=yices_fast_timeout)
+        if yices_out.result in (z3.sat, z3.unsat):
+            return yices_out
+
+        if full_timeout > 10.0:
+            full_out = _ORIG_SOLVE_END_TO_END(target_ctx)
+            if full_out.result in (z3.sat, z3.unsat):
+                return full_out
+            yices_full = _solve_with_alt_solver(target_ctx, "yices")
+            if yices_full.result in (z3.sat, z3.unsat):
+                return yices_full
+            return full_out
         return primary_out
     return _ORIG_SOLVE_END_TO_END(ctx)
 

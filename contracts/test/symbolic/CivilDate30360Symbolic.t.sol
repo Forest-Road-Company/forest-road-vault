@@ -13,11 +13,15 @@ contract CivilDate30360Symbolic is Test {
     // 1970-01-01 (day 0) through 2200-12-31 (day 84,370).
     uint64 private constant MAX_DAY = 84_370;
     // Key Gregorian anchor days:
+    uint64 private constant DAY_2023_02_28 = 19_416; // Non-leap Feb EOM
     uint64 private constant DAY_2024_01_31 = 19_753; // Leap year Jan 31 (rolls to Feb 29)
     uint64 private constant DAY_2024_02_29 = 19_782; // Leap Feb EOM (+1 excess on 1d step)
     uint64 private constant DAY_2025_01_30 = 20_118; // 31-day month day 30 (zero-nominal window to Jan 31)
     uint64 private constant DAY_2025_02_28 = 20_147; // Non-leap Feb EOM (+2 excess on 1d step)
     uint64 private constant DAY_2025_03_01 = 20_148; // First day after non-leap Feb 28
+    uint64 private constant DAY_2026_02_28 = 20_512; // Non-leap Feb EOM
+    uint64 private constant DAY_2027_02_28 = 20_877; // Non-leap Feb EOM
+    uint64 private constant DAY_2028_02_29 = 21_243; // Leap Feb EOM
 
     /// @notice daysFromCivil(civilFromDays(z)) == z and valid calendar date bounds for all days 1970..2200.
     function check_civilDays_bijection_from_day(uint32 z) public pure {
@@ -90,6 +94,34 @@ contract CivilDate30360Symbolic is Test {
         }
     }
 
+    function _febEomDay(uint8 idx) private pure returns (uint64) {
+        if (idx == 0) return DAY_2023_02_28;
+        if (idx == 1) return DAY_2024_02_29;
+        if (idx == 2) return DAY_2025_02_28;
+        if (idx == 3) return DAY_2026_02_28;
+        if (idx == 4) return DAY_2027_02_28;
+        return DAY_2028_02_29;
+    }
+
+    /// @notice NASD US 30/360 both-ends-February EOM rule (`if (eom1 && eom2) d2 = 30`):
+    ///         every multi-year Feb EOM -> Feb EOM pair across 2023..2028 (covering all 4 leap/non-leap
+    ///         combinations: NL->L, NL->NL, L->NL, L->L) yields exact `360 * (endIdx - startIdx)` days.
+    function check_us30360Days_bothEndsFeb_eom_rule(uint8 startIdx, uint8 endIdx) public pure {
+        vm.assume(startIdx <= 4);
+        vm.assume(endIdx > startIdx && endIdx <= 5);
+
+        uint64 startDay = _febEomDay(startIdx);
+        uint64 endDay = _febEomDay(endIdx);
+
+        (uint256 y1, uint256 m1, uint256 d1) = CivilDate30360.civilFromDays(startDay);
+        (uint256 y2, uint256 m2, uint256 d2) = CivilDate30360.civilFromDays(endDay);
+        assert(CivilDate30360.isEndOfFeb(y1, m1, d1));
+        assert(CivilDate30360.isEndOfFeb(y2, m2, d2));
+
+        uint256 nominal = CivilDate30360.us30360Days(startDay, endDay);
+        assert(nominal == 360 * uint256(endIdx - startIdx));
+    }
+
     /// @notice Inside the unique Jan 30 -> Jan 31 zero-nominal window of a 31-day month,
     ///         isZeroNominalWindow is true and us30360Seconds returns exact 0 across all sub-day
     ///         offset combinations (including morning-to-evening pairs and the exact Jan 31 00:00:00 boundary).
@@ -138,7 +170,7 @@ contract CivilDate30360Symbolic is Test {
         uint64 e = uint64(DAY_2025_03_01 * 86_400) + endRem;
 
         uint64 nom = CivilDate30360.us30360Seconds(s, e);
-        assert(uint256(nom) <= uint256(e - s) + 2 days);
+        assert(uint256(nom) + uint256(s) <= uint256(e) + 2 days);
         if (!afternoonStart && !noonEnd && startRemLow == 0) {
             assert(nom == 4 days);
         }
@@ -214,6 +246,120 @@ contract CivilDate30360Symbolic is Test {
         if (maturityOffset == 0) {
             assert(next == 0);
         }
+    }
+
+    /// @notice O(1) CivilDate30360.advanceDate for non-monthly intervals (`interval % 30 days != 0`:
+    ///         1d, 7d, 14d, 45d, and 92d Renewables cadence) returns `due` when `at < due`, `0` when no
+    ///         remaining step fits `<= maturity`, and otherwise the exact minimal multiple
+    ///         `due + k * interval > at` across arbitrary symbolic step counts `k`.
+    function check_advanceDate_nonMonthly_exact(
+        uint8 cadenceSel,
+        uint32 elapsed,
+        uint32 maturityExtra,
+        bool beforeDue,
+        bool pastMaturity
+    ) public pure {
+        vm.assume(cadenceSel <= 4);
+        uint64 interval;
+        if (cadenceSel == 0) interval = 1 days;
+        else if (cadenceSel == 1) interval = 7 days;
+        else if (cadenceSel == 2) interval = 14 days;
+        else if (cadenceSel == 3) interval = 45 days;
+        else interval = 92 days;
+
+        uint64 due = (DAY_2025_01_30 + 1) * 86_400 + 43_200;
+        if (beforeDue) {
+            vm.assume(elapsed <= 30 days);
+            uint64 at = due - 1 - uint64(elapsed);
+            uint64 maturity = due + uint64(maturityExtra);
+            assert(CivilDate30360.advanceDate(due, interval, maturity, at, 31) == due);
+        } else if (pastMaturity) {
+            uint64 maturity = due + uint64(elapsed);
+            uint64 at = maturity + uint64(maturityExtra);
+            assert(CivilDate30360.advanceDate(due, interval, maturity, at, 31) == 0);
+        } else {
+            uint64 at = due + uint64(elapsed);
+            uint256 steps = uint256(elapsed) / uint256(interval) + 1;
+            uint64 expected = due + uint64(steps * uint256(interval));
+            uint64 maturity = expected + uint64(maturityExtra);
+            uint64 got = CivilDate30360.advanceDate(due, interval, maturity, at, 31);
+            assert(got == expected);
+            assert(got > at);
+            assert(got - interval <= at);
+            assert((got - due) % interval == 0);
+        }
+    }
+
+    struct AdvanceCase {
+        uint64 due;
+        uint64 interval;
+        uint64 farMaturity;
+        uint64 prevStep;
+        uint64 expected;
+        uint64 at;
+        bool exceedsMaturity;
+    }
+
+    function _nthNextDate(uint64 due, uint64 interval, uint64 farMaturity, uint8 n)
+        private
+        pure
+        returns (uint64 prev, uint64 cur)
+    {
+        cur = due;
+        if (n >= 1) {
+            prev = cur;
+            cur = CivilDate30360.nextDate(cur, interval, farMaturity, 31);
+        }
+        if (n >= 2) {
+            prev = cur;
+            cur = CivilDate30360.nextDate(cur, interval, farMaturity, 31);
+        }
+        if (n >= 3) {
+            prev = cur;
+            cur = CivilDate30360.nextDate(cur, interval, farMaturity, 31);
+        }
+        if (n >= 4) {
+            prev = cur;
+            cur = CivilDate30360.nextDate(cur, interval, farMaturity, 31);
+        }
+    }
+
+    /// @notice O(1) CivilDate30360.advanceDate matches exact iterative nextDate stepping across
+    ///         monthly (30d, leap/non-leap Jan 31 -> Feb 28/29 -> Mar 31 -> Apr 30 -> May 31) and
+    ///         quarterly (90d EOM) schedules for steps k in [0..4], including all 86,400 UTC seconds
+    ///         on period-start, mid-period, and period-end rollover days plus maturity cutoffs.
+    function check_advanceDate_calendarMonth_eom_matches_nextDate(
+        uint8 stepIdx,
+        uint8 dayCase,
+        uint16 secLow,
+        uint8 flags
+    ) public pure {
+        vm.assume(stepIdx <= 4);
+        vm.assume(dayCase <= 2);
+        vm.assume(flags < 16);
+
+        AdvanceCase memory c;
+        c.due = (((flags / 2) % 2) != 0 ? DAY_2024_01_31 : (DAY_2025_01_30 + 1)) * 86_400 + 43_200;
+        c.interval = ((flags / 4) % 2) != 0 ? 90 days : 30 days;
+        c.farMaturity = c.due + 1_200 days;
+        c.exceedsMaturity = ((flags / 8) % 2) != 0;
+        (c.prevStep, c.expected) = _nthNextDate(c.due, c.interval, c.farMaturity, stepIdx);
+
+        uint64 subSec = ((flags % 2) != 0 ? 20_864 : 0) + uint64(secLow);
+        if (stepIdx == 0) {
+            vm.assume(!c.exceedsMaturity);
+            c.at = (c.due / 86_400 - (dayCase == 0 ? 1 : 0)) * 86_400 + subSec;
+            vm.assume(c.at < c.due);
+        } else {
+            uint64 targetDay =
+                dayCase == 0 ? c.prevStep / 86_400 : (dayCase == 1 ? c.prevStep / 86_400 + 15 : c.expected / 86_400);
+            c.at = targetDay * 86_400 + subSec;
+            vm.assume(c.at >= c.prevStep && c.at < c.expected);
+        }
+
+        uint64 maturity = c.exceedsMaturity ? (c.expected - 1) : c.farMaturity;
+        uint64 got = CivilDate30360.advanceDate(c.due, c.interval, maturity, c.at, 31);
+        assert(got == (c.exceedsMaturity ? 0 : c.expected));
     }
 
     /// @notice Uncapped planThirty360 over a real 31-day / 30-nominal-day month preserves exact segment bounds
@@ -303,6 +449,10 @@ contract CivilDate30360Symbolic is Test {
         check_us30360Days_feb_two_day_excess_backward(30);
         check_us30360Days_jan30_zero_window_and_bound(1);
         check_us30360Days_jan30_zero_window_and_bound(35);
+        check_us30360Days_bothEndsFeb_eom_rule(0, 1);
+        check_us30360Days_bothEndsFeb_eom_rule(0, 2);
+        check_us30360Days_bothEndsFeb_eom_rule(1, 2);
+        check_us30360Days_bothEndsFeb_eom_rule(1, 5);
         check_us30360Seconds_jan30_zero_nominal(3600, 7200, false, false, false);
         check_us30360Seconds_jan30_zero_nominal(3600, 60_000, false, true, false);
         check_us30360Seconds_jan30_zero_nominal(3600, 0, false, false, true);
@@ -316,6 +466,15 @@ contract CivilDate30360Symbolic is Test {
         check_nextDate_schedule_cadences_and_non_monthly(1, 3600, 365 days, false);
         check_nextDate_schedule_cadences_and_non_monthly(2, 3600, 400 days, true);
         check_nextDate_schedule_cadences_and_non_monthly(3, 3600, 365 days, false);
+        check_advanceDate_nonMonthly_exact(1, 20 days, 30 days, false, false);
+        check_advanceDate_nonMonthly_exact(4, 200 days, 30 days, false, false);
+        check_advanceDate_nonMonthly_exact(1, 2 days, 30 days, true, false);
+        check_advanceDate_nonMonthly_exact(1, 20 days, 1 days, false, true);
+        check_advanceDate_calendarMonth_eom_matches_nextDate(0, 0, 1000, 0);
+        check_advanceDate_calendarMonth_eom_matches_nextDate(1, 0, 50_000, 2);
+        check_advanceDate_calendarMonth_eom_matches_nextDate(2, 2, 10_000, 2);
+        check_advanceDate_calendarMonth_eom_matches_nextDate(3, 1, 1000, 5);
+        check_advanceDate_calendarMonth_eom_matches_nextDate(2, 1, 1000, 8);
         check_planThirty360_uncapped_real_month(5 days);
         check_planThirty360_binary_search_capHit(1e6, 2);
         check_planThirty360_binary_search_capHit(100e6, 2);

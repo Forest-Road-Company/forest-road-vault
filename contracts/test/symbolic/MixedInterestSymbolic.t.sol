@@ -5,13 +5,64 @@ import {Test} from "forge-std/Test.sol";
 import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib.sol";
 import {WaterfallAccrualLib} from "../../src/libraries/WaterfallAccrualLib.sol";
 import {AccrualMath} from "../../src/libraries/AccrualMath.sol";
+import {ClaimBridge} from "../../src/ClaimBridge.sol";
 import {WaterfallEngine} from "../../src/WaterfallEngine.sol";
+import {ICollateralRegistry} from "../../src/interfaces/ICollateralRegistry.sol";
 import {IReserveManager} from "../../src/interfaces/IReserveManager.sol";
+import {IWaterfallEngine} from "../../src/interfaces/IWaterfallEngine.sol";
 
-/// @dev Minimal reserve mock returning USDC scale (`1e12`) for `WaterfallAccrualLib.pendingLegacyPik`.
+/// @dev Minimal reserve mock returning USDC scale (`1e12`) and deployed principal for `WaterfallAccrualLib`.
 contract SymbolicLegacyReserve {
+    uint256 public deployed;
+
+    function setDeployed(uint256 amount) external {
+        deployed = amount;
+    }
+
+    function deployedTo(uint256) external view returns (uint256) {
+        return deployed;
+    }
+
     function normalizeUSDC(uint256 units) external pure returns (uint256) {
         return units * 1e12;
+    }
+}
+
+/// @dev Minimal ClaimBridge mock returning a configurable performing Actual/360 PIK facility.
+contract SymbolicLegacyBridge {
+    uint16 public liveRateBps;
+    uint64 public liveInterval;
+    uint64 public maturity;
+
+    function configure(uint16 rateBps_, uint64 interval_, uint64 maturity_) external {
+        liveRateBps = rateBps_;
+        liveInterval = interval_;
+        maturity = maturity_;
+    }
+
+    function facility(uint256) external view returns (ClaimBridge.Facility memory f) {
+        f.classId = 1;
+        f.borrowerId = bytes32(uint256(1));
+        f.stateId = bytes32(uint256(2));
+        f.principal = 1_000_000e18;
+        f.ltvBps = 7_500;
+        f.interestRateBps = liveRateBps;
+        f.maturity = maturity;
+        f.fundingRecipient = address(0xB0B);
+        f.paymentInterval = liveInterval;
+        f.nextPaymentDue = maturity;
+        f.rateType = ClaimBridge.RateType.Fixed;
+        f.dayCountConvention = ClaimBridge.DayCountConvention.Actual360;
+        f.state = ClaimBridge.LoanState.Active;
+        f.pik = true;
+    }
+}
+
+/// @dev Minimal CollateralRegistry mock returning a Receivable class.
+contract SymbolicLegacyRegistry {
+    function classParams(uint256) external pure returns (ICollateralRegistry.ClassParams memory p) {
+        p.model = ICollateralRegistry.CollateralModel.Receivable;
+        p.active = true;
     }
 }
 
@@ -29,12 +80,22 @@ contract MixedInterestSymbolic is Test {
 
     WaterfallEngine.WaterfallStorage private waterfallStorage;
     SymbolicLegacyReserve private legacyReserve;
+    SymbolicLegacyBridge private legacyBridge;
+    SymbolicLegacyRegistry private legacyRegistry;
     SymbolicAccrualReserveCaller private accrualCaller;
 
     function setUp() public {
         legacyReserve = new SymbolicLegacyReserve();
+        legacyBridge = new SymbolicLegacyBridge();
+        legacyRegistry = new SymbolicLegacyRegistry();
         accrualCaller = new SymbolicAccrualReserveCaller();
         waterfallStorage.reserves = IReserveManager(address(legacyReserve));
+        waterfallStorage.bridge = ClaimBridge(address(legacyBridge));
+        waterfallStorage.registry = ICollateralRegistry(address(legacyRegistry));
+    }
+
+    function invokePlanLegacyPik(uint256 tokenId) external view returns (WaterfallEngine.PikPlan memory) {
+        return WaterfallAccrualLib.planLegacyPik(waterfallStorage, tokenId);
     }
 
     function _bridge() private pure returns (BridgeMixedInterestLib.BridgeStorage storage b) {
@@ -250,6 +311,123 @@ contract MixedInterestSymbolic is Test {
         }
     }
 
+    uint64 private constant LEGACY_LAST_AT = 1_750_000_000;
+    uint64 private constant LEGACY_FROZEN_INTERVAL = 30 days;
+    uint64 private constant LEGACY_LIVE_INTERVAL = 90 days;
+    uint64 private constant LEGACY_DUE_AT = LEGACY_LAST_AT + LEGACY_FROZEN_INTERVAL;
+    uint64 private constant LEGACY_MATURITY = LEGACY_LAST_AT + 365 days;
+
+    /// @notice planLegacyPik floors earnedInterest to the 1e12 USDC grid, enforces exposure capacity,
+    ///         and adopts live rate/interval and balanceAfter ONLY when caughtUp (`dueAt + interval > block.timestamp`);
+    ///         during backlog it preserves frozen rate/interval and steps `nextBasis = cur.basis + plan.amount`.
+    function check_waterfallAccrual_planLegacyPik_grid_and_catchup(
+        uint96 basis,
+        bool highFrozenRate,
+        uint16 liveRateBps,
+        uint32 postDueElapsed,
+        uint96 outstandingExtra
+    ) public {
+        uint16 frozenRateBps = highFrozenRate ? 1_800 : 1_000;
+
+        vm.assume(liveRateBps >= 1 && liveRateBps <= 5_000);
+        vm.assume(postDueElapsed <= 90 days);
+
+        uint256 exactInterest = AccrualMath.earnedInterest(basis, frozenRateBps, LEGACY_FROZEN_INTERVAL, 360 days);
+        vm.assume(exactInterest >= 1e12);
+
+        uint256 outstanding = uint256(basis) + uint256(outstandingExtra);
+        legacyReserve.setDeployed(outstanding);
+        legacyBridge.configure(liveRateBps, LEGACY_LIVE_INTERVAL, LEGACY_MATURITY);
+
+        waterfallStorage.pikCursor[1] = WaterfallEngine.PikCursor({
+            lastAt: LEGACY_LAST_AT,
+            fundedAt: LEGACY_LAST_AT,
+            interval: LEGACY_FROZEN_INTERVAL,
+            rateBps: frozenRateBps,
+            basis: basis
+        });
+
+        uint64 nowTs = LEGACY_DUE_AT + uint64(postDueElapsed);
+        vm.warp(nowTs);
+
+        WaterfallEngine.PikPlan memory plan = WaterfallAccrualLib.planLegacyPik(waterfallStorage, 1);
+
+        // 1. Exact USDC-grid floor: positive multiple of 1e12, bounded above by exactInterest within < 1e12.
+        assert(plan.dueAt == LEGACY_DUE_AT);
+        assert(plan.amount > 0);
+        assert(plan.amount % 1e12 == 0);
+        assert(plan.amount <= exactInterest);
+        assert(exactInterest < plan.amount + 1e12);
+        assert(plan.balanceAfter == outstanding + plan.amount);
+        assert(plan.balanceAfter <= type(uint176).max);
+        assert(plan.periodRateBps == frozenRateBps);
+
+        // 2. Backlog catch-up rule: adopt live terms and balanceAfter ONLY once backlog is settled.
+        if (uint256(LEGACY_DUE_AT) + uint256(LEGACY_FROZEN_INTERVAL) > uint256(nowTs)) {
+            assert(plan.nextBasis == plan.balanceAfter);
+            assert(plan.nextRateBps == liveRateBps);
+            assert(plan.nextInterval == LEGACY_LIVE_INTERVAL);
+            assert(plan.interval == LEGACY_LIVE_INTERVAL);
+        } else {
+            assert(plan.nextBasis == uint256(basis) + plan.amount);
+            assert(plan.nextRateBps == frozenRateBps);
+            assert(plan.nextInterval == LEGACY_FROZEN_INTERVAL);
+            assert(plan.interval == LEGACY_FROZEN_INTERVAL);
+        }
+    }
+
+    /// @notice planLegacyPik reverts with Waterfall_PikBelowScaleGrid when earnedInterest < 1e12,
+    ///         and reverts with Waterfall_PikExposureCapacity when outstanding + amount exceeds uint176 max.
+    function check_waterfallAccrual_planLegacyPik_reverts_belowGrid_and_overCapacity(
+        uint64 smallBasis,
+        bool highRate,
+        uint64 capacityOverflow,
+        bool testCapacity
+    ) public {
+        uint16 rateBps = highRate ? 1_800 : 1_200;
+        legacyBridge.configure(rateBps, LEGACY_FROZEN_INTERVAL, LEGACY_MATURITY);
+        vm.warp(LEGACY_DUE_AT);
+
+        if (!testCapacity) {
+            uint256 exact = AccrualMath.earnedInterest(smallBasis, rateBps, LEGACY_FROZEN_INTERVAL, 360 days);
+            vm.assume(exact < 1e12);
+            legacyReserve.setDeployed(1_000e18);
+            waterfallStorage.pikCursor[1] = WaterfallEngine.PikCursor({
+                lastAt: LEGACY_LAST_AT,
+                fundedAt: LEGACY_LAST_AT,
+                interval: LEGACY_FROZEN_INTERVAL,
+                rateBps: rateBps,
+                basis: smallBasis
+            });
+            try this.invokePlanLegacyPik(1) returns (WaterfallEngine.PikPlan memory) {
+                assert(false);
+            } catch (bytes memory err) {
+                assert(err.length >= 4);
+                assert(bytes4(err) == IWaterfallEngine.Waterfall_PikBelowScaleGrid.selector);
+            }
+        } else {
+            uint176 largeBasis = 1_000_000e18;
+            uint256 exact = AccrualMath.earnedInterest(largeBasis, rateBps, LEGACY_FROZEN_INTERVAL, 360 days);
+            uint256 amt = (exact / 1e12) * 1e12;
+            vm.assume(capacityOverflow >= 1);
+            // Tests the exact 1-wei uint176.max capacity boundary: `outstanding <= type(uint176).max - amt + capacityOverflow`.
+            legacyReserve.setDeployed(uint256(type(uint176).max) - amt + uint256(capacityOverflow));
+            waterfallStorage.pikCursor[1] = WaterfallEngine.PikCursor({
+                lastAt: LEGACY_LAST_AT,
+                fundedAt: LEGACY_LAST_AT,
+                interval: LEGACY_FROZEN_INTERVAL,
+                rateBps: rateBps,
+                basis: largeBasis
+            });
+            try this.invokePlanLegacyPik(1) returns (WaterfallEngine.PikPlan memory) {
+                assert(false);
+            } catch (bytes memory err) {
+                assert(err.length >= 4);
+                assert(bytes4(err) == IWaterfallEngine.Waterfall_PikExposureCapacity.selector);
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Non-vacuity witness tests (executed by ordinary `forge test`)
     // -------------------------------------------------------------------------
@@ -264,6 +442,10 @@ contract MixedInterestSymbolic is Test {
         check_waterfallAccrual_pendingLegacyPik_bounds(
             1_000_000e18, 1200, 1_750_000_000, 30 days, 1_753_000_000, 1_780_000_000
         );
+        check_waterfallAccrual_planLegacyPik_grid_and_catchup(1_000_000e18, false, 1500, 1 days, 50_000e18);
+        check_waterfallAccrual_planLegacyPik_grid_and_catchup(1_000_000e18, true, 1500, 45 days, 50_000e18);
+        check_waterfallAccrual_planLegacyPik_reverts_belowGrid_and_overCapacity(100, false, 1, false);
+        check_waterfallAccrual_planLegacyPik_reverts_belowGrid_and_overCapacity(100, true, 1, true);
     }
 
     function test_witness_clearPreparedOrigination_nonVacuous() public {
