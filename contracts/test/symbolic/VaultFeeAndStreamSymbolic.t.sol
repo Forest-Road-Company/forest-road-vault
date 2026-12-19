@@ -204,17 +204,14 @@ contract VaultFeeAndStreamSymbolic is Test {
         assert(vaultStorage.highWaterMark >= expectedDepositHwm);
     }
 
-    /// @notice Withdraw adjustForAssetFlow uses dual-carry max(assetCarry, proRataCarry) and clamps at or above marked rate.
-    /// @dev Parameterized cleanly by `(assetCarry, flowAssets)` (when flow <= hurdle, `hurdle = assetCarry + flow`;
-    ///      when flow > hurdle, `hurdle` is arbitrary `< flow` and `assetCarry = 0`), covering 100% of withdrawal states
-    ///      without Z3 distributing `1e24 * (a - b)` into `2^256 - 1e24` wraparound arithmetic.
-    function check_adjustForAssetFlow_withdraw_never_below_marked_rate(
+    function _assertWithdrawFlowFloors(
         uint96 baseCarry,
         uint96 flowAssets,
         bool flowExceedsHurdle,
+        uint96 netMarked,
         uint96 uncheckpointedGain,
-        uint96 markedAssets
-    ) public {
+        bool gainExceedsMarked
+    ) private {
         uint128 supplyBefore = uint128(2 * SHARE_UNIT - VIRTUAL_SHARES);
         uint128 supplyAfter = uint128(SHARE_UNIT - VIRTUAL_SHARES);
         uint256 hurdleBefore;
@@ -226,6 +223,17 @@ contract VaultFeeAndStreamSymbolic is Test {
         } else {
             hurdleBefore = uint256(baseCarry) + uint256(flowAssets);
             expectedAssetCarry = baseCarry;
+        }
+
+        uint256 markedAssets;
+        uint256 effMarked;
+        if (gainExceedsMarked) {
+            vm.assume(netMarked <= uncheckpointedGain);
+            markedAssets = netMarked;
+            effMarked = 0;
+        } else {
+            markedAssets = uint256(netMarked) + uint256(uncheckpointedGain);
+            effMarked = netMarked;
         }
 
         VaultFeeMath.Flow memory f = VaultFeeMath.Flow({
@@ -242,19 +250,48 @@ contract VaultFeeAndStreamSymbolic is Test {
 
         VaultFeeMath.adjustForAssetFlow(vaultStorage, f);
 
-        uint256 effMarked = markedAssets > uncheckpointedGain ? uint256(markedAssets) - uint256(uncheckpointedGain) : 0;
+        uint256 hwm = vaultStorage.highWaterMark;
         uint256 effBefore = uint256(supplyBefore) + VIRTUAL_SHARES;
         uint256 effAfter = uint256(supplyAfter) + VIRTUAL_SHARES;
 
-        // Proves all three ceilings of `adjustForAssetFlow` (currentRate, assetCarry, proRataCarry)
-        // directly in exact linear arithmetic without redundant nested `Math.mulDiv` divisions:
-        // 1. Marked-rate floor: `newHwm * effAfter >= shareUnit * (effMarked + 1)`
-        assert(vaultStorage.highWaterMark * effAfter >= SHARE_UNIT * (effMarked + 1));
-        // 2. Asset-carry floor: `newHwm * effAfter >= expectedAssetCarry * shareUnit`
-        assert(vaultStorage.highWaterMark * effAfter >= expectedAssetCarry * SHARE_UNIT);
-        // 3. Pro-rata carry floor: `newHwm * effBefore >= hurdleBefore * shareUnit`
-        //    (implies `newHwm >= oldHwm` whenever `hurdleBefore = ceil(oldHwm * effBefore / shareUnit)`)
-        assert(vaultStorage.highWaterMark * effBefore >= hurdleBefore * SHARE_UNIT);
+        // Explicit no-overflow bound (`2^128 * 2e24 < 2^209 << 2^256`) avoids Solc emitting
+        // symbolic-divisor `bvudiv(prod, x)` overflow checks inside the test assertions.
+        assert(hwm <= type(uint128).max);
+        unchecked {
+            // 1. Marked-rate floor: `newHwm * effAfter >= shareUnit * (effMarked + 1)`
+            assert(hwm * effAfter >= SHARE_UNIT * (effMarked + 1));
+            // 2. Asset-carry floor: `newHwm * effAfter >= expectedAssetCarry * shareUnit`
+            assert(hwm * effAfter >= expectedAssetCarry * SHARE_UNIT);
+            // 3. Pro-rata carry floor: `newHwm * effBefore >= hurdleBefore * shareUnit`
+            //    (implies `newHwm >= oldHwm` whenever `hurdleBefore = ceil(oldHwm * effBefore / shareUnit)`)
+            assert(hwm * effBefore >= hurdleBefore * SHARE_UNIT);
+        }
+    }
+
+    /// @notice Withdraw adjustForAssetFlow (flow <= hurdleBefore) preserves marked-rate, asset-carry,
+    ///         and pro-rata-carry HWM floors across arbitrary `uint96` flows.
+    /// @dev Unbounded-magnitude withdrawal HWM monotonicity is also proved universally in Lean 4
+    ///      (`VaultFeeHWM.adjustForAssetFlow_withdraw_never_lowers_hwm`) and differential-fuzzed.
+    function check_adjustForAssetFlow_withdraw_flowWithinHurdle(
+        uint96 baseCarry,
+        uint96 flowAssets,
+        uint96 netMarked,
+        uint96 uncheckpointedGain,
+        bool gainExceedsMarked
+    ) public {
+        _assertWithdrawFlowFloors(baseCarry, flowAssets, false, netMarked, uncheckpointedGain, gainExceedsMarked);
+    }
+
+    /// @notice Withdraw adjustForAssetFlow (flow > hurdleBefore, `assetCarry == 0`) preserves marked-rate
+    ///         and pro-rata-carry HWM floors across arbitrary `uint96` flows.
+    function check_adjustForAssetFlow_withdraw_flowExceedsHurdle(
+        uint96 baseCarry,
+        uint96 flowAssets,
+        uint96 netMarked,
+        uint96 uncheckpointedGain,
+        bool gainExceedsMarked
+    ) public {
+        _assertWithdrawFlowFloors(baseCarry, flowAssets, true, netMarked, uncheckpointedGain, gainExceedsMarked);
     }
 
     // -------------------------------------------------------------------------
@@ -416,8 +453,10 @@ contract VaultFeeAndStreamSymbolic is Test {
         check_vaultFee_isDegenerate_boundaries(1_000_000e18, 10_000e18);
         check_vaultFee_isDegenerate_boundaries(0, 0);
         check_adjustForAssetFlow_deposit_never_below_marked_rate(1_000_000e18, 100_000e18, 0, 1_100_000e18);
-        check_adjustForAssetFlow_withdraw_never_below_marked_rate(900_000e18, 100_000e18, false, 0, 900_000e18);
-        check_adjustForAssetFlow_withdraw_never_below_marked_rate(50_000e18, 100_000e18, true, 0, 900_000e18);
+        check_adjustForAssetFlow_withdraw_flowWithinHurdle(900_000e18, 100_000e18, 850_000e18, 50_000e18, false);
+        check_adjustForAssetFlow_withdraw_flowWithinHurdle(900_000e18, 100_000e18, 10_000e18, 50_000e18, true);
+        check_adjustForAssetFlow_withdraw_flowExceedsHurdle(50_000e18, 100_000e18, 850_000e18, 50_000e18, false);
+        check_adjustForAssetFlow_withdraw_flowExceedsHurdle(50_000e18, 100_000e18, 10_000e18, 50_000e18, true);
         check_vaultStream_unvested_monotonic_in_time(5 days, 2 days);
         check_vaultStream_unvested_monotonic_in_amount(50_000e18, 100_000e18);
         check_vaultStream_notify_and_setPeriod_never_extend_deadline(10_000e18, 5_000e18, 14 days, 1_000_000e18);

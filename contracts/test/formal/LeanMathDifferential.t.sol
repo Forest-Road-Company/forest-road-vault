@@ -1107,4 +1107,115 @@ contract LeanMathDifferential is Test {
 
         _assertRetireOutcome(u, st, f.fullExit);
     }
+
+    /// @notice Deterministic regression pinning NASD US 30/360 both-ends-February EOM rule
+    ///         (`if (eom1 && eom2) d2 = 30`, CivilDate30360.sol:153) against both live Solidity
+    ///         and the Lean transcription across leap and non-leap February end dates.
+    function test_lean_civilDate30360_bothEndsFeb_eom_regression() public pure {
+        uint64 feb28_2023 = uint64(CivilDate30360.daysFromCivil(2023, 2, 28));
+        uint64 feb29_2024 = uint64(CivilDate30360.daysFromCivil(2024, 2, 29));
+        uint64 feb28_2025 = uint64(CivilDate30360.daysFromCivil(2025, 2, 28));
+        uint64 feb29_2028 = uint64(CivilDate30360.daysFromCivil(2028, 2, 29));
+
+        assertEq(CivilDate30360.us30360Seconds(feb28_2023 * 86_400, feb29_2024 * 86_400), 360 days);
+        assertEq(_leanUs30360Days(2023, 2, 28, 2024, 2, 29), 360);
+
+        assertEq(CivilDate30360.us30360Seconds(feb28_2023 * 86_400, feb28_2025 * 86_400), 720 days);
+        assertEq(_leanUs30360Days(2023, 2, 28, 2025, 2, 28), 720);
+
+        assertEq(CivilDate30360.us30360Seconds(feb29_2024 * 86_400, feb28_2025 * 86_400), 360 days);
+        assertEq(_leanUs30360Days(2024, 2, 29, 2025, 2, 28), 360);
+
+        assertEq(CivilDate30360.us30360Seconds(feb29_2024 * 86_400, feb29_2028 * 86_400), 1440 days);
+        assertEq(_leanUs30360Days(2024, 2, 29, 2028, 2, 29), 1440);
+    }
+
+    struct AdvanceFuzzInput {
+        uint32 dueDayRaw;
+        uint32 dueSecRaw;
+        uint8 cadenceSel;
+        uint8 anchorRaw;
+        uint8 targetStepsRaw;
+        uint32 subStepRaw;
+        uint8 maturityMode;
+    }
+
+    function _cadenceInterval(uint8 sel) private pure returns (uint64) {
+        uint8 c = sel % 6;
+        if (c == 0) return 30 days;
+        if (c == 1) return 90 days;
+        if (c == 2) return 180 days;
+        if (c == 3) return 360 days;
+        if (c == 4) return 7 days;
+        return 45 days;
+    }
+
+    function _iterateNextDate(uint64 due, uint64 interval, uint8 anchor, uint8 targetSteps)
+        private
+        pure
+        returns (uint64 prev, uint64 cur)
+    {
+        uint64 farMaturity = due + 10_000 days;
+        cur = due;
+        prev = due;
+        for (uint8 i = 0; i < targetSteps; ++i) {
+            prev = cur;
+            cur = CivilDate30360.nextDate(cur, interval, farMaturity, anchor);
+            if (cur == 0) return (prev, 0);
+        }
+    }
+
+    /// @notice Fuzz equivalence proving O(1) CivilDate30360.advanceDate matches iterative nextDate
+    ///         across arbitrary start dates (1970..2150), monthly/quarterly/semi-annual/annual/non-monthly
+    ///         cadences, anchors, step counts (0..24), and maturity cutoffs (M-3).
+    function testFuzz_lean_civilDate30360_advanceDate_matches_iterative_nextDate(AdvanceFuzzInput memory f)
+        public
+        pure
+    {
+        uint64 due = uint64(bound(f.dueDayRaw, 0, 65_000)) * 86_400 + uint64(bound(f.dueSecRaw, 0, 86_399));
+        uint64 interval = _cadenceInterval(f.cadenceSel);
+        uint8 anchor = uint8(bound(f.anchorRaw, 1, 31));
+        if (due == 0) {
+            // `due == 0` is CivilDate30360.advanceDate's explicit no-due-date sentinel (CivilDate30360.sol:127).
+            assertEq(CivilDate30360.advanceDate(0, interval, type(uint64).max, 0, anchor), 0);
+            return;
+        }
+        uint8 targetSteps = uint8(bound(f.targetStepsRaw, 0, 24));
+        (uint64 prev, uint64 cur) = _iterateNextDate(due, interval, anchor, targetSteps);
+        if (cur == 0) return;
+
+        uint64 at;
+        if (targetSteps == 0) {
+            uint64 back = uint64(bound(f.subStepRaw, 1, 30 days));
+            if (back > due) back = due;
+            if (back == 0) return;
+            at = due - back;
+        } else {
+            at = prev + uint64(bound(f.subStepRaw, 0, cur - prev - 1));
+        }
+
+        bool exceeds = (f.maturityMode % 3 == 0) && (targetSteps > 0);
+        uint64 maturity = exceeds ? cur - 1 : cur + uint64(f.maturityMode % 5) * 1 days;
+        assertEq(
+            CivilDate30360.advanceDate(due, interval, maturity, at, anchor),
+            exceeds ? 0 : cur,
+            "advanceDate diverged from iterative nextDate"
+        );
+    }
+
+    /// @notice Verifies AccrualMath.earnedInterest reverts with AccrualMath_BasisTooLarge above
+    ///         the on-chain `type(uint256).max / BPS` guard (L-1 boundary check).
+    function test_accrualMath_earnedInterest_overflowGuard_reverts() public {
+        uint256 overflowBasis = type(uint256).max / 10_000 + 1;
+        vm.expectRevert(abi.encodeWithSelector(AccrualMath.AccrualMath_BasisTooLarge.selector, overflowBasis));
+        this.callEarnedInterest(overflowBasis, 1000, 30 days, 360 days);
+    }
+
+    function callEarnedInterest(uint256 basis, uint16 rateBps, uint64 elapsed, uint64 yearSeconds)
+        external
+        pure
+        returns (uint256)
+    {
+        return AccrualMath.earnedInterest(basis, rateBps, elapsed, yearSeconds);
+    }
 }

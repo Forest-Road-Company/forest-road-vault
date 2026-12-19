@@ -59,14 +59,18 @@ findings, public executive summaries (Markdown & PDF), and current dispositions,
   Proof Suite: Halmos `0.3.3` + Lean `4.14.0`):** [`docs/formal-methods-amenability.md`](docs/formal-methods-amenability.md)
   ([Audit Register report](https://forestroadvault.com/docs/audit/2026-12-18-formal-math-verification))
   - **`0` mathematical bugs or counterexamples** across unmodified live Ethereum V2 core accounting
-  libraries and `YieldNetworkVaultMath v5.0` (`PR #195`, `30ead8da`, `0` changes to `contracts/src/`):
-  `62/62` Halmos `0.3.3` real-bytecode symbolic properties across 9 suites (`2,813` paths, `0`
-  bounded loops, `14/14` non-vacuity witnesses, `7/7` deliberate math bugs caught with
-  counterexamples), `89/89` Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0`
-  `sorry`, `0` custom axioms, `12` SHA-256 Solidity provenance locks), `20,011` Foundry
-  differential fuzz runs (`0` divergences), 8 internal adversarial proof-audit rounds (`0C/0H/0M/0L`),
-  and continuous CI enforcement (`lean-math` + `symbolic`). Complements, and does not replace,
-  independent third-party human audits.
+  libraries and `YieldNetworkVaultMath v5.0` (`PR #195` `30ead8da` + `PR #199` review remediation,
+  verified green in live hosted CI Run `50397580468`, `0` changes to `contracts/src/`): `68/68`
+  Halmos `0.3.3` real-bytecode symbolic properties across 9 suites (`3,122` paths via patched Halmos
+  `0.3.3` + `cvc5-int`, `0` bounded loops, in-repo wrapper soundness gate `6/6` controls, `14/14`
+  concrete witness tests, `10/10` vacuity-gate mutations caught with counterexamples), `89/89` Lean
+  `4.14.0` algebraic theorems (`879` kernel declarations, `0` `sorry`, `0` custom axioms, `12`
+  SHA-256 Solidity provenance locks), `14` Foundry differential fuzz/regression tests against a
+  line-by-line verified Solidity transcription of the Lean definitions (`22,003` local / `11,267` CI
+  runs, `0` divergences), 8 internal adversarial rounds plus remediation of all 4 Medium and 11 Low
+  items from an independent internal proof review (recheck pending), and continuous CI enforcement
+  (`lean-math` + `symbolic`). Complements, and does not replace, independent third-party human
+  audits.
 - **14 December 2026 — Core Smart-Contract & 4-Chain Verification Brief (Public Production
   Edition):** [`FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md)
   ([PDF](audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.pdf)) — `0C/0H/0M`

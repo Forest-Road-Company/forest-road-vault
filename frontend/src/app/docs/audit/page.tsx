@@ -145,11 +145,12 @@ export default function AuditRegisterPage() {
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-on-navy">
               <strong>0 math defects</strong> across live Ethereum V2 core accounting libraries and{" "}
               <code className="font-mono text-[12.5px]">YieldNetworkVaultMath v5.0</code>:{" "}
-              <strong>62/62</strong> Halmos 0.3.3 real-bytecode symbolic proofs (2,813 paths, 7/7
-              injected math bugs caught), <strong>89/89</strong> Lean 4.14.0 theorems (879 kernel
-              declarations, 0 <code className="font-mono text-[12.5px]">sorry</code>, 0 custom
-              axioms, 12 SHA-256 source locks), and <strong>20,011</strong> differential fuzz runs
-              (0 divergences), enforced in CI.
+              <strong>68/68</strong> Halmos 0.3.3 real-bytecode symbolic proofs (3,122 paths, 10/10
+              vacuity-gate mutations caught, wrapper soundness gate 6/6 controls),{" "}
+              <strong>89/89</strong> Lean 4.14.0 theorems (879 kernel declarations, 0{" "}
+              <code className="font-mono text-[12.5px]">sorry</code>, 0 custom axioms, 12 SHA-256
+              source locks), and <strong>14</strong> differential fuzz tests (22,003 local / 11,267
+              CI runs, 0 divergences), verified green in hosted CI Run 50397580468.
             </p>
           </div>
           <span className="shrink-0 text-[12px] font-medium text-on-navy-accent transition-transform group-hover:translate-x-0.5">

@@ -30,11 +30,13 @@
 >   `26,626,822`) and exact `0`-wei 4-chain bridge conservation. See [`audit-reports/`](audit-reports/README.md).
 > - **Formal mathematical verification (18 December 2026, internal machine-checked proof suite):**
 >   `0` mathematical bugs across deployed Ethereum V2 core accounting libraries and
->   `YieldNetworkVaultMath v5.0` (`PR #195`, `30ead8da`, `0` changes to `contracts/src/`):
->   `62/62` Halmos `0.3.3` real-bytecode symbolic properties (`2,813` paths, `0` bounded loops,
->   `7/7` injected math bugs caught), `89/89` Lean `4.14.0` algebraic theorems (`879` kernel
->   declarations, `0` `sorry`, `0` custom axioms, `12` SHA-256 source locks), and `20,011` Foundry
->   differential fuzz runs (`0` divergences), enforced continuously in CI. See
+>   `YieldNetworkVaultMath v5.0` (`PR #195` `30ead8da` + `PR #199` review remediation, verified
+>   green in live hosted CI Run `50397580468`, `0` changes to `contracts/src/`): `68/68` Halmos
+>   `0.3.3` real-bytecode symbolic properties (`3,122` paths via patched Halmos `0.3.3` + `cvc5-int`,
+>   `0` bounded loops, wrapper soundness gate `6/6` controls, `10/10` vacuity-gate mutations
+>   caught), `89/89` Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0` `sorry`, `0`
+>   custom axioms, `12` SHA-256 source locks), and `14` Foundry differential fuzz/regression tests
+>   (`22,003` local / `11,267` CI runs, `0` divergences), enforced continuously in CI. See
 >   [Formal Math Verification Report](https://forestroadvault.com/docs/audit/2026-12-18-formal-math-verification).
 > - **Sole live V2 structured Open item (`FRV-NEW-02`):** Off-chain Ethereum Morpho liquidation-bot
 >   update (`ee9b228a` with `HV-01` and `JO-08`) was rolled out and live-verified on 25 November
