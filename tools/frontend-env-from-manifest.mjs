@@ -95,10 +95,10 @@ const SOLANA_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deploym
 const SOLANA_MAINNET_MANIFEST_SHA256 = "32ccc994852ad6366162ee456e6db24abdccff62a851ff7a7bbc559ade9f7d49";
 const BSC_CURVE_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "56-bsc-curve-mainnet.json");
 const BSC_CURVE_MAINNET_MANIFEST_SHA256 = "022e15fb02b0bbb32b2f2315f16782a713ad30c0722854fd7faf049abcbdd7f5";
-// CRV-YN-FE-02: Mainnet YieldNetworkVault v5.0 Option A Phase-1 manifest pin
-// (contracts/deployments/1-yield-network-vault-mainnet.json, preExemptionLaunch=true, deployed block 26622821).
+// CRV-YN-FE-02: Mainnet YieldNetworkVault v5.0 Option A Phase-2 manifest pin
+// (contracts/deployments/1-yield-network-vault-mainnet.json, preExemptionLaunch=false after FRV-YN-EXEMPT-02 block 26669316, deployed block 26622821).
 const YN_MAINNET_MANIFEST_PATH = path.join(here, "..", "contracts", "deployments", "1-yield-network-vault-mainnet.json");
-const YN_APPROVED_MANIFEST_SHA256 = "3c2e06924bdd29bc6a4be942e2886d807c7f228b1f56e0c927f9752183fef0ca";
+const YN_APPROVED_MANIFEST_SHA256 = "d16b320729667ce901b1262764fe21f86585b5bad038cf9b354e5d22a56cad2d";
 let pendingMultichainLiveChecks = null;
 let parsedYnFromBlock = null;
 let parsedYnManifestBlock = null;
