@@ -416,10 +416,16 @@ and `test/fork/YieldNetworkVaultFork.t.sol`.
 - **Differential model:** the attestation oracle runs against an independent ghost model
   (`invariant_oracle_ghostParity`); reward accounting is cross-checked by
   `invariant_sgrove_rewardsConserve` against notified/claimed ghosts.
-- **Symbolic:** Halmos proves eight properties across three contracts (`BackingSymbolic` 5,
-  `CascadeSymbolic` 1, `ReserveIncidentSymbolic` 2). Exact scope and trust boundaries
-  are documented in `formal-methods-amenability.md`; this supplements, rather than
-  replaces, the integrated backing and cascade invariant campaigns.
+- **Symbolic and algebraic proofs:** 68 of 68 Halmos `0.3.3` real-bytecode symbolic properties
+  across 9 suites (`BackingSymbolic` 5, `CascadeSymbolic` 1, `ReserveIncidentSymbolic` 2,
+  `AccrualMathSymbolic` 15, `CivilDate30360Symbolic` 15, `VaultFeeAndStreamSymbolic` 11,
+  `SettlementAndRoundingSymbolic` 6, `MixedInterestSymbolic` 6, `YieldNetworkLeavesSymbolic` 7;
+  `3,122` paths in hosted CI Run `50397580468`, zero truncated loop bounds, `14/14` witness tests,
+  `10/10` vacuity-gate mutations killed), paired with 89 of 89 Lean `4.14.0` algebraic theorems
+  (`879` kernel declarations, `0` `sorry`, `0` custom axioms, `12` SHA-256 provenance locks) and
+  14 Foundry differential fuzz and regression tests (`22,003` local / `11,267` CI runs, `0`
+  divergences). Exact scope and trust boundaries are documented in `formal-methods-amenability.md`;
+  this supplements, rather than replaces, the integrated backing and cascade invariant campaigns.
 - **Gas snapshots:** `forge snapshot` tracked; regressions flagged in review.
 
 *This spec is a living document. Any new value-moving path must add its invariant here and
