@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 18 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 20 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -38,10 +38,12 @@ Ethereum mainnet on 13 December 2026** (`YieldNetworkVaultMath` `0x891c...49C1` 
 the permanently dormant v4.5 vault `0xfA44...B6d7` at `tvlCapUsdc = 0`). The same day, the AWS KMS
 policy signer and Railway `yn-checkpoint-keeper` entered active send mode targeting `0xc995...DEd5`,
 `OperationsSafe` enabled compliance and depositor allowlisting (`allowlistEnabled = true`),
-`TreasurySafe` set the initial `$100,000,000 USDC` TVL cap and proposed `FRV-YN-EXEMPT-02`
-(voted **FOR** and **Queued** on Ethereum mainnet with Timelock ETA `2026-12-18T20:56:23Z`), and
-**[/yn](/yn) opened live in Option A Phase 1** (`YN_POINTS_ENABLED=false` during the 5-day
-exemption window, with full retroactive Day-0 points credited on Phase-2 cutover).
+`TreasurySafe` set the initial `$100,000,000 USDC` TVL cap and proposed `FRV-YN-EXEMPT-02`, which
+**executed on Ethereum mainnet on 20 December 2026 at `04:52:23 UTC`** (block `26,669,316`,
+[`0x34ab…2783`](https://etherscan.io/tx/0x34ab77c7738bb598ea34ad3cae99ed2cd66209add3ff81c14bd139ee11b82783)),
+setting `ComplianceRegistry.isProtocolExempt(0xc995…DEd5) = true` and retiring custody points to
+`0`. Following Ethereum PoS finality, **[/yn](/yn) transitioned to Option A Phase 2**
+(`YN_POINTS_ENABLED=true`, with Yield Network depositor points live from Day 0).
 All protocol, loan-book, collateral, queue, and Morpho figures below reflect a single pinned
 Ethereum mainnet snapshot at **block `26,627,169` (`07:57:59 UTC`, 14 December 2026)**:
 `11,280,282.11 USDfr` live minted supply, `11,309,565.40 USDfr` total recognized backing
@@ -292,6 +294,7 @@ the [audit register](/docs/audit).
 
 | Date | Change |
 | --- | --- |
+| 20 Dec | **`FRV-YN-EXEMPT-02` executed on Ethereum mainnet and [/yn](/yn) cut over to Option A Phase 2:** executed at `04:52:23 UTC` (block `26,669,316`, [`0x34ab…2783`](https://etherscan.io/tx/0x34ab77c7738bb598ea34ad3cae99ed2cd66209add3ff81c14bd139ee11b82783)), setting `ComplianceRegistry.isProtocolExempt(0xc995…DEd5) = true` and retiring wrapper custody points to `0` (`trackedBalances == (0, 0)`, `pointsOfWallet == 0`). Following Ethereum PoS finality, updated `1-yield-network-vault-mainnet.json` to `"preExemptionLaunch": false`, pinned the Phase-2 manifest SHA-256 (`d16b3207…ad2d`), and enabled `YN_POINTS_ENABLED=true` on `forestroadvault.com`. |
 | 18 Dec | **Core Smart-Contract Math Formal Verification merged (`PR #195`, `30ead8da`, plus `PR #199` review remediation) and published** ([Formal Math Report](/docs/audit/2026-12-18-formal-math-verification)): machine-checked proofs across unmodified live Ethereum V2 core math libraries and `YieldNetworkVaultMath v5.0` recorded **0 math defects** (`0` changes to `contracts/src/`), verified green in live hosted CI Run `50397580468`: **68/68** Halmos `0.3.3` real-bytecode symbolic properties across 9 suites (`3,122` paths via patched Halmos `0.3.3` + `cvc5-int`, `0` bounded loops, in-repo wrapper soundness gate `6/6` controls, `14/14` witness tests, `10/10` vacuity-gate mutations caught), **89/89** Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0` `sorry`, `0` custom axioms, `12` SHA-256 provenance locks), **14** Foundry differential fuzz/regression tests against a line-by-line verified Solidity transcription of the Lean definitions (`22,003` local / `11,267` CI runs, `0` divergences), 8 internal adversarial rounds plus remediation of all 4 Medium and 11 Low items from an independent internal proof review (recheck pending), and continuous CI enforcement (`lean-math` + `symbolic`). |
 | 16–17 Dec | **`FRV-YN-EXEMPT-02` queued on Ethereum mainnet** (Timelock ETA `2026-12-18T20:56:23Z` ahead of Yield Network Vault v5.0 Phase-2 retroactive points cutover). Deployed website reliability and UX updates to `forestroadvault.com`: automatic wallet chain switching across multi-chain tabs, expandable FIFO redemption queue diagnostics and guardian-pause handling on `/app` and `/transparency`, live APY stale-if-error backoff hardening, and direct single-call pre-flight simulation for external institutional Safes on `/markets`. |
 | 14 Dec | **Corrovera Core Smart-Contract & 4-Chain Verification Brief published** ([Audit Register entry](/docs/audit/2026-12-14-core-verification-brief-corrovera) and public repo `audit-reports/FOREST_ROAD_VAULT_CORE_VERIFICATION_BRIEF_2026-12-14.md`): automated verification across live production core contracts, `YieldNetworkVault v5.0`, `sGROVE`, and 4-chain LayerZero v2 bridge recorded `0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regression tests (`1,378,304` calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822`, `0` reverts), exact `0`-wei 4-chain `sUSDfr` bridge conservation (`100,787.172802 sUSDfr`), `17/17` runtime bytecode parity, `48h` Ethereum / `5-day` Solana timelocks, and `0/4` deployer admin roles. |

@@ -2,7 +2,7 @@
 
 **Status:** current engineering assessment and release-gate specification (updated 18 December 2026;
 audited LMV Stage 2 candidate `ee9b228a` live on Ethereum mainnet 6 December 2026; YieldNetworkVault
-v5.0 live on Ethereum mainnet 16 December 2026).
+v5.0 live on Ethereum mainnet 13 December 2026).
 
 CLAUDE.md §1.5 names the loss cascade and backing invariant as candidates for symbolic
 or SMT-based checking. Forest Road Vault now pairs real-bytecode Halmos 0.3.3 symbolic proofs across

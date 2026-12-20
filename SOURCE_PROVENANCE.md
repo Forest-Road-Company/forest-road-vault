@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 20 December 2026 Yield Network Vault v5.0 Option A Phase-2 Cutover Sync (`4` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `README.md`, `docs/formal-methods-amenability.md`, `frontend/src/content/docs/status.md`, `tools/frontend-env-from-manifest.mjs` (`4` files) | `8ab0ec63e59c4b476dce2b1fd1252a566e9de967` (PR #202) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,154` allowlisted blobs scanned, `4,580` blocked paths, `0` leaks). Records live 20 December Ethereum mainnet execution of `FRV-YN-EXEMPT-02` (block `26,669,316`, tx `0x34ab77c7...2783`, PoS-finalized at block `26,669,344`), pins the Phase-2 `YN_APPROVED_MANIFEST_SHA256` (`d16b3207...ad2d`) in `tools/frontend-env-from-manifest.mjs`, updates `/docs/status` and `README.md` for Option A Phase 2 (`YN_POINTS_ENABLED=true`), and corrects the YieldNetworkVault v5.0 live date in `docs/formal-methods-amenability.md` (`13 December 2026`). Private mainnet manifests (`contracts/deployments/1-*.json`), operations manual, keepers, signers, and withheld pre-launch modules remain blocked. |
+
 ## 18 December 2026 Formal Math Proof Review Remediation & Hosted CI Sync (`17` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |
