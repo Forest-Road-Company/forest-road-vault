@@ -1,12 +1,15 @@
 # Invariant Specification, Forest Road Vault
 
-**Audience:** external auditors and reviewers. **Status (updated 18 December 2026):** the
+**Audience:** external auditors and reviewers. **Status (updated 20 December 2026):** the
 invariants below are encoded as stateful fuzzing (Foundry) with handlers and hold at the
 configured run counts (`heavy` profile: 10k fuzz runs; invariants runs ≥ 512, depth ≥ 256); the
-backing and cascade sections additionally have Halmos transition/arithmetic proofs. This document
+core credit, accrual, vault-fee, settlement, backing, cascade, and YieldNetworkVault math layers
+additionally carry 68 real-bytecode Halmos 0.3.3 symbolic proofs across 9 suites, 89 zero-`sorry`
+Lean 4.14.0 algebraic theorems, and 14 Foundry differential fuzz/regression tests. This document
 covers live Ethereum V2 through LMV Stage 2 (6 December 2026), `FRV-30360-01` (US 30/360 accrual)
 and `FRV-YN-STEP0-01` (`sUSDfr.accountingIndices()`, 13 December 2026), and standalone
-`YieldNetworkVault` v5.0 Option A (13 December 2026). It is the protocol's **safety spec**,
+`YieldNetworkVault` v5.0 Option A (deployed 13 December 2026; `FRV-YN-EXEMPT-02` Phase 2 live 20
+December 2026). It is the protocol's **safety spec**,
 mapping each core safety property to (a) the mechanism that enforces it on-chain and (b) the
 named test(s) that prove it.
 
@@ -313,12 +316,19 @@ and `test/fork/YieldNetworkVaultFork.t.sol`.
 - **Differential model:** the attestation oracle runs against an independent ghost model
   (`invariant_oracle_ghostParity`); reward accounting is cross-checked by
   `invariant_sgrove_rewardsConserve` against notified/claimed ghosts.
-- **Symbolic:** Halmos proves eight properties: five backing-transition properties (four
-  against the real controller/reserve implementations, one full-domain user-flow lemma), the
-  modeled cascade arithmetic across nine paths, and two reserve custody-incident properties
-  that execute the real linked incident helper. Exact scope and trust boundaries are documented
-  in [Security](/docs/security) and the repository's formal-methods specification; this supplements,
-  rather than replaces, the integrated backing and cascade campaigns.
+- **Symbolic and algebraic proofs:** 68 of 68 Halmos `0.3.3` real-bytecode symbolic properties
+  across 9 suites (`BackingSymbolic` 5, `CascadeSymbolic` 1 across nine paths,
+  `ReserveIncidentSymbolic` 2, `AccrualMathSymbolic` 15, `CivilDate30360Symbolic` 15,
+  `VaultFeeAndStreamSymbolic` 11, `SettlementAndRoundingSymbolic` 6, `MixedInterestSymbolic` 6, and
+  `YieldNetworkLeavesSymbolic` 7; `3,122` paths verified green in hosted CI Run `50397580468`, zero
+  truncated loop bounds, `14/14` witness tests, and `10/10` vacuity-gate mutations killed), paired
+  with 89 of 89 Lean `4.14.0` algebraic theorems (`879` kernel declarations, `0` `sorry`, `0` custom
+  axioms, `12` SHA-256 Solidity provenance bindings) and 14 Foundry differential fuzz and regression
+  tests (`22,003` local / `11,267` CI runs, `0` divergences). Exact scope and trust boundaries are
+  documented in [Security](/docs/security), the
+  [18 December 2026 Formal Math Verification Report](/docs/audit/2026-12-18-formal-math-verification),
+  and the repository's formal-methods specification; this supplements, rather than replaces, the
+  integrated backing and cascade campaigns.
 - **Gas snapshots:** `forge snapshot` tracked; regressions flagged in review.
 
 *This spec is a living document. Any new value-moving path must add its invariant here and

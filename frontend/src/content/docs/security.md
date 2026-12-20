@@ -42,7 +42,7 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 14 December 2026).** Commit `ee9b228a`
+**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 20 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-14`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
@@ -67,8 +67,12 @@ upgrading `ClaimBridge`, `ReserveManager`, `WaterfallEngine`, `DefaultManager`, 
 the same day, **Yield Network Vault v5.0 Option A** deployed live on Ethereum mainnet
 (`YieldNetworkVaultMath` `0x891c...49C1` at block `26,622,820`, `YieldNetworkVault` `0xc995...DEd5`
 at block `26,622,821`, `allowlistEnabled = true`, `$100M` initial TVL cap, `yn-checkpoint-keeper`
-live in `BOT_MODE=send`) and opened live on [/yn](/yn) in Phase 1 (`YN_POINTS_ENABLED=false` pending
-5-day governance proposal `FRV-YN-EXEMPT-02`). On **14 December 2026**, Corrovera completed an
+live in `BOT_MODE=send`) and opened live on [/yn](/yn) in Phase 1 ahead of timelocked proposal
+`FRV-YN-EXEMPT-02`, which executed on Ethereum mainnet on **20 December 2026 at 04:52:23 UTC**
+(block `26,669,316`,
+[execution tx](https://etherscan.io/tx/0x34ab77c7738bb598ea34ad3cae99ed2cd66209add3ff81c14bd139ee11b82783)),
+transitioning [/yn](/yn) to Option A Phase 2 (`YN_POINTS_ENABLED=true`, protocol-exempt custody with
+Day-0 depositor points live). On **14 December 2026**, Corrovera completed an
 automated core smart-contract and 4-chain live verification campaign across deployed production
 contracts (`0 C / 0 H / 0 M`, `42` stateful invariants + `15` ACL/queue regression tests across
 `1,378,304` calls including `2,048` live Ethereum mainnet fork calls at block `26,626,822` with
@@ -82,8 +86,9 @@ math verification suite covering the unmodified deployed Ethereum V2 core accoun
 (`AccrualMath`, `AccrualIndex`, `AccrualSegments`, `AccrualCeiling`, `CivilDate30360`,
 `VaultFeeMath`, `VaultStreamLib`, `LossProtectionLib`, `SettlementLiquidityLib`,
 `ReserveRoundingLib`, `DefaultReliefLib`, `PastDueReliefIndex`, `BridgeMixedInterestLib`,
-`WaterfallAccrualLib`) and `YieldNetworkVaultMath v5.0` (`PR #195`, commit `30ead8da`, `0` changes
-to `contracts/src/`, `0` mathematical bugs or counterexamples found):
+`WaterfallAccrualLib`) and `YieldNetworkVaultMath v5.0` (`PR #195`, commit `30ead8da`, plus
+`PR #199`, commit `0a46261f`, `0` changes to `contracts/src/`, `0` mathematical bugs or
+counterexamples found):
 
 - **68 of 68 Halmos `0.3.3` real-bytecode symbolic properties** across 9 suites (`3,122` paths via
   patched Halmos `0.3.3` + `cvc5-int`, fail-closed `num_bounded_loops == 0`, in-repo wrapper
