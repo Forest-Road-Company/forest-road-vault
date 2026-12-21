@@ -109,6 +109,12 @@ contracts/test/scratch/
 # Generated root Foundry cache
 /cache/
 
-# Generated BSC Foundry output
-bsc/contracts/cache/
-bsc/contracts/out/
+# Solana native stack build artifacts
+solana/bridge/target/
+solana/bridge/.anchor/
+solana/keeper-signer/dist/
+solana/keepers/dist/
+solana-bridge-eth/out/
+solana-bridge-eth/cache/
+solana-bridge-eth/broadcast/
+solana-bridge-eth/lib/

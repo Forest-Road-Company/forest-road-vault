@@ -199,7 +199,14 @@ through `MintRedeemController`, with an on-chain minimum USDT floor and tracked 
   batches) and the live BNB Smart Chain Morpho Blue USDT/sUSDfr lending surface (USDT lending live;
   BSC borrowing remains held off pending liquidity).
 - Eligible allowlisted depositors can access **Yield Network Vault v5.0** on [/yn](/yn) (one-way
-  90-day floor with 100% upside pass-through, deployed live 13 December 2026 in Option A Phase 1).
+  90-day floor with 100% upside pass-through, deployed live 13 December 2026; Option A Phase 2 with
+  Day-0 depositor points live 20 December 2026).
+- Any non-blocked Ethereum wallet can also deposit into **Equity-Carry Vaults (frQQQ & frSPY)** —
+  pairing `sUSDfr` private-credit yield (acquired via Uniswap v4 `USDC → USDfr → sUSDfr` with zero
+  primary `USDfr` minting, permissionless deposits live 21 December 2026) with automated Nasdaq-100
+  (`QQQx`) or S&P 500 (`SPYx`) exposure. See the dedicated
+  [Equity-Carry Vaults guide](/docs/equity-carry) for step-by-step instructions, live portfolio
+  breakdown, claim mechanics, and audit history.
 - The [curators page](/curators) describes first-loss curator participation and hosts the
   Ethereum and Solana curator surfaces for approved wallets.
 - The [points page](/points) shows the participation points your wallet has accrued across

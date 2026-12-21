@@ -37,6 +37,22 @@ const LIVE_MAINNET_INTEGRATIONS = {
   conservativeExitImpairmentSource: "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC",
   yieldNetworkVaultV5: "0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5",
   yieldNetworkVaultMathV5: "0x891cEabBba99068a56c4214E0aeD3499D60e49C1",
+  ecvFrQqqProxy: "0x2d77c32144B60Dc816aD8630211a7ed0646F116a",
+  ecvFrQqqImpl: "0x3DFFa43e909f881210483b3afA8b65b6fC363647",
+  ecvFrQqqTarget: "0xa753A7395cAe905Cd615Da0B82A53E0560f250af",
+  ecvFrQqqOracle: "0xAbFb5E27005aca5B1019A41cCBb7B4c0D1aBDd83",
+  ecvFrQqqRouter: "0xCc23F11c55e3b6b45B06FC023bD2C9433C021C9C",
+  ecvFrQqqUsdfrStakeRoute: "0x4b9f92Cb4EF9cFc451cB9428acAE90aB9b04eD1d",
+  ecvFrQqqUsdfrV4Adapter: "0xE743A393b475F4BC345b43D920517288FFEeB3b9",
+  ecvFrQqqEscrow: "0x1583Fbd5687f7Ddf4A460175e28Edb48efCD214F",
+  ecvFrSpyProxy: "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c",
+  ecvFrSpyImpl: "0x6737f66bf27782E31A05aecc09F670AD0641c82d",
+  ecvFrSpyTarget: "0x90A2a4c76b5D8c0bc892A69EA28Aa775a8f2dD48",
+  ecvFrSpyOracle: "0x9b2785f2756E5c761379DD0D5039D49343D4d376",
+  ecvFrSpyRouter: "0x09944140869f0b6a64Bc4e8936Fa5923D9FF05c6",
+  ecvFrSpyUsdfrStakeRoute: "0xEFEd3d3C4F68D17EDD6361feBd4Eb1Fb1Ad238e6",
+  ecvFrSpyUsdfrV4Adapter: "0x6a4263349c24A8d340082f46D9fA6c6CD3a1Bb3C",
+  ecvFrSpyEscrow: "0x0ae4a12d7688827ed97A1d2cFC8d1f6942766acD",
 } as const;
 
 const CROSS_CHAIN_DEPLOYMENTS: readonly {
@@ -418,13 +434,69 @@ export default function AddressesPage() {
                   (live 13 December 2026, blocks 26,622,820 and 26,622,821; $100M initial TVL cap; allowlist ON). Routes USDC into
                   canonical sUSDfr with a one-way 90-day tiered yield floor (14% / 13% / 12% p.a. simple) funded from an isolated
                   USDC shortfall escrow and 100% upside pass-through. Excluded from personal wallet leaderboard ranks; points mirror
-                  activates retroactively on Day 5 once governance proposal FRV-YN-EXEMPT-02 executes.
+                  live from Day 0 following FRV-YN-EXEMPT-02 execution on 20 December 2026 (Option A Phase 2).
                 </span>
                 <span className="min-w-0 space-y-1">
                   <span className="block text-[11px] uppercase tracking-[0.14em] text-ink-faint">YieldNetworkVault v5.0</span>
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.yieldNetworkVaultV5} />
                   <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">YieldNetworkVaultMath v5.0</span>
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.yieldNetworkVaultMathV5} />
+                </span>
+              </li>
+              <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
+                <span className="text-[13.5px] font-medium text-ink">Equity-Carry Vault: frQQQ (Nasdaq-100)</span>
+                <span className="text-[13px] leading-relaxed text-ink-muted">
+                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,715; permissionless Uniswap v4
+                  USDC → USDfr → sUSDfr deposit routing live 21 December 2026 with allowlistEnabled = false and
+                  PrimarySUSDfrMintRoute deactivated; upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr
+                  private-credit collateral on Morpho Blue with automated QQQx (Nasdaq-100) equity exposure. See the{" "}
+                  <Link href="/docs/equity-carry" className="u-link text-ink">Equity-Carry Vault guide</Link>.
+                </span>
+                <span className="min-w-0 space-y-1">
+                  <span className="block text-[11px] uppercase tracking-[0.14em] text-ink-faint">frQQQ Vault Proxy</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqProxy} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Implementation</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqImpl} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Target Asset (QQQx)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqTarget} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryOracle</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqOracle} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">BestExecutionRouter</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqRouter} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">DexUSDfrStakeSUSDfrRoute (Uniswap v4)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqUsdfrStakeRoute} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">UniswapV4DexSwapAdapter (USDfr/USDC)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqUsdfrV4Adapter} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">CowOrderEscrow</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqEscrow} />
+                </span>
+              </li>
+              <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
+                <span className="text-[13.5px] font-medium text-ink">Equity-Carry Vault: frSPY (S&amp;P 500)</span>
+                <span className="text-[13px] leading-relaxed text-ink-muted">
+                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,729; permissionless Uniswap v4
+                  USDC → USDfr → sUSDfr deposit routing live 21 December 2026 with allowlistEnabled = false and
+                  PrimarySUSDfrMintRoute deactivated; upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr
+                  private-credit collateral on Morpho Blue with automated SPYx (S&amp;P 500) equity exposure. See the{" "}
+                  <Link href="/docs/equity-carry" className="u-link text-ink">Equity-Carry Vault guide</Link>.
+                </span>
+                <span className="min-w-0 space-y-1">
+                  <span className="block text-[11px] uppercase tracking-[0.14em] text-ink-faint">frSPY Vault Proxy</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyProxy} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Implementation</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyImpl} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Target Asset (SPYx)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyTarget} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryOracle</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyOracle} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">BestExecutionRouter</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyRouter} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">DexUSDfrStakeSUSDfrRoute (Uniswap v4)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyUsdfrStakeRoute} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">UniswapV4DexSwapAdapter (USDfr/USDC)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyUsdfrV4Adapter} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">CowOrderEscrow</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyEscrow} />
                 </span>
               </li>
             </ul>

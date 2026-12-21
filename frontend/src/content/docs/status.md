@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 20 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 21 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -43,7 +43,17 @@ policy signer and Railway `yn-checkpoint-keeper` entered active send mode target
 [`0x34ab…2783`](https://etherscan.io/tx/0x34ab77c7738bb598ea34ad3cae99ed2cd66209add3ff81c14bd139ee11b82783)),
 setting `ComplianceRegistry.isProtocolExempt(0xc995…DEd5) = true` and retiring custody points to
 `0`. Following Ethereum PoS finality, **[/yn](/yn) transitioned to Option A Phase 2**
-(`YN_POINTS_ENABLED=true`, with Yield Network depositor points live from Day 0).
+(`YN_POINTS_ENABLED=true`, with Yield Network depositor points live from Day 0). On **20–21 December
+2026**, Forest Road deployed **Equity-Carry Vaults (`frQQQ` `0x2d77…116a` for Nasdaq-100 / `QQQx`
+and `frSPY` `0xFa45…465c` for S&P 500 / `SPYx`, upgrade authority locked to the 48-hour
+`ForestRoadTimelock`)**, activated 24/7 slippage-gated AWS KMS keepers (`100 bps` max slippage
+collar; first live mainnet `frQQQ` settlement at block `26,672,804` and 2-part ComposableCoW TWAP
+equity fill of `1.005730 QQQx`), deployed and Etherscan-verified `4/4` permissionless Uniswap v4
+`USDC → USDfr → sUSDfr` deposit routes (`DexUSDfrStakeSUSDfrRoute`: `frQQQ` `0x4b9f…eD1d`, `frSPY`
+`0xEFEd…38e6`; Corrovera Crucible Fix-Check #1 **`GO`**, `0 C / 0 H / 0 M / 0 L`), deactivated
+primary mint Route `0`, and opened permissionless public deposits (`allowlistEnabled = false`) on
+both vaults at block `26,679,446` (zero primary `USDfr` minting; see the
+[Equity-Carry Vaults guide](/docs/equity-carry)).
 All protocol, loan-book, collateral, queue, and Morpho figures below reflect a single pinned
 Ethereum mainnet snapshot at **block `26,627,169` (`07:57:59 UTC`, 14 December 2026)**:
 `11,280,282.11 USDfr` live minted supply, `11,309,565.40 USDfr` total recognized backing

@@ -8,6 +8,9 @@ export const LOCAL_SEPOLIA_FORK = defineChain({
   id: 31337,
   name: "Forest Road Sepolia fork",
   nativeCurrency: sepolia.nativeCurrency,
+  contracts: {
+    multicall3: sepolia.contracts.multicall3,
+  },
   rpcUrls: {
     default: {http: [RPC_URL]},
   },

@@ -68,6 +68,7 @@ added tomorrow reds this document rather than quietly escaping the model.
 | `SETTLEMENT_KEEPER_ROLE` | keeper EOA | drives redemption-queue settlement. Capture is a LIVENESS risk only: it cannot change who is owed, and the queue is reconstructable from events. |
 | `COMPLIANCE_ADMIN_ROLE` | compliance ops | maintains the `ComplianceRegistry` allowlist. Capture blocks minting for honest users and admits unscreened ones; it moves no value directly. |
 | `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` v5.0 only, undeployed) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
+| `OPERATOR_ROLE` | Forest Road Operations Safe (`EquityCarryVault`, pre-deployment candidate) | settles deposit/redemption epochs, executes staged JIT TWAP buy tranches (`deployTargetTranche`) and Morpho deleveraging within hard on-chain LTV/slippage/oracle-collar ceilings, and performs downward-only tracked-balance clamping (`syncTrackedBalances`); cannot redirect user funds, sweep donations, adopt upward rebases, exceed hard LTV/fee ceilings, or bypass oracle collars or sanctions checks. |
 
 ### 2.2 Modules not covered by the component sections below
 
@@ -136,6 +137,131 @@ added tomorrow reds this document rather than quietly escaping the model.
   cumulative floor from Sylva's isolated USDC escrow while passing through 100% of all `sUSDfr`
   yield above the floor to depositors; undeployed, pending delta audit and new protocol-exemption
   governance). Owns no storage or authority; host retains all role, pause, and reentrancy boundaries.
+- Quarterly Equity-Carry Vault stack (`EquityCarryVault`, linked delegatecall libraries
+  `EquityCarryVaultMath`, `EquityCarryVaultLogic`, `EquityCarryVaultRedeemLib`, and
+  `EquityCarryVaultCowLib`, isolated CoW Protocol escrow `CowOrderEscrow`, oracle
+  `EquityCarryOracle`, router `BestExecutionRouter`, execution routes `PrimarySUSDfrMintRoute`,
+  `DexUSDfrStakeSUSDfrRoute`, `DexSUSDfrSwapRoute`, `DexTargetSwapRoute`, `AtomicDvPRoute`, and
+  `ERC4626TargetRoute`, and production DEX / oracle adapters `UniV3SwapMathLib`,
+  `UniswapV3DexSwapAdapter`, `UniswapV4DexSwapAdapter`, `CurveStableSwapNgAdapter`, and
+  `PythAggregatorV3Adapter`, together with their narrow interfaces `IEquityCarryOracle`,
+  `IEquityCarryVaultEventsErrors`, `ICowOrderEscrow`, `ICowVaultComplianceView`, `IGPv2Settlement`,
+  `IComposableCoW`, `ITwapHandlerMinimal`, `ISUSDfrRoute`, `IDexUsdfrSecondaryRoute`,
+  `ITargetAssetRoute`, `IDexSwapAdapter`, `IAggregatorV3`,
+  `IMorphoBlue`, `IMorphoIrm`, `IMorphoOracle`, `IExitOracleWithModules`, `IReserveExitLock`,
+  `IPausableToken`, `IRedeemPausableCheck`, `IRedeemReserveOperationalCheck`,
+  `IUniswapV3FactoryMinimal`, `IUniswapV3PoolMinimal`, `ISwapRouter02Minimal`,
+  `IV4PoolManagerMinimal`, `IV4StateViewMinimal`, `ICurveStableSwapNgMinimal`, and `IPythMinimal`) -
+  standalone structured wrapper (pre-deployment candidate, zero modifications to live V2 core
+  contracts) that pairs `sUSDfr` Morpho Blue collateral with leveraged equity/yield target exposure
+  on quarterly epochs. All mutable state uses ERC-7201 namespaces (`EquityCarryVaultMath`,
+  `CowOrderEscrow` — which is non-upgradeable and also inherits OpenZeppelin `ReentrancyGuard`
+  on conventional slot 0, `EquityCarryOracle`, `BestExecutionRouter`, `AtomicDvPRoute`,
+  `UniswapV3DexSwapAdapter`, `UniswapV4DexSwapAdapter`, and `CurveStableSwapNgAdapter`);
+  `CowOrderEscrow` physically isolates CoW Protocol `vaultRelayer` ERC-20 approvals from
+  segregated vault LP deposit/redemption escrows, supports both single fill-or-kill pre-sign orders
+  (`IGPv2Settlement.setPreSignature`, `numParts == 1`) and native `IComposableCoW` multi-part TWAP
+  orders (`twapHandler` + strictly single-order-pinned ERC-1271 `isValidSignature`,
+  `numParts in [2..24]`), measures fills from consumed `vaultRelayer` ERC-20 allowance
+  (`activeFilledSellAmount`) rather than mutable CoW settlement storage so solver
+  storage-freeing interactions cannot erase fill accounting, locks epoch
+  settlement/finalization/fee crystallization/rebase adoption while an async order or pending
+  emergency cleanup is active (`ECV_CowOrderActive` / `ECV_CowEmergencyCleanupPending`), returns
+  unaligned rebasing-transfer dust before order submission (`returnIdleTargetExcess`), bounds
+  pre-reconcile NAV and automatic reconcile credits strictly to nominal order bounds (isolating
+  market-crash and flat-price escrow donations) while quarantining any above-cap target proceeds
+  or stock-split bonuses in `reservedTargetSurplus` so `sweepUntrackedDonation` cannot extract
+  legitimate LP surplus (`adoptTargetRebase` is permitted during both `Open` and `Unwinding` while
+  idle), caps guardian-initiated `openCowTargetSell` orders to `MAX_GUARDIAN_COW_DURATION` (1 hour)
+  and a per-slice-rounded minimum-USDC-out upper ceiling (`ECV_CowMinOutTooHigh`), blocks
+  guardian-only cancellation of unexpired unfilled operator-only orders (`openCowTargetBuy` or
+  `Unwinding` sells) absent a live pause/risk trigger (`ECV_CowCancelNotAllowed`), and performs
+  oracle-free race-safe settlement or cancellation via `reconcileCowOrder` (auto-repaying unfilled
+  Morpho borrows on BUY cancel and restoring tracked target on SELL cancel, with a
+  `DEFAULT_ADMIN_ROLE` + `depositsPaused` `emergencyClearOrder` escape hatch emitting
+  `CowOrderEmergencyCleared` that persists `pendingCleanup` and `pendingCleanupTargetCap` if any
+  transfer, allowance zeroing, or order revocation fails until `completeEmergencyCleanup` (strictly
+  `onlyVault`, guarding zero-approvals on nonzero allowance only) succeeds via
+  `reconcileCowOrder(true)`, which atomically quarantines verified post-clear target residuals in
+  `reservedTargetSurplus`, auto-repays Morpho from returned `usdc`, and clears
+  `detachedPendingEscrow` if the escrow was detached; `flushPendingUsdcToVault` lets
+  `DEFAULT_ADMIN_ROLE` recover movable `usdc` strictly back to `vault` while `targetAsset` remains
+  frozen; every share-pricing step (deposit settlement, fee crystallization, redeem unwind start,
+  and redeem finalization) enforces `requireSharePricingReady` (blocking material
+  `reservedTargetSurplus` above `max($1, 10 bps of active NAV)` via
+  `ECV_ReservedTargetSurplusRemains`, paired with `adoptTargetRebase` and `DEFAULT_ADMIN_ROLE`
+  `releaseReservedTargetSurplus` / `ReservedTargetSurplusReleased`); `sweepUntrackedDonation`
+  enforces `requireNoCowOrderOrPendingCleanup`; `setCowOrderEscrow` allows `DEFAULT_ADMIN_ROLE` to
+  detach a permanently frozen `pendingCleanup` escrow strictly to `address(0)` with `depositsPaused`
+  by recording `detachedPendingEscrow` (allowing existing LPs to unwind/redeem while keeping
+  `setDepositsPaused(false)` and new escrow binding blocked until `reconcileCowOrder(true)`
+  completes recovery or a second `setCowOrderEscrow(address(0))` explicitly writes it off at
+  `totalSupply() == 0`, emitting `CowDetachedEscrowWrittenOff`, and clears a legacy escrow lacking
+  `hasPendingCleanup` strictly to `address(0)`), and performs a best-effort
+  `flushIdleTokens` after updating state while `flushIdleTokens` permits vault or
+  `DEFAULT_ADMIN_ROLE` recovery strictly to `vault`; and `rescueStrayToken` permanently
+  forbids `usdc` and `targetAsset` via `Cow_UnsupportedRescueToken` and requires vault
+  `DEFAULT_ADMIN_ROLE`, idle/non-pending-cleanup escrow state, and unsanctioned recipient). CoW
+  execution carries an external off-chain Watch Tower / Orderbook API liveness
+  dependency, 24/5 tokenized-equity solver quoting hours, and non-rebasing token assumptions
+  (mitigated by DEX/OTC fallback routes and explicit keeper unfilled-expiry backoff and alerts); all routes restrict execution to their immutable
+  `authorizedCaller` (`BestExecutionRouter`); `BestExecutionRouter` caps quote probes at `2,500,000`
+  gas and `64` return bytes with canonical bool validation (`_safeStaticQuote`), allows
+  `GUARDIAN_ROLE` to deactivate faulty/over-quoting routes immediately without governance timelock
+  delay while restricting route addition/replacement/re-activation and `rescueStrayToken` to
+  `DEFAULT_ADMIN_ROLE`; `EquityCarryOracle` is admin-governed via `setFeedConfig` with mandatory
+  dual-source mainnet deployment, automatic secondary failover, and bounded emergency weekend
+  deleverage floor (`emergencyTargetToUsdcMin`), while `EquityCarryVault` enforces a 2-day timelock
+  (`proposeOracle`/`executeOracle`/`cancelOracleProposal`) for full oracle contract replacement.
+  Active NAV tracks vault-owned non-USDC balances (`trackedPositions`) capped by live balances so
+  unsolicited direct token or Morpho collateral donations cannot freeze redemption finalization,
+  inflate Morpho borrowing, or dilute share accounting; `syncTrackedBalances` (`OPERATOR_ROLE`,
+  callable in both `Open` and `Unwinding` epochs) is strictly downward-only while
+  `adoptTargetRebase`, `sweepUntrackedDonation`, and standalone `crystallizeFees` require
+  `DEFAULT_ADMIN_ROLE` (preventing permissionless spot-peak performance-fee harvesting). Every
+  single-route and split trade entrypoint enforces both the hard on-chain oracle collar and an
+  explicit caller minimum-output floor, indebted `withdrawMorphoCollateral` caps at `maxOpenLtvBps`
+  (`<= 75%`, preserving an `>= 11` percentage point buffer below Morpho's `86%` LLTV during queue
+  settlement), and partial redemptions may finalize once idle USDC covers the payout while full
+  100% exits require zero open queue positions. Capture of `OPERATOR_ROLE` or `GUARDIAN_ROLE` is
+  bounded by immutable oracle collars, route drift checks, hard LTV/fee ceilings, and
+  `ComplianceRegistry` sanctions/allowlist gates; pending deposits of a later-sanctioned account
+  remain frozen under OFAC semantics (neither claimable nor transferable to any sanctioned wallet).
+  During `Unwinding` once Morpho debt, Morpho collateral, and queue positions are all zero,
+  `buyoutUnwindDust` (`OPERATOR_ROLE`, `nonReentrant`) lets the operator clear up to `$100`
+  (`MAX_FULL_REDEEM_DUST_USDC`) of unroutable/unqueueable tracked non-USDC dust for
+  conservative-UP oracle-valued USDC so fee-share crystallization or 1-wei residual share holds
+  cannot wedge `finalizeRedeemEpoch` (`CRV-ECV-UUPS-02`). `allowlistEnabled` exposes the vault's
+  depositor-allowlist toggle for off-chain/UI compliance gates (`CRV-ECV-UUPS-04`). Under Path B
+  operation (`ComplianceRegistry.isAllowed(vault)` gating `requestDeposit`),
+  `COMPLIANCE_ADMIN_ROLE` (Forest Road Operations Safe) retains an intentional operational intake
+  brake even after `setProtocolExempt` is granted (`CRV-ECV-UUPS-07`), and because live Morpho Blue
+  is not protocol-exempt, blocking Morpho in `ComplianceRegistry` would also freeze
+  `withdrawMorphoCollateral` (`CRV-ECV-UUPS-06`); Path B pre-exemption intake is therefore bounded
+  to pilot/internal capital with leaderboard custody-vault exclusion configured via
+  POINTS_EXCLUDED_CUSTODY_VENUES until 5-day Governor FRV-ECV-EXEMPT-01 atomically executes
+  `setProtocolExempt` and `PointsModule.retireProtocolCustodyPoints` (`CRV-ECV-UUPS-01`).
+  `DEFAULT_ADMIN_ROLE` across `EquityCarryVault`, `EquityCarryOracle`, `BestExecutionRouter`,
+  `AtomicDvPRoute`, `UniswapV3DexSwapAdapter`, `UniswapV4DexSwapAdapter`,
+  `CurveStableSwapNgAdapter`, and `PythAggregatorV3Adapter` is assigned to the 48-hour
+  `ForestRoadTimelock` (or the Treasury Safe multisig with 2-day
+  `AccessControlDefaultAdminRulesUpgradeable` transfer delay) in production. `EquityCarryVault` is
+  deployed behind a UUPS `ERC1967Proxy` (`Initializable`, `ERC20Upgradeable`,
+  `AccessControlDefaultAdminRulesUpgradeable`, `ReentrancyGuardUpgradeable`, `UUPSUpgradeable`,
+  implementation constructor calls `_disableInitializers()`, zero immutable state variables, all
+  canonical module bindings and `compliance` stored in ERC-7201 `EquityCarryVaultMath.Layout`). Its
+  `UPGRADER_ROLE` is self-administered (`_setRoleAdmin(UPGRADER_ROLE, UPGRADER_ROLE)`), forbids
+  self-revocation or self-renounce via `renounceRole`/`revokeRole` overrides
+  (`ECV_UpgraderSelfRevokeForbidden`, requiring two-step rotation, `CRV-ECV-UUPS-03`), and is
+  restricted on mainnet to the 5-day `ForestRoadTimelock` (`DeployEquityCarryVault.s.sol` enforces
+  `upgrader == ETH_TIMELOCK`, `OZ_INITIALIZABLE_STORAGE_SLOT` locks, and active router legs on
+  chain 1, paired with full `RoleGranted`/`RoleRevoked` log-replay exclusivity verification in
+  `equity-carry-keeper/scripts/verify-upgrader-exclusivity.mjs`, `CRV-ECV-UUPS-05`), so
+  `DEFAULT_ADMIN_ROLE` cannot grant itself `UPGRADER_ROLE`, revoke the timelock, or bypass the
+  5-day governance delay to upgrade vault logic. Capture of `DEFAULT_ADMIN_ROLE` can register or
+  replace routes, wire or replace the CoW escrow (`setCowOrderEscrow` when no order is active),
+  invoke `emergencyClearOrder` while paused, rotate fee/LTV parameters within hard ceilings, adopt
+  exact target rebases, update feed config, or queue an oracle rotation after the 2-day delay.
 - `BorrowerPayoutLib` (added 2026-09-22) is the borrower-payout allowlist. Principal may leave
   the reserve only for a destination where `ComplianceRegistry.isFundingRecipientAllowed` is
   true: approved by `DEFAULT_ADMIN_ROLE`, the timelock, and not jurisdiction-blocked. The

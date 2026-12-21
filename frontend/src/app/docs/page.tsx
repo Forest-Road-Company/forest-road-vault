@@ -10,7 +10,7 @@ import { ProtocolScene } from "@/components/site/ProtocolScene";
 export const metadata: Metadata = pageMetadata({
   title: "Docs | Forest Road Vault",
   description:
-    "Protocol documentation: overview, a how-to guide, live status, the safety-spec guarantees, governance, exit pricing, security, integration notes and deployed addresses.",
+    "Protocol documentation: overview, a how-to guide, Equity-Carry Vaults (frQQQ & frSPY), live status, the safety-spec guarantees, governance, exit pricing, security, integration notes and deployed addresses.",
   socialTitle: "Documentation | Forest Road Vault",
   path: "/docs",
 });
@@ -32,7 +32,7 @@ export default function DocsIndex() {
       <Section tone="surface">
         <SectionHead
           title="The documents."
-          lede="Start with the overview, then the how-to guide if you plan to use the app. The rest cover live status, the protocol's guarantees, who can change what, how defaults are priced at exit, how the system is tested, and how to integrate."
+          lede="Start with the overview, then the how-to guide or the Equity-Carry Vaults (frQQQ & frSPY) guide if you plan to use the app. The rest cover live status, the protocol's guarantees, who can change what, how defaults are priced at exit, how the system is tested, and how to integrate."
         />
 
         <div className="docs-register mt-14" data-viewport-replay="" data-viewport-reveal="">

@@ -88,6 +88,83 @@ export type AuditReport = {
 /** Newest first. This is the order the register renders. */
 export const AUDITS: AuditReport[] = [
   {
+    slug: "2026-12-20-equity-carry-vault-reviews",
+    file: "audits/2026-12-20-equity-carry-vault-reviews.md",
+    title: "Equity-Carry Vaults (frQQQ & frSPY): contracts, Uniswap v4 route, CoW escrow, KMS signer & keeper reviews (16–21 December 2026)",
+    eyebrow: "Product & keeper reviews",
+    date: "2026-12-21",
+    dateLabel: "21 December 2026",
+    external: false,
+    baseline:
+      "Deployed Ethereum Mainnet frQQQ (0x2d77...116a, block 26,669,715) and frSPY (0xFa45...465c, block 26,669,729) from release 3cb93cd2 (frozen ce020143), PR #210 (b4fe7302 / da0437a4 / b2d6cc92), PR #211 (dfebf29c), PR #217 (a62f2efe), and Option 2 Uniswap v4 route PR #218 / #219 (74880769 / 62d930b6 / 06a17484)",
+    scope:
+      "EquityCarryVault (ERC-7540 UUPS proxy), EquityCarryVaultCoreLib, EquityCarryVaultCowLib, EquityCarryOracle, BestExecutionRouter, DexUSDfrStakeSUSDfrRoute + UniswapV4DexSwapAdapter (Option 2 permissionless Uniswap v4 deposit routing), CowOrderEscrow, AWS KMS policy signers (keeper-signer/ ECV lanes), off-chain equity-carry-keeper/ (24/7 slippage-gated auto-settle, adaptive equity slicing, ComposableCoW TWAP, LTV defense), and /equity-carry frontend. Excludes third-party protocol/issuer risk (QQQx/SPYx, CoW solvers, Morpho Blue, Uniswap v4, Chainlink, Pyth) and COW_DELEVERAGE_ENABLED (kept false in production).",
+    method:
+      "Multi-round adversarial review combining Corrovera Crucible Fix-Checks #1–#5 (AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY: 206–214 Foundry tests, 229,376 invariant calls / 0 reverts, pinned mainnet CoW fork pass, 77/77 EIP-170 checks, 85/85 storage layouts), two independent adversarial freeze reviews (427bbce4 & ce020143), PR #210 Independent Review R1 (18603e9f) and Fix-Check #1 (b4fe7302: 217/217 signer tests, 15/15 new behavioral mutants killed, 91/91 keeper tests), PR #211 gas-cap verification (dfebf29c: 3/3 behavioral gas-cap mutants killed, 93/93 keeper tests), PR #217 CoW TWAP verification (a62f2efe: 94/94 keeper tests + live mainnet 1.005730 QQQx TWAP fill), Corrovera Crucible Option 2 R1 (3a9df2b0) and Fix-Check #1 GO (74880769: 8/8 Forge tests, real-production Uniswap v4 3-state pinned mainnet fork at block 26,677,975 with 0 wei primary USDfr mint, CI-pinned Slither 0.11.5, 20/20 assurance controls, 4/4 Etherscan verified), finalized block 26,669,824 24/24 bytecode & timelock-exclusivity checks, and live mainnet non-KYC Uniswap v4 fork + block 26,679,446 open-deposit verification. Explicit limits: independent PR #210 offline live-fork replay was BLOCKED_TECHNICAL (verified via live mainnet eth_simulateV1 + Batch #1 execution); automated and independent engineering reviews complement and do not replace an external third-party human security firm audit.",
+    archive:
+      "audit-reports/corrovera-frv-ecv-cow-twap-final-freeze-ce020143-2026-12-17-independent-review/, corrovera-frv-ecv-autosettle-pr210-fixcheck1-b4fe7302-2026-12-20-independent-review/ & corrovera-crucible-frv-ecv-option2-option3-fc1-bc2986bb-2026-12-21/",
+    summary:
+      "0 Critical / 0 High / 0 Medium open across live smart contracts (3cb93cd2), Option 2 Uniswap v4 deposit routes (Corrovera Crucible Fix-Check #1 GO on 74880769: 0C/0H/0M/0L/2I, 3/3 R1 findings closed, deployed & verified 4/4 on Etherscan, public deposits live 21 Dec), AWS KMS policy signers (GO, 217/217 + 18 behavioral mutants killed), and auto-settling keepers (a62f2efe, 94/94). PR #210 R1 surfaced 1 Medium (K-01) and 9 Low (zero fund loss) and Option 2 R1 surfaced 2 Medium and 1 Low (CRV-ECV-O2-01..03); all Medium and actionable Low findings were remediated and verified closed before mainnet activation, Low availability-only finding S-01/S-02 was accepted in writing by Forest Road prior to granting OPERATOR_ROLE, and two Low contract freeze notes remain documented transparently.",
+    findings: [
+      {
+        id: "CRV-ECV-O2-01",
+        severity: "Medium",
+        title: "UniswapV4DexSwapAdapter quotes omitted authorizedCaller validation so an unbound or misbound adapter advertised available=true before reverting on execution",
+        disposition: "Remediated",
+        note: "Closed in Option 2 commit 74880769 (merged PR #218 62d930b6) by enforcing adapter.authorizedCaller() == address(this) in DexUSDfrStakeSUSDfrRoute.quoteBuy() and quoteUsdfrToUsdc(); verified CLOSED in Corrovera Crucible Fix-Check #1 GO (real-production UniswapV4DexSwapAdapter 3-state pinned mainnet fork check at block 26,677,975, 8/8 Forge tests) and wired atomically on mainnet.",
+      },
+      {
+        id: "CRV-ECV-O2-02",
+        severity: "Medium",
+        title: "Assurance contract-body count check and Slither baseline required updating for DexUSDfrStakeSUSDfrRoute",
+        disposition: "Remediated",
+        note: "Closed in Option 2 commit 74880769 (merged PR #218 62d930b6); verified CLOSED in Corrovera Crucible Fix-Check #1 GO (CI-pinned Slither 0.11.5 PASS 792 findings / 563 fingerprints, assurance-controls.test.mjs 20/20 PASS at 187 scanned bodies, 5,404 scope hashes, UNDECIDED: 0).",
+      },
+      {
+        id: "CRV-ECV-O2-03",
+        severity: "Low",
+        title: "Atomic hash-bound Safe batch wiring and intermediate minAmountOut hygiene for dual frQQQ/frSPY Uniswap v4 adapters",
+        disposition: "Remediated",
+        note: "Closed in Option 2 commit 74880769 via hash-bound atomic Safe MultiSend deployment script verified CLOSED in Corrovera Crucible Fix-Check #1 GO; executed atomically on mainnet on 21 December 2026 with both adapters bound to their respective routes and Route 0 deactivated.",
+      },
+      {
+        id: "ECV-PR210-K-01",
+        severity: "Medium",
+        title: "Auto-action reverts shared the defensive revert counter and could halt emergency deleverage",
+        disposition: "Remediated",
+        note: "Closed in PR #210 commit b4fe7302 by isolating auto-settle and auto-buy revert counters and backoff timers from defensive consecutiveReverts / 5-strike halt; verified closed in Independent Fix-Check #1 (unmodified R1 PoC no longer reproduces).",
+      },
+      {
+        id: "ECV-PR210-S-01-S-02",
+        severity: "Low",
+        title: "Compromised keeper OPERATOR_ROLE credential could open unfillable 1-hour CoW orders blocking settlement or redemption",
+        disposition: "Accepted",
+        note: "Zero fund-loss path (vault enforces on-chain oracle price floors). Accepted in writing by Forest Road on 20 December 2026 with full disclosure (including that guardian cannot cancel an unexpired operator BUY on a healthy vault or operator SELL during Unwinding, and an open Unwinding SELL pauses finalizeRedeemEpoch until OPERATOR_ROLE is revoked or admin intervenes). Mitigated operationally by isolated AWS KMS policy signers, 1-hour max order TTL, and immediate TreasurySafe role-revocation authority.",
+      },
+      {
+        id: "ECV-PR210-K-02-K-07-S-03",
+        severity: "Low",
+        title: "24-decimal sUSDfr clamp, quote-tightened minTargetOut, settle retry backoff, rollback state handling, and signer S-03 3.5M gas-cap mutant coverage",
+        disposition: "Remediated",
+        note: "Closed all 6 keeper Lows (K-02..K-07) and signer Low S-03 in PR #210 b4fe7302 / da0437a4 (including Fix-Check #1 follow-ups FC1-01 exponential buy backoff, FC1-02 replaced-auto-tx defense isolation, and FC1-03 rollback state compatibility); verified in Fix-Check #1 (91/91 -> 93/93 -> 94/94 keeper tests, 15/15 signer mutants killed).",
+      },
+      {
+        id: "ECV-FREEZE-L-01",
+        severity: "Low",
+        title: "Small direct equity-token donation to CowOrderEscrow during an open order can trigger the reserve gate until admin adopts or releases it",
+        disposition: "Deferred",
+        note: "Availability-only Low from ce020143 freeze review (zero fund loss; protects share pricing from unexpected escrow balances). Tracked for a future timelocked library upgrade to add a NAV-relative dust threshold or bounded operator adoption.",
+      },
+      {
+        id: "ECV-FREEZE-L-02",
+        severity: "Low",
+        title: "Admin unbind of a stuck CoW escrow requires keeping deposits paused operationally until frozen escrow tokens are recovered",
+        disposition: "Deferred",
+        note: "Governance-only recovery path (ce020143 freeze review). Mitigated operationally by keeping depositsPaused=true across any emergency unbind/recovery sequence; tracked for on-chain deposit-gate enforcement in a future timelocked library upgrade.",
+      },
+    ],
+  },
+  {
     slug: "2026-12-18-formal-math-verification",
     file: "audits/2026-12-18-formal-math-verification.md",
     title: "Core smart-contract math formal verification: Halmos 0.3.3 & Lean 4.14.0 (18 December 2026)",

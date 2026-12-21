@@ -57,6 +57,7 @@ import {
   RPC_PROXY_UPSTREAM_TIMEOUT_MS,
 } from "@/lib/rpcProxyShared";
 import {isPrivateOrReservedHost} from "@/lib/serverHostGuard.server";
+import {ECV_BROWSER_WRITE_SIGNATURES, resolveEquityCarryVaults} from "@/lib/equityCarryVault";
 import {YN_VAULT_READ_SIGNATURES, YN_VAULT_WRITE_SIGNATURES} from "@/lib/yieldNetworkVault";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -344,6 +345,43 @@ const YN_RESERVED_NON_VAULT_TARGETS: ReadonlySet<string> = new Set([
   MESSAGE_TRANSMITTER_V2_MAINNET,
 ]);
 
+/**
+ * Optional Equity-Carry Vault (`frQQQ` / `frSPY`) browser preflight-simulation & gas-estimation selectors.
+ * Least-privilege: exact 6 write/simulation selectors strictly at depth === 0 (never inside Multicall3).
+ * Active ONLY when `NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED === "true"` with strict EIP-55 addresses.
+ */
+const ECV_VAULT_WRITE_SELECTORS: ReadonlySet<string> = selectorSet(ECV_BROWSER_WRITE_SIGNATURES);
+const ECV_DEPLOY_TARGET_TRANCHE_SELECTOR = toFunctionSelector(
+  "deployTargetTranche(uint256,uint256,(uint256,uint256,uint256,bytes)[],bytes[])",
+).toLowerCase();
+
+/**
+ * Enforces canonical empty dynamic arrays (`[], []`) on browser `deployTargetTranche` simulations:
+ * exact 196 bytes (4-byte selector + borrowUsdc + minTargetOut + offset 0x80 + offset 0xa0 + len 0 + len 0),
+ * preventing unauthenticated callers from feeding arbitrary nested split-leg bytes into `/api/rpc`.
+ */
+function isCanonicalEmptyDeployTargetTranche(hexData: string): boolean {
+  if (hexData.length !== 2 + 196 * 2) return false;
+  const word2 = hexData.slice(10 + 64 * 2, 10 + 64 * 3).toLowerCase();
+  const word3 = hexData.slice(10 + 64 * 3, 10 + 64 * 4).toLowerCase();
+  const word4 = hexData.slice(10 + 64 * 4, 10 + 64 * 5).toLowerCase();
+  const word5 = hexData.slice(10 + 64 * 5, 10 + 64 * 6).toLowerCase();
+  return (
+    word2 === "0000000000000000000000000000000000000000000000000000000000000080" &&
+    word3 === "00000000000000000000000000000000000000000000000000000000000000a0" &&
+    word4 === "0000000000000000000000000000000000000000000000000000000000000000" &&
+    word5 === "0000000000000000000000000000000000000000000000000000000000000000"
+  );
+}
+
+function enabledEcvVaultAddresses(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string[] {
+  return resolveEquityCarryVaults(env)
+    .map((v) => v.address.toLowerCase())
+    .filter((lower) => lower !== ZERO_ADDRESS && !YN_RESERVED_NON_VAULT_TARGETS.has(lower));
+}
+
 function enabledYnVaultAddress(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | null {
@@ -475,6 +513,8 @@ const DEPTH_ZERO_ONLY_SELECTORS: ReadonlySet<string> = new Set([
   // CRV-YN-FE-01: all 7 YieldNetworkVault write selectors are permitted strictly at depth === 0
   // (top-level pre-wallet simulation / eth_estimateGas) and FORBIDDEN inside Multicall3.aggregate3.
   ...YIELD_NETWORK_VAULT_WRITE_SELECTORS,
+  // Equity-Carry Vault (`frQQQ` / `frSPY`) write selectors: permitted strictly at depth === 0 only.
+  ...ECV_VAULT_WRITE_SELECTORS,
 ]);
 
 const SAFE_SIM_ABI = parseAbi([
@@ -1511,6 +1551,11 @@ function buildProtocolSelectorMap(
   if (ynAddr && !map.has(ynAddr)) {
     map.set(ynAddr, YIELD_NETWORK_VAULT_SELECTORS);
   }
+  for (const ecvAddr of enabledEcvVaultAddresses(env)) {
+    if (!map.has(ecvAddr)) {
+      map.set(ecvAddr, ECV_VAULT_WRITE_SELECTORS);
+    }
+  }
   return map;
 }
 
@@ -1584,6 +1629,9 @@ function targetCallDataAllowed(
   const allowedSelectors = selectorMap.get(target);
   if (!allowedSelectors || !allowedSelectors.has(selector)) return false;
   if (depth > 0 && DEPTH_ZERO_ONLY_SELECTORS.has(selector)) return false;
+  if (selector === ECV_DEPLOY_TARGET_TRANCHE_SELECTOR && !isCanonicalEmptyDeployTargetTranche(hexData)) {
+    return false;
+  }
   return true;
 }
 
@@ -1610,6 +1658,7 @@ function callShapeRefusal(
   allowedCallAddresses?: ReadonlySet<string> | null,
   customCallAllowlist = false,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  precomputedSelectorMap?: ReadonlyMap<string, ReadonlySet<string>>,
 ): JsonRpcError | null {
   if (!params || params.length < 1 || params.length > 2) return {...ENTRY_REFUSALS.callShape};
   const [transaction, block] = params;
@@ -1634,7 +1683,7 @@ function callShapeRefusal(
     if (!allowedCallAddresses.has(target)) {
       return {...ENTRY_REFUSALS.callDisallowedTarget};
     }
-    const selectorMap = buildProtocolSelectorMap(chainId ?? CHAIN_ID, env);
+    const selectorMap = precomputedSelectorMap ?? buildProtocolSelectorMap(chainId ?? CHAIN_ID, env);
     // For custom caller-provided test allowlists with unknown synthetic addresses, enforce selector rules
     // whenever the target is a known protocol/third-party contract; for default public chains, fail closed.
     const from = typeof transaction.from === "string" ? transaction.from : undefined;
@@ -1720,6 +1769,9 @@ export function defaultAllowedCallAddresses(
   }
   const ynAddr = enabledYnVaultAddress(env);
   if (ynAddr) addresses.add(ynAddr);
+  for (const ecvAddr of enabledEcvVaultAddresses(env)) {
+    addresses.add(ecvAddr);
+  }
   return addresses;
 }
 
@@ -1729,6 +1781,8 @@ export function rpcProxyEntryRefusal(
   options?: {
     allowedLogAddresses?: ReadonlySet<string> | null;
     allowedCallAddresses?: ReadonlySet<string> | null;
+    customCallAllowlist?: boolean;
+    precomputedSelectorMap?: ReadonlyMap<string, ReadonlySet<string>>;
     chainId?: number;
     env?: Readonly<Record<string, string | undefined>>;
   },
@@ -1764,13 +1818,22 @@ export function rpcProxyEntryRefusal(
     return null;
   }
   if (entry.method === "eth_call" || entry.method === "eth_estimateGas") {
-    const customAllowlist = options?.allowedCallAddresses !== undefined;
-    const allowedCalls = customAllowlist
-      ? options.allowedCallAddresses
-      : chainId !== undefined
-        ? defaultAllowedCallAddresses(chainId, env)
-        : null;
-    return callShapeRefusal(entry.method, entry.params, chainId, allowedCalls, customAllowlist, env);
+    const customAllowlist = options?.customCallAllowlist ?? options?.allowedCallAddresses !== undefined;
+    const allowedCalls =
+      options?.allowedCallAddresses !== undefined
+        ? options.allowedCallAddresses
+        : chainId !== undefined
+          ? defaultAllowedCallAddresses(chainId, env)
+          : null;
+    return callShapeRefusal(
+      entry.method,
+      entry.params,
+      chainId,
+      allowedCalls,
+      customAllowlist,
+      env,
+      options?.precomputedSelectorMap,
+    );
   }
   if (entry.method === "eth_getStorageAt" && !storageShapeAllowed(entry.params)) {
     return {...ENTRY_REFUSALS.storageShape};
@@ -2580,15 +2643,22 @@ export async function handleRpcProxyRequest(request: Request, options: RpcProxyO
     options.allowedLogAddresses !== undefined
       ? options.allowedLogAddresses
       : defaultAllowedLogAddresses(chainId);
-  const allowedCallAddresses =
-    options.allowedCallAddresses !== undefined
-      ? options.allowedCallAddresses
-      : defaultAllowedCallAddresses(chainId, env);
+  const customCallAllowlist = options.allowedCallAddresses !== undefined;
+  const hasCallEntry = entries.some((entry) => entry.method === "eth_call" || entry.method === "eth_estimateGas");
+  const allowedCallAddresses = customCallAllowlist
+    ? options.allowedCallAddresses
+    : hasCallEntry
+      ? defaultAllowedCallAddresses(chainId, env)
+      : undefined;
+  const precomputedSelectorMap =
+    hasCallEntry && allowedCallAddresses ? buildProtocolSelectorMap(chainId, env) : undefined;
   let fullBlockCount = 0;
   const refusals = entries.map((entry) => {
     const refusal = rpcProxyEntryRefusal(entry, {
       allowedLogAddresses,
-      ...(options.allowedCallAddresses !== undefined ? {allowedCallAddresses} : {}),
+      allowedCallAddresses,
+      customCallAllowlist,
+      precomputedSelectorMap,
       chainId,
       env,
     });

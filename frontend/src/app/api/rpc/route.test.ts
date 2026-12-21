@@ -1729,4 +1729,115 @@ describe("safe read micro-caching", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body).toEqual({jsonrpc: "2.0", id: 1, result: "0x1"});
   });
+
+  it("allowlists configured Equity-Carry Vault write simulations strictly at depth 0 when enabled", async () => {
+    const ecvFrqqq = "0x2d77c32144B60Dc816aD8630211a7ed0646F116a" as const;
+    const ecvFrspy = "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c" as const;
+    const reqDepositData = encodeFunctionData({
+      abi: parseAbi(["function requestDeposit(uint256 assetsUsdc, address receiver) returns (uint256)"]),
+      functionName: "requestDeposit",
+      args: [1_000_000_000n, "0x010B23B2f2A5F6bC4ce0c68A5f65c248c1129831"],
+    });
+    const setTvlCapData = encodeFunctionData({
+      abi: parseAbi(["function setTvlCap(uint256 newCapUsdc)"]),
+      functionName: "setTvlCap",
+      args: [1n],
+    });
+    const enabledEnv = {
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: ecvFrqqq,
+      NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS: ecvFrspy,
+    };
+
+    // 1. Feature flag OFF -> refused (-32602)
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: reqDepositData}, "latest"]},
+        {chainId: 1, env: {NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "false", NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: ecvFrqqq}},
+      )?.code,
+    ).toBe(-32602);
+
+    // 2. Feature flag ON -> top-level eth_call & eth_estimateGas for requestDeposit allowed on both frQQQ & frSPY
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: reqDepositData}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_estimateGas", params: [{to: ecvFrspy, data: reqDepositData}]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+
+    // 3. Unauthorized admin selector (setTvlCap) remains refused (-32602)
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: setTvlCapData}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // 4. Nested inside Multicall3.aggregate3 remains refused (-32602, depth > 0)
+    const multicallData = encodeFunctionData({
+      abi: parseAbi(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable"]),
+      functionName: "aggregate3",
+      args: [[{target: ecvFrqqq, allowFailure: false, callData: reqDepositData}]],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [{to: "0xcA11bde05977b3631167028862be2a173976CA11", data: multicallData}, "latest"],
+        },
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // 5. deployTargetTranche requires canonical empty dynamic arrays ([], []) at depth 0
+    const deployTrancheAbi = parseAbi([
+      "function deployTargetTranche(uint256 borrowUsdc, uint256 minTargetOut, (uint256 routeIndex, uint256 amountIn, uint256 minAmountOut, bytes routeData)[] targetSplitLegs, bytes[] targetRouteData) returns (uint256)",
+    ]);
+    const canonicalEmptyTranche = encodeFunctionData({
+      abi: deployTrancheAbi,
+      functionName: "deployTargetTranche",
+      args: [1_000_000_000n, 1_000_000_000_000_000_000n, [], []],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: canonicalEmptyTranche}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+
+    const nonEmptyRouteTranche = encodeFunctionData({
+      abi: deployTrancheAbi,
+      functionName: "deployTargetTranche",
+      args: [1_000_000_000n, 1_000_000_000_000_000_000n, [], ["0xdeadbeef"]],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: nonEmptyRouteTranche}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    const nonEmptyLegTranche = encodeFunctionData({
+      abi: deployTrancheAbi,
+      functionName: "deployTargetTranche",
+      args: [
+        1_000_000_000n,
+        1_000_000_000_000_000_000n,
+        [{routeIndex: 0n, amountIn: 1_000_000_000n, minAmountOut: 1n, routeData: "0x"}],
+        [],
+      ],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: nonEmptyLegTranche}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+  });
 });

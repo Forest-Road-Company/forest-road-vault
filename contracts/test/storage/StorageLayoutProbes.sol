@@ -37,6 +37,14 @@ import {BridgeMixedInterestLib} from "../../src/libraries/BridgeMixedInterestLib
 import {BorrowerPayoutLib} from "../../src/libraries/BorrowerPayoutLib.sol";
 import {VaultAccrualLib} from "../../src/libraries/VaultAccrualLib.sol";
 import {YieldNetworkVaultMath} from "../../src/partners/YieldNetworkVaultMath.sol";
+import {BestExecutionRouter} from "../../src/structured/BestExecutionRouter.sol";
+import {CowOrderEscrow} from "../../src/structured/CowOrderEscrow.sol";
+import {EquityCarryOracle} from "../../src/structured/EquityCarryOracle.sol";
+import {EquityCarryVaultMath} from "../../src/structured/EquityCarryVaultMath.sol";
+import {AtomicDvPRoute} from "../../src/structured/routes/AtomicDvPRoute.sol";
+import {CurveStableSwapNgAdapter} from "../../src/structured/adapters/CurveStableSwapNgAdapter.sol";
+import {UniswapV3DexSwapAdapter} from "../../src/structured/adapters/UniswapV3DexSwapAdapter.sol";
+import {UniswapV4DexSwapAdapter, V4PoolKey} from "../../src/structured/adapters/UniswapV4DexSwapAdapter.sol";
 
 /// @dev Compiler-visible probe for ReserveManager's ERC-7201 storage root. Production contracts
 ///      intentionally hold this struct at a namespaced assembly slot, which makes their ordinary
@@ -118,4 +126,22 @@ contract StorageLayoutAggregateProbe {
     YieldNetworkVaultMath.LossEvent internal ynLossEvent;
     YieldNetworkVaultMath.UserAccount internal ynUserAccount;
     YieldNetworkVaultMath.WithdrawalRecord internal ynWithdrawalRecord;
+    BestExecutionRouter.Layout internal ecvRouterLayout;
+    BestExecutionRouter.RouteEntry internal ecvRouterRouteEntry;
+    CowOrderEscrow.Layout internal ecvCowEscrowLayout;
+    EquityCarryOracle.Layout internal ecvOracleLayout;
+    EquityCarryVaultMath.CowOrder internal ecvCowOrder;
+    EquityCarryVaultMath.DepositEpoch internal ecvDepositEpoch;
+    EquityCarryVaultMath.Layout internal ecvLayout;
+    EquityCarryVaultMath.ModuleBindings internal ecvModuleBindings;
+    EquityCarryVaultMath.QueuePosition internal ecvQueuePosition;
+    EquityCarryVaultMath.RedeemEpoch internal ecvRedeemEpoch;
+    AtomicDvPRoute.Layout internal ecvAtomicDvPLayout;
+    CurveStableSwapNgAdapter.Layout internal ecvCurveAdapterLayout;
+    CurveStableSwapNgAdapter.CurvePoolEntry internal ecvCurvePoolEntry;
+    UniswapV3DexSwapAdapter.Layout internal ecvUniV3AdapterLayout;
+    UniswapV3DexSwapAdapter.RoutePath internal ecvUniV3RoutePath;
+    UniswapV4DexSwapAdapter.Layout internal ecvUniV4AdapterLayout;
+    UniswapV4DexSwapAdapter.V4RoutePath internal ecvUniV4RoutePath;
+    V4PoolKey internal ecvUniV4PoolKey;
 }

@@ -26,6 +26,14 @@ export const DOCS: DocEntry[] = [
       "Step by step: connect a wallet, check what your address can do, get USDfr, stake it for yield, exit through the redemption queue, and track your position.",
   },
   {
+    slug: "equity-carry",
+    file: "equity-carry.md",
+    title: "Equity-Carry Vaults (frQQQ & frSPY)",
+    eyebrow: "Structured vaults",
+    summary:
+      "How Forest Road's positive-carry equity vaults pair institutional sUSDfr private-credit yield with Nasdaq-100 (frQQQ) and S&P 500 (frSPY) exposure — including a step-by-step how-to guide, portfolio breakdown, claim mechanics, live contracts, and audit history.",
+  },
+  {
     slug: "status",
     file: "status.md",
     title: "Live deployment status",

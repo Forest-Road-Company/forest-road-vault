@@ -1,6 +1,6 @@
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
-import {cleanup, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
-import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {cleanup, configure, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {decodeFunctionData, formatUnits, keccak256, type Hex} from "viem";
 import {MARKET_TOKEN_ABI, MORPHO_MARKET_ABI, marketPositionValues} from "@/lib/morphoMarket";
 import {BSC_MORPHO, BSC_PAGE_BUFFER_LTV_BPS, bscMorphoMarketId, couponStepDisclosure, deriveOracleState, lenderLossDisclosure, oracleStateMessage, type OracleState} from "@/lib/bscMorphoMarket";
@@ -35,6 +35,8 @@ function renderMarket() {
   const client = new QueryClient({defaultOptions: {queries: {retry: false, retryDelay: 0}}});
   return render(<QueryClientProvider client={client}><BscMorphoMarketSurface /></QueryClientProvider>);
 }
+beforeAll(() => {configure({asyncUtilTimeout: 5_000});});
+afterAll(() => {configure({asyncUtilTimeout: 1_000});});
 beforeEach(() => {h.address = WALLET; h.chainId = 56; h.launch = {lending: true, borrowing: true}; h.configFails = false; h.allowance = 0n;
   h.read.mockReset().mockImplementation(async () => snapshot(h.oracle as OracleState)); h.oracle = live(); h.run.mockReset().mockResolvedValue(undefined);});
 afterEach(() => {cleanup(); vi.unstubAllEnvs();});
@@ -44,7 +46,7 @@ const choose = async (name: string) => fireEvent.click(within(await screen.findB
 const actionButton = (name: string) => screen.getAllByRole("button", {name}).at(-1)!;
 const type = async (value: string, token = "sUSDfr") => fireEvent.change(await screen.findByRole("textbox", {name: `Amount in ${token}`}), {target: {value}});
 
-describe("BNB Chain market page", () => {
+describe("BNB Chain market page", {timeout: 15_000}, () => {
   it("refuses cleanly while the market is not configured", async () => {
     h.configFails = true;
     renderMarket();

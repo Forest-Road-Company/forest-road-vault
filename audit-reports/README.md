@@ -85,8 +85,23 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   reverts); exact `0`-wei 4-chain `sUSDfr` bridge conservation (`100,787.172802 sUSDfr` across
   Ethereum, Base, BSC, and Solana); `17/17` runtime bytecode parity; `48h` Ethereum / `5-day`
   Solana timelocks; and `0/4` deployer admin roles.
+- **16–21 December 2026:** **Equity-Carry Vaults (`frQQQ` & `frSPY`), KMS Signers, 24/7 Keepers &
+  Option 2 Uniswap v4 Deposit Route (`GO`)** — indexed on the live
+  **[Audit Register](https://forestroadvault.com/docs/audit/2026-12-20-equity-carry-vault-reviews)**
+  and **[Equity-Carry Vaults Guide](https://forestroadvault.com/docs/equity-carry)**: `0 C / 0 H /
+  0 M` open across frozen smart contracts (`3cb93cd2` / `ce020143`, five Corrovera Crucible
+  fix-check rounds + two independent adversarial freeze reviews, `214/214` Foundry tests,
+  `229,376` invariant calls / `0` reverts), Option 2 Uniswap v4 deposit routing
+  (`DexUSDfrStakeSUSDfrRoute` + `UniswapV4DexSwapAdapter`, Corrovera Crucible Fix-Check #1 **`GO`**
+  `0 C / 0 H / 0 M / 0 L / 2 I` on `74880769`, `3/3` R1 findings closed, PR #218/#219, pinned
+  mainnet Uniswap v4 fork check confirming `0` wei primary `USDfr` mint, `4/4` Etherscan verified),
+  AWS KMS policy signers (`GO`, `217/217` tests, `18` behavioral mutants killed), and
+  `equity-carry-keeper/` (`94/94` tests, PR #210/#211/#217). Live on Ethereum Mainnet since
+  20 December 2026 (`frQQQ` `0x2d77...116a`, `frSPY` `0xFa45...465c`; `48h` `ForestRoadTimelock`
+  sole upgrader) with permissionless Uniswap v4 public deposits (`allowlistEnabled = false`, Route
+  `0` deactivated) live since 21 December 2026 (block `26,679,446`).
 
-### Current Open-Finding Status (18 December 2026)
+### Current Open-Finding Status (21 December 2026)
 
 - **`LMV-09`, `LMV-14`, and `LMV-18`:** Remediated on live Ethereum mainnet proxies via Stage 2 on
   6 December 2026 (block `26,569,101`, tx `0xdd4b...00f3`).
@@ -96,8 +111,15 @@ and **[Live Deployment Status](https://forestroadvault.com/docs/status)**:
   item is retained **Open** in the register pending independent Corrovera confirmation and live
   liquidation execution.
 - **Yield Network Vault v5.0 Option A (LIVE on Ethereum mainnet, `0xc995...DEd5`):** `0` open
-  Critical/High/Medium/Low findings following Corrovera Round-2 `GO` (`0023e07c` / `acfb8fec`);
+  Critical/High/Medium/Low findings following Corrovera Round-2 `GO` (`0023e07c` / `acfb8fec`),
+  with Option A Phase 2 (`FRV-YN-EXEMPT-02` executed 20 December 2026, block `26,669,316`) live;
   earlier deployed v4.5 vault (`0xfA44...B6d7`) is kept permanently dormant (`tvlCapUsdc = 0`) unused.
+- **Equity-Carry Vaults (`frQQQ` `0x2d77...116a` & `frSPY` `0xFa45...465c`, LIVE on Ethereum
+  mainnet):** `0` open Critical/High/Medium findings across contracts, Option 2 Uniswap v4 routes
+  (`GO` `0C/0H/0M/0L/2I`), KMS signers (`GO`), and keepers; Low availability-only finding
+  `S-01`/`S-02` accepted in writing by Forest Road prior to `OPERATOR_ROLE` grant, two Low freeze
+  notes (`ECV-FREEZE-L-01`/`L-02`) documented transparently, and `COW_DELEVERAGE_ENABLED` kept
+  `false` in production.
 
 Raw working archives and reproduction recipes for unremediated/live mechanisms remain withheld
 under Forest Road's responsible disclosure policy ([SECURITY.md](../SECURITY.md)).

@@ -42,7 +42,7 @@ each change actually applied, observed the intended failures, restored the sourc
 and reran the passing cases. This matters because a test that stays green after the behavior it is
 supposed to protect is removed provides no useful evidence.
 
-**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 20 December 2026).** Commit `ee9b228a`
+**LMV Stage 2, US 30/360, and December 2026 audit releases (updated 21 December 2026).** Commit `ee9b228a`
 (`ee9b228ad05e5a5888c1aa496ea53318036d37a3`) addresses `LMV-09`, `LMV-14`, `LMV-18`, and the smart-contract
 findings from Corrovera Security's November reviews, passed Corrovera's independent delta re-audit
 (`PASS`, 24 November 2026), and completed exact-commit hosted CI (`Security gates` Run #753,
@@ -111,6 +111,21 @@ for full per-suite counts, theorem inventories, and explicit trust boundaries (m
 `SafeERC20` whole-contract composition remains scoped for Phase 4, and custody, off-chain
 attestation truthfulness, legal enforceability, and governance key security remain outside
 mathematical proof).
+
+**Equity-Carry Vaults (`frQQQ` & `frSPY`) and Option 2 Uniswap v4 Deposit Routing (20–21 December 2026).**
+`frQQQ` (`0x2d77…116a`, block `26,669,715`) and `frSPY` (`0xFa45…465c`, block `26,669,729`)
+completed five Corrovera Crucible fix-check rounds (`427bbce4` / `a04e4cde` / `72f4d5d7`), two
+independent adversarial freeze reviews (`ce020143`, `0 C / 0 H / 0 M`, `214/214` Foundry tests,
+`229,376` invariant calls / `0` reverts), PR #210/#211/#217 keeper & AWS KMS signer reviews (`GO`,
+`217/217` signer tests with `18` behavioral mutants killed, `94/94` keeper tests), and Corrovera
+Crucible Option 2 Fix-Check #1 **`GO`** (`0 C / 0 H / 0 M / 0 L / 2 I`, `3/3` R1 findings closed
+on `74880769`, merged in PR #218 `62d930b6` / PR #219 `06a17484`, real-production Uniswap v4
+mainnet fork check at block `26,677,975` confirming `0` wei primary `USDfr` mint, `4/4` Etherscan
+verified) before opening permissionless public deposits (`allowlistEnabled = false`, Route `0`
+deactivated) at block `26,679,446`. See the
+[Equity-Carry Vault Security Reviews](/docs/audit/2026-12-20-equity-carry-vault-reviews) and
+[Equity-Carry Vaults guide](/docs/equity-carry) for full findings, dispositions, and explicit
+review limitations.
 
 See the [Audit Register](/docs/audit) for every dated report, scope, and caveat.
 

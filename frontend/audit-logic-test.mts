@@ -925,8 +925,8 @@ check("logs: zero chunk size is rejected", rejectedBadChunk);
         ciWorkflow.includes("run: npm run build"),
     );
     const frontendCiJob = ciWorkflow.slice(ciWorkflow.indexOf("\n  frontend:"));
-    const frontendFoundrySetup = frontendCiJob.indexOf(
-      "uses: foundry-rs/foundry-toolchain@v1",
+    const frontendFoundrySetup = frontendCiJob.search(
+      /uses:\s*foundry-rs\/foundry-toolchain@(?:v1|[0-9a-f]{40}\b)/,
     );
     const frontendForgeBuild = frontendCiJob.indexOf("run: forge build");
     const frontendNpmTest = frontendCiJob.indexOf("run: npm test");

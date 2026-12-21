@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 21 December 2026 Equity-Carry Vaults (`frQQQ` & `frSPY`), Option 2 Uniswap v4 Route & Public Docs Sync (`1,207` allowlisted entries)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `contracts/src/structured/**` (live Etherscan-verified `EquityCarryVault`, libraries, `EquityCarryOracle`, `BestExecutionRouter`, `CowOrderEscrow`, adapters, and Option 2 `DexUSDfrStakeSUSDfrRoute`), `contracts/test/structured/` (`5` self-contained suites), `contracts/{storage-layout.json,slither-baseline.json}`, `contracts/test/storage/StorageLayoutProbes.sol`, `ADR/{README.md,0049-quarterly-equity-carry-vault.md}`, `docs/threat-model.md`, `README.md`, `audit-reports/README.md`, `.gitignore`, and `frontend/` (ECV `/equity-carry` surface, `/api/equity-carry/{state,quote}`, `/docs/equity-carry`, `/docs/addresses`, `/docs/audit/2026-12-20-equity-carry-vault-reviews`, `/docs/{how-to,status,security}`, `audits.ts`, `docs.ts`, `rpcProxy.server.ts`, `chain.ts`) | `812ea824f93b3224a5e90db3b7962499f9bef110` (PR #220; includes Option 2 PR #218 `62d930b6` & PR #219 `06a17484`) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`, `1,203` allowlisted blobs + `4` gitlinks scanned, `4,588` private paths blocked, `0` leaks; verified `forge build` PASS across all `574` Solidity files in the materialized public tree). Lifts pre-launch withholding on live Ethereum mainnet Equity-Carry Vault contracts, ADR-0049, threat model, storage/Slither baselines, frontend UI, and 21 December documentation & audit records (recording live 20 Dec deployment, Corrovera Crucible Option 2 Fix-Check #1 `GO` `0C/0H/0M/0L/2I`, `4/4` Etherscan-verified Uniswap v4 deposit routes, Route `0` deactivation, and `allowlistEnabled = false` permissionless public deposits at block `26,679,446`). Private mainnet manifests (`contracts/deployments/1-*.json`), deploy scripts (`DeployEquityCarry*.s.sol`), operational keepers (`equity-carry-keeper/`), AWS KMS signers (`keeper-signer/`), operations manual, and raw audit archives remain strictly blocked. |
+
 ## 20 December 2026 Yield Network Vault v5.0 Option A Phase-2 Cutover Sync (`4` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

@@ -2550,6 +2550,744 @@
       }
     ]
   },
+  "contracts/src/structured/adapters/CurveStableSwapNgAdapter.sol:CurvePoolEntry": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "address",
+        "name": "pool"
+      },
+      {
+        "type": "int128",
+        "name": "indexA"
+      },
+      {
+        "type": "int128",
+        "name": "indexB"
+      },
+      {
+        "type": "bool",
+        "name": "supportsReceiver"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/adapters/CurveStableSwapNgAdapter.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "address",
+        "name": "authorizedCaller"
+      },
+      {
+        "type": "bool",
+        "name": "paused"
+      },
+      {
+        "type": "CurvePoolEntry[]",
+        "name": "pools"
+      }
+    ],
+    "namespace": "forestroad.storage.CurveStableSwapNgAdapter",
+    "slot": "0x10dfa6f9cd5ca682edcf6a81418708f507447217b9de00eac6a4fd84c72f2f00"
+  },
+  "contracts/src/structured/adapters/UniswapV3DexSwapAdapter.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "address",
+        "name": "authorizedCaller"
+      },
+      {
+        "type": "bool",
+        "name": "paused"
+      },
+      {
+        "type": "RoutePath[]",
+        "name": "pathsAtoB"
+      },
+      {
+        "type": "RoutePath[]",
+        "name": "pathsBtoA"
+      }
+    ],
+    "namespace": "forestroad.storage.UniswapV3DexSwapAdapter",
+    "slot": "0xa91a8c5baa6ab06bc4a1e0c4bae0cbf3f6d6cc23cc3f3498ffeb15256f45c800"
+  },
+  "contracts/src/structured/adapters/UniswapV3DexSwapAdapter.sol:RoutePath": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "address[]",
+        "name": "tokens"
+      },
+      {
+        "type": "uint24[]",
+        "name": "fees"
+      },
+      {
+        "type": "address[]",
+        "name": "pools"
+      },
+      {
+        "type": "bytes",
+        "name": "encodedPath"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/adapters/UniswapV4DexSwapAdapter.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "address",
+        "name": "authorizedCaller"
+      },
+      {
+        "type": "bool",
+        "name": "paused"
+      },
+      {
+        "type": "bool",
+        "name": "inUnlock"
+      },
+      {
+        "type": "V4RoutePath[]",
+        "name": "pathsAtoB"
+      },
+      {
+        "type": "V4RoutePath[]",
+        "name": "pathsBtoA"
+      }
+    ],
+    "namespace": "forestroad.storage.UniswapV4DexSwapAdapter",
+    "slot": "0xfd254c6a2bc752d45cd9783f2e0b945bb1651829b8c3b0e994fbd497ce512900"
+  },
+  "contracts/src/structured/adapters/UniswapV4DexSwapAdapter.sol:V4PoolKey": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "address",
+        "name": "currency0"
+      },
+      {
+        "type": "address",
+        "name": "currency1"
+      },
+      {
+        "type": "uint24",
+        "name": "fee"
+      },
+      {
+        "type": "int24",
+        "name": "tickSpacing"
+      },
+      {
+        "type": "address",
+        "name": "hooks"
+      }
+    ]
+  },
+  "contracts/src/structured/adapters/UniswapV4DexSwapAdapter.sol:V4RoutePath": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "V4PoolKey[]",
+        "name": "keys"
+      },
+      {
+        "type": "bytes32[]",
+        "name": "poolIds"
+      },
+      {
+        "type": "bool[]",
+        "name": "zeroForOnes"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/BestExecutionRouter.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "address",
+        "name": "vault"
+      },
+      {
+        "type": "uint16",
+        "name": "maxQuoteDriftBps"
+      },
+      {
+        "type": "RouteEntry[]",
+        "name": "susdfrRoutes"
+      },
+      {
+        "type": "RouteEntry[]",
+        "name": "targetRoutes"
+      },
+      {
+        "type": "mapping(address => bool)",
+        "name": "isSUSDfrRouteRegistered"
+      },
+      {
+        "type": "mapping(address => bool)",
+        "name": "isTargetRouteRegistered"
+      }
+    ],
+    "namespace": "forestroad.storage.BestExecutionRouter",
+    "slot": "0xa6914e98f29474737a55e5cc1d3e09c3b2e88f07c7ab3bf2f0452f2390b09a00"
+  },
+  "contracts/src/structured/BestExecutionRouter.sol:RouteEntry": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "address",
+        "name": "route"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/CowOrderEscrow.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "bool",
+        "name": "active"
+      },
+      {
+        "type": "bool",
+        "name": "isBuy"
+      },
+      {
+        "type": "bool",
+        "name": "isTwap"
+      },
+      {
+        "type": "uint16",
+        "name": "numParts"
+      },
+      {
+        "type": "uint32",
+        "name": "startTime"
+      },
+      {
+        "type": "uint32",
+        "name": "partDuration"
+      },
+      {
+        "type": "uint32",
+        "name": "validTo"
+      },
+      {
+        "type": "uint64",
+        "name": "orderNonce"
+      },
+      {
+        "type": "bytes32",
+        "name": "orderId"
+      },
+      {
+        "type": "bytes32",
+        "name": "appData"
+      },
+      {
+        "type": "uint256",
+        "name": "partSellAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "minPartLimit"
+      },
+      {
+        "type": "uint256",
+        "name": "totalSellAmount"
+      },
+      {
+        "type": "bool",
+        "name": "pendingCleanup"
+      },
+      {
+        "type": "bool",
+        "name": "pendingCleanupIsTwap"
+      },
+      {
+        "type": "uint32",
+        "name": "pendingCleanupValidTo"
+      },
+      {
+        "type": "bytes32",
+        "name": "pendingCleanupOrderId"
+      },
+      {
+        "type": "uint256",
+        "name": "pendingCleanupTargetCap"
+      }
+    ],
+    "namespace": "forestroad.storage.CowOrderEscrow",
+    "slot": "0xf765a4d2c0bb2e675fc4f30e8e291163bf84b11afa9ff92b9c73077054aa9500"
+  },
+  "contracts/src/structured/EquityCarryOracle.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "IAggregatorV3",
+        "name": "primaryFeed"
+      },
+      {
+        "type": "uint256",
+        "name": "primaryFeedScale"
+      },
+      {
+        "type": "uint64",
+        "name": "primaryMaxStale"
+      },
+      {
+        "type": "IAggregatorV3",
+        "name": "secondaryFeed"
+      },
+      {
+        "type": "uint256",
+        "name": "secondaryFeedScale"
+      },
+      {
+        "type": "uint64",
+        "name": "secondaryMaxStale"
+      },
+      {
+        "type": "uint16",
+        "name": "maxFeedDivergenceBps"
+      },
+      {
+        "type": "bool",
+        "name": "fallbackToSecondary"
+      }
+    ],
+    "namespace": "forestroad.storage.EquityCarryOracle",
+    "slot": "0x7ef9f41bdaae4360b17aa2b31734dc10d7bd5fbc509eecb38af780ab1bc67d00"
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:CowOrder": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "bytes32",
+        "name": "orderId"
+      },
+      {
+        "type": "uint256",
+        "name": "sellAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "minBuyAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "maxCreditedBuyAmount"
+      },
+      {
+        "type": "uint32",
+        "name": "validTo"
+      },
+      {
+        "type": "uint16",
+        "name": "numParts"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      },
+      {
+        "type": "bool",
+        "name": "isBuy"
+      },
+      {
+        "type": "bool",
+        "name": "repayMorphoOnSettle"
+      }
+    ]
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:DepositEpoch": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "totalAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "totalSharesMinted"
+      },
+      {
+        "type": "uint256",
+        "name": "remainingAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "remainingShares"
+      },
+      {
+        "type": "uint64",
+        "name": "settledAt"
+      },
+      {
+        "type": "DepositEpochStatus",
+        "name": "status"
+      }
+    ]
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "ModuleBindings",
+        "name": "bindings"
+      },
+      {
+        "type": "uint256",
+        "name": "tvlCapUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "minDepositUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "minFirstDepositUsdc"
+      },
+      {
+        "type": "uint16",
+        "name": "targetLtvBps"
+      },
+      {
+        "type": "uint16",
+        "name": "maxOpenLtvBps"
+      },
+      {
+        "type": "uint16",
+        "name": "rebalanceTriggerLtvBps"
+      },
+      {
+        "type": "uint16",
+        "name": "emergencyDeleverageLtvBps"
+      },
+      {
+        "type": "uint16",
+        "name": "minBufferBps"
+      },
+      {
+        "type": "uint16",
+        "name": "maxSlippageBps"
+      },
+      {
+        "type": "uint16",
+        "name": "maxOpenBorrowRateBps"
+      },
+      {
+        "type": "uint16",
+        "name": "managementFeeBps"
+      },
+      {
+        "type": "uint16",
+        "name": "performanceFeeBps"
+      },
+      {
+        "type": "uint16",
+        "name": "distributorFeeShareBps"
+      },
+      {
+        "type": "uint64",
+        "name": "epochDuration"
+      },
+      {
+        "type": "uint64",
+        "name": "noticePeriod"
+      },
+      {
+        "type": "bool",
+        "name": "depositsPaused"
+      },
+      {
+        "type": "bool",
+        "name": "allowlistEnabled"
+      },
+      {
+        "type": "address",
+        "name": "protocolFeeRecipient"
+      },
+      {
+        "type": "address",
+        "name": "distributorFeeRecipient"
+      },
+      {
+        "type": "uint64",
+        "name": "lastFeeAccrualAt"
+      },
+      {
+        "type": "uint256",
+        "name": "highWaterMarkWad"
+      },
+      {
+        "type": "uint256",
+        "name": "pendingDepositEscrowUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "claimableRedemptionEscrowUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "unclaimedDepositShares"
+      },
+      {
+        "type": "uint256",
+        "name": "pendingRedeemSharesTotal"
+      },
+      {
+        "type": "uint256",
+        "name": "totalQueuedSusdfrShares"
+      },
+      {
+        "type": "uint256",
+        "name": "pendingRedeemTargetUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "currentDepositEpoch"
+      },
+      {
+        "type": "uint256",
+        "name": "currentRedeemEpoch"
+      },
+      {
+        "type": "mapping(uint256 => DepositEpoch)",
+        "name": "depositEpochs"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingDepositByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => bool))",
+        "name": "depositClaimedByUser"
+      },
+      {
+        "type": "mapping(uint256 => RedeemEpoch)",
+        "name": "redeemEpochs"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingRedeemByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => bool))",
+        "name": "redeemClaimedByUser"
+      },
+      {
+        "type": "mapping(uint256 => QueuePosition)",
+        "name": "queuePositions"
+      },
+      {
+        "type": "mapping(address => bool)",
+        "name": "depositorAllowed"
+      },
+      {
+        "type": "mapping(address => address)",
+        "name": "distributorOf"
+      },
+      {
+        "type": "uint256[]",
+        "name": "activeQueueRequestIds"
+      },
+      {
+        "type": "mapping(uint256 => uint256)",
+        "name": "queueIndexPlusOne"
+      },
+      {
+        "type": "address",
+        "name": "pendingOracle"
+      },
+      {
+        "type": "uint64",
+        "name": "pendingOracleEta"
+      },
+      {
+        "type": "uint256",
+        "name": "trackedMorphoCollateralShares"
+      },
+      {
+        "type": "uint256",
+        "name": "trackedIdleSusdfr"
+      },
+      {
+        "type": "uint256",
+        "name": "trackedIdleUsdfr"
+      },
+      {
+        "type": "uint256",
+        "name": "trackedTargetBalance"
+      },
+      {
+        "type": "address",
+        "name": "compliance"
+      },
+      {
+        "type": "address",
+        "name": "cowOrderEscrow"
+      },
+      {
+        "type": "CowOrder",
+        "name": "cowOrder"
+      },
+      {
+        "type": "uint256",
+        "name": "reservedTargetSurplus"
+      },
+      {
+        "type": "address",
+        "name": "detachedPendingEscrow"
+      }
+    ],
+    "namespace": "forestroad.storage.EquityCarryVault",
+    "slot": "0xb07af83391b26b9c1bc5fa14fb7252d51d9ccbfb29d82ec09c54f76f261b4f00"
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:ModuleBindings": {
+    "kind": "array-element",
+    "fields": [
+      {
+        "type": "address",
+        "name": "usdc"
+      },
+      {
+        "type": "address",
+        "name": "usdfr"
+      },
+      {
+        "type": "address",
+        "name": "susdfr"
+      },
+      {
+        "type": "address",
+        "name": "controller"
+      },
+      {
+        "type": "address",
+        "name": "queue"
+      },
+      {
+        "type": "address",
+        "name": "morpho"
+      },
+      {
+        "type": "bytes32",
+        "name": "morphoMarketId"
+      },
+      {
+        "type": "address",
+        "name": "targetAsset"
+      },
+      {
+        "type": "address",
+        "name": "oracle"
+      },
+      {
+        "type": "address",
+        "name": "router"
+      }
+    ]
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:QueuePosition": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "redeemEpochId"
+      },
+      {
+        "type": "uint256",
+        "name": "sharesQueued"
+      },
+      {
+        "type": "bool",
+        "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:RedeemEpoch": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint64",
+        "name": "epochEndsAt"
+      },
+      {
+        "type": "uint64",
+        "name": "noticeCutoffAt"
+      },
+      {
+        "type": "uint256",
+        "name": "totalShares"
+      },
+      {
+        "type": "uint256",
+        "name": "targetUsdcLocked"
+      },
+      {
+        "type": "uint256",
+        "name": "totalUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "remainingShares"
+      },
+      {
+        "type": "uint256",
+        "name": "remainingUsdcPayout"
+      },
+      {
+        "type": "uint64",
+        "name": "finalizedAt"
+      },
+      {
+        "type": "RedeemEpochStatus",
+        "name": "status"
+      }
+    ]
+  },
+  "contracts/src/structured/routes/AtomicDvPRoute.sol:Layout": {
+    "kind": "namespaced",
+    "fields": [
+      {
+        "type": "IEquityCarryOracle",
+        "name": "oracle"
+      },
+      {
+        "type": "uint16",
+        "name": "maxOracleDeviationBps"
+      },
+      {
+        "type": "mapping(address => bool)",
+        "name": "whitelistedMakers"
+      },
+      {
+        "type": "mapping(address => mapping(uint256 => bool))",
+        "name": "usedNonces"
+      }
+    ],
+    "namespace": "forestroad.storage.AtomicDvPRoute",
+    "slot": "0xc0ecbc5dbbd69c2c0ffb9144703c7f6fed3ab781d401bd6c143c004c6ffb3000"
+  },
   "contracts/src/sUSDfr.sol:SUSDfrStorage": {
     "kind": "namespaced",
     "fields": [
