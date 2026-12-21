@@ -5,10 +5,11 @@ import Link from "next/link";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { LiveApyBadge } from "@/components/site/LiveApyBadge";
+import { resolveEquityCarryVaults } from "@/lib/equityCarryVault";
 
 /* Risk is deliberately not in the top nav. It stays reachable from the footer
    and from the landing page's closing action, both of which point at it. */
-const links = [
+const baseLinks = [
   { href: "/how-it-works", label: "How it works" },
   { href: "/sectors", label: "Sectors" },
   { href: "/transparency", label: "Transparency" },
@@ -19,6 +20,14 @@ const links = [
 ] as const;
 
 export function SiteNav() {
+  const equityCarryEnabled = resolveEquityCarryVaults().length > 0;
+  const links: ReadonlyArray<{ readonly href: string; readonly label: string }> = equityCarryEnabled
+    ? [
+        ...baseLinks.slice(0, 6),
+        { href: "/equity-carry", label: "Equity Carry" },
+        ...baseLinks.slice(6),
+      ]
+    : baseLinks;
   // Using the selected layout segment instead of usePathname keeps SSR and client
   // hydration identical on statically prerendered 404 routes under known prefixes
   // (e.g. /docs/unknown), and prevents a 404 page from marking a nav section active.
@@ -122,22 +131,22 @@ export function SiteNav() {
             alt="Forest Road Vault"
             width={2400}
             height={173}
-            sizes="(min-width: 1280px) 204px, (min-width: 640px) 180px, 168px"
+            sizes="(min-width: 1280px) 196px, (min-width: 640px) 172px, 168px"
             priority
-            className="h-auto w-[168px] sm:w-[180px] xl:w-[204px]"
+            className="h-auto w-[168px] sm:w-[172px] xl:w-[196px]"
           />
         </Link>
 
-        <div className="hidden items-center gap-3 lg:flex xl:gap-5">
+        <div className="hidden items-center gap-2.5 lg:flex xl:gap-4">
           {links.map((l) => {
             const active = isActive(l.href);
             return (
               <Link
                 key={l.href}
                 href={l.href}
-                prefetch={l.href === "/points" ? false : undefined}
+                prefetch={l.href === "/points" || l.href === "/equity-carry" ? false : undefined}
                 aria-current={active ? "page" : undefined}
-                className={`relative whitespace-nowrap py-1 text-[13px] transition-colors xl:text-[13.5px] ${
+                className={`relative whitespace-nowrap py-1 text-[12.5px] transition-colors xl:text-[13.5px] ${
                   active
                     ? "font-medium text-ink"
                     : "text-ink-muted hover:text-ink"
@@ -225,7 +234,7 @@ export function SiteNav() {
                 <Link
                   key={l.href}
                   href={l.href}
-                  prefetch={l.href === "/points" ? false : undefined}
+                  prefetch={l.href === "/points" || l.href === "/equity-carry" ? false : undefined}
                   onClick={() => setOpen(false)}
                   aria-current={active ? "page" : undefined}
                   className={`flex items-center justify-between border-b border-row py-3 text-[15px] last:border-b-0 ${

@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import {IS_LOCAL_FORK, IS_TESTNET} from "@/config/contracts";
+import {resolveEquityCarryVaults} from "@/lib/equityCarryVault";
 
 /**
  * The closing navy moment: the Vault lockup on a navy band, with the
@@ -9,6 +10,7 @@ import {IS_LOCAL_FORK, IS_TESTNET} from "@/config/contracts";
  * in September 2026.
  */
 export function SiteFooter() {
+  const equityCarryEnabled = resolveEquityCarryVaults().length > 0;
   return (
     /* A visible rule at the seam: the closing anchor above is also navy, and
        without it the two bands read as one dark mass at a glance. */
@@ -59,6 +61,15 @@ export function SiteFooter() {
               <Link href="/markets" className="block py-1 text-on-navy-muted hover:text-on-navy">
                 Borrow &amp; lend
               </Link>
+              {equityCarryEnabled ? (
+                <Link
+                  href="/equity-carry"
+                  prefetch={false}
+                  className="block py-1 text-on-navy-muted hover:text-on-navy"
+                >
+                  Equity Carry
+                </Link>
+              ) : null}
               <Link href="/curators" className="block py-1 text-on-navy-muted hover:text-on-navy">
                 Curators
               </Link>
