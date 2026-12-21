@@ -17,7 +17,6 @@ export function generateMetadata(): Metadata {
     description:
       "Get paid to own Nasdaq-100 (frQQQ) or S&P 500 (frSPY) exposure while your capital earns institutional private-credit yield underneath.",
     path: "/equity-carry",
-    robots: {index: false, follow: false},
   });
 }
 

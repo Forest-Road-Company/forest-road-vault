@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 21 December 2026 Equity-Carry Top-Nav Tab, SEO/Sitemap & Docs Polish (`7` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/src/components/site/{SiteNav.tsx,SiteFooter.tsx,SiteNav.test.tsx}`, `frontend/src/app/equity-carry/page.tsx`, `frontend/src/lib/sitePages.ts`, `frontend/src/content/docs/{status.md,how-to.md}` | `9e8b496d1e379b8a8086ecffb8afe6469678b289` (PR #222; includes PR #221 `59e02ff8fe5d2156b7d1acd5c71682e00cf4c1d3`) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`). Adds the feature-flagged `Equity Carry` (`/equity-carry`) tab to desktop header nav, mobile menu drawer, and footer; removes pre-launch `noindex` to restore canonical URL and search indexing; adds `/equity-carry` to `sitemap.xml` when enabled; adds the 20–21 Dec Equity-Carry Vaults launch entry to `/docs/status`; and updates `/docs/how-to` direct links and YN Phase-2 live points copy. |
+
 ## 21 December 2026 Equity-Carry Vaults (`frQQQ` & `frSPY`), Option 2 Uniswap v4 Route & Public Docs Sync (`1,207` allowlisted entries)
 
 | Surface | Private Source Commit | Scope & Transformation |

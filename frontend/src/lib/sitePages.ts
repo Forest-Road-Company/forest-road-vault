@@ -1,5 +1,6 @@
 import {AUDITS} from "@/content/audits";
 import {DOCS} from "@/content/docs";
+import {resolveEquityCarryVaults} from "@/lib/equityCarryVault";
 import {SECTORS} from "@/lib/verticals";
 
 /** The canonical public origin that robots.txt and sitemap.xml name. */
@@ -18,6 +19,7 @@ export function publicSitePaths(): string[] {
     "/transparency",
     "/app",
     "/markets",
+    ...(resolveEquityCarryVaults().length > 0 ? ["/equity-carry"] : []),
     "/points",
     "/curators",
     "/docs",

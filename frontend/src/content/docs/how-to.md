@@ -201,17 +201,17 @@ through `MintRedeemController`, with an on-chain minimum USDT floor and tracked 
 - Eligible allowlisted depositors can access **Yield Network Vault v5.0** on [/yn](/yn) (one-way
   90-day floor with 100% upside pass-through, deployed live 13 December 2026; Option A Phase 2 with
   Day-0 depositor points live 20 December 2026).
-- Any non-blocked Ethereum wallet can also deposit into **Equity-Carry Vaults (frQQQ & frSPY)** —
-  pairing `sUSDfr` private-credit yield (acquired via Uniswap v4 `USDC → USDfr → sUSDfr` with zero
-  primary `USDfr` minting, permissionless deposits live 21 December 2026) with automated Nasdaq-100
-  (`QQQx`) or S&P 500 (`SPYx`) exposure. See the dedicated
-  [Equity-Carry Vaults guide](/docs/equity-carry) for step-by-step instructions, live portfolio
-  breakdown, claim mechanics, and audit history.
+- Any non-blocked Ethereum wallet can also deposit into **Equity-Carry Vaults (frQQQ & frSPY)** on
+  [/equity-carry](/equity-carry) — pairing `sUSDfr` private-credit yield (acquired via Uniswap v4
+  `USDC → USDfr → sUSDfr` with zero primary `USDfr` minting, permissionless deposits live
+  21 December 2026) with automated Nasdaq-100 (`QQQx`) or S&P 500 (`SPYx`) exposure. See the
+  dedicated [Equity-Carry Vaults guide](/docs/equity-carry) for step-by-step instructions, live
+  portfolio breakdown, claim mechanics, and audit history.
 - The [curators page](/curators) describes first-loss curator participation and hosts the
   Ethereum and Solana curator surfaces for approved wallets.
 - The [points page](/points) shows the participation points your wallet has accrued across
-  on-chain balances, Morpho collateral and Pendle positions (with Yield Network Vault v5.0
-  retroactive Day-0 depositor points activating after protocol-exemption governance completes).
+  on-chain balances, Morpho collateral, Pendle positions, and Yield Network Vault v5.0 Option A
+  Phase 2 Day-0 depositor positions (live since 20 December 2026).
 - The [transparency dashboard](/transparency) reconciles supply, backing, the loan book, the
   loss layers and the queue to on-chain state.
 - To see the tokens in your wallet, add them by address from the

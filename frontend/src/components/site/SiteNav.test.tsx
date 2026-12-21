@@ -1,13 +1,18 @@
 import {cleanup, fireEvent, render, screen} from "@testing-library/react";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {generateMetadata as generateEquityCarryMetadata} from "@/app/equity-carry/page";
 import {SiteFooter} from "@/components/site/SiteFooter";
 import {SiteNav} from "@/components/site/SiteNav";
 import {resetLiveYieldClientCacheForTests} from "@/components/site/useLiveYield";
+import {publicSitePaths} from "@/lib/sitePages";
 
 const segmentState = vi.hoisted(() => ({value: null as string | null}));
 
 vi.mock("next/navigation", () => ({
   useSelectedLayoutSegment: () => segmentState.value,
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
 }));
 
 const FRQQQ_ADDR = "0x2d77c32144B60Dc816aD8630211a7ed0646F116a";
@@ -52,13 +57,19 @@ describe("SiteNav & SiteFooter Equity Carry tab gating", () => {
     );
 
     expect(screen.queryByRole("link", {name: "Equity Carry"})).toBeNull();
+    expect(publicSitePaths()).not.toContain("/equity-carry");
   });
 
-  it("renders Equity Carry in desktop nav, mobile drawer, and footer when enabled and marks active on /equity-carry", () => {
+  it("renders Equity Carry in desktop nav, mobile drawer, and footer when enabled, marks active, and exposes canonical + sitemap", () => {
     process.env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED = "true";
     process.env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS = FRQQQ_ADDR;
     process.env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS = FRSPY_ADDR;
     segmentState.value = "equity-carry";
+
+    const meta = generateEquityCarryMetadata();
+    expect(meta.alternates?.canonical).toBe("/equity-carry");
+    expect(meta.robots).toBeUndefined();
+    expect(publicSitePaths()).toContain("/equity-carry");
 
     render(
       <>
