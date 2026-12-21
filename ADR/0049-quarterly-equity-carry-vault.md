@@ -1,6 +1,6 @@
 # ADR-0049: Forest Road Quarterly Equity-Carry Vault & On-Chain Best-Execution Router
 
-- **Status:** Proposed (Implementation & Test Suite Ready for Audit)
+- **Status:** Accepted & Live on Ethereum Mainnet (`frQQQ` `0x2d77...116a` & `frSPY` `0xFa45...465c` deployed 20 December 2026; Option 2 Uniswap v4 `DexUSDfrStakeSUSDfrRoute` & permissionless public deposits live 21 December 2026)
 - **Date:** 2026-12-10
 - **Author:** Forest Road Vault Engineering
 - **Supersedes:** None

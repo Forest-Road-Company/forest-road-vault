@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 21 December 2026 Three-Round Site, Security Policy & Docs Audit Remediation (`12` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `SECURITY.md`, `README.md`, `docs/threat-model.md`, `ADR/{README.md,0023-streamed-senior-yield-vesting.md,0049-quarterly-equity-carry-vault.md}`, `frontend/src/app/{points,equity-carry}/page.tsx`, `frontend/src/components/app/{EquityCarryVaultSurface.tsx,EquityCarryVaultSurface.test.tsx,YieldNetworkVaultSurface.tsx}`, `frontend/src/content/docs/overview.md` | `29d00271694940ecf8ca00777005407e75d85cd8` (PR #223) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`). Fixes dead `points.forestroadvault.com/enter` CTAs on `/points` to `https://points.forestroadvault.com/`; differentiates `/equity-carry` `<title>` from `/docs/equity-carry`; adds `Unavailable` status + Retry button recovery and inline TVL-cap / validation button guards in `EquityCarryVaultSurface` with Vitest regressions; fixes `/yn` heading hierarchy (`h1 -> h2 -> h3`); adds the live Equity-Carry Vaults section to `/docs/overview`; updates `SECURITY.md`, `README.md`, `docs/threat-model.md` (live roles & exact `48-hour ForestRoadTimelock`), `ADR/README.md`, and `ADR/0049` to reflect live mainnet ECV status; and fixes the broken `0002-variable-yield-pass-through.md` link in `ADR/0023`. Private CI workflow updates, `docs/operations/OPERATIONS_MANUAL.md`, and `CURRENT_UNAUDITED_SOURCE_HASHES.sha256` remain strictly withheld. |
+
 ## 21 December 2026 Equity-Carry Top-Nav Tab, SEO/Sitemap & Docs Polish (`7` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

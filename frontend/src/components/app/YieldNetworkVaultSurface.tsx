@@ -2096,9 +2096,9 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
 
               <div className="space-y-4 lg:col-span-5">
                 <div className="space-y-3 rounded-card border border-line bg-surface/40 p-5">
-                  <h3 className="font-display text-[15px] font-semibold tracking-tight text-ink">
+                  <h2 className="font-display text-[15px] font-semibold tracking-tight text-ink">
                     Your Active YN Position
-                  </h3>
+                  </h2>
                   <div className="space-y-2.5 text-[13px]">
                     <div className="flex items-baseline justify-between gap-4">
                       <span className="text-ink-muted">Active sUSDfr balance</span>
@@ -2156,9 +2156,9 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
                 </div>
 
                 <div className="space-y-2 rounded-card border border-line p-5 text-[12.5px] leading-[1.55] text-ink-muted">
-                  <h4 className="font-display text-[13.5px] font-semibold tracking-tight text-ink">
+                  <h3 className="font-display text-[13.5px] font-semibold tracking-tight text-ink">
                     Key Wrapper Mechanics &amp; Risks
-                  </h4>
+                  </h3>
                   <ol className="list-decimal space-y-1.5 pl-4">
                     <li>USDC mints canonical USDfr 1:1 and stakes into canonical sUSDfr (ADR-0002 variable yield).</li>
                     <li>
@@ -2290,13 +2290,13 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
               <div className="space-y-4 rounded-card border border-line p-5">
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div className="space-y-1">
-                    <h3 className="font-display text-[16px] font-semibold tracking-tight text-ink">
+                    <h2 className="font-display text-[16px] font-semibold tracking-tight text-ink">
                       90-Day Floor &amp; Upside Estimator (
                       {hasLiveEstimatorClock
                         ? `${estimate.coveredDays.toFixed(1)} Remaining Program Days`
                         : "Illustrative 90-day full-term preview (live clock unavailable)"}
                       )
-                    </h3>
+                    </h2>
                     <p className="text-[12.5px] text-ink-muted">
                       Illustrative simple-APR model matching on-chain cumulative one-way floor settlement (shortfall
                       paid by Sylva; 100% of above-floor upside kept by depositor).
@@ -2595,9 +2595,9 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
                 </div>
 
                 <div className="space-y-2.5 rounded-card border border-line bg-surface/40 p-5 text-[13px] leading-[1.55] text-ink-muted lg:col-span-6">
-                  <h4 className="font-display text-[14.5px] font-semibold tracking-tight text-ink">
+                  <h3 className="font-display text-[14.5px] font-semibold tracking-tight text-ink">
                     Canonical Withdrawal Rules
-                  </h4>
+                  </h3>
                   <ul className="list-disc space-y-2 pl-4">
                     <li>
                       Minimum holding period:{" "}
@@ -2633,9 +2633,9 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
               {/* Queued Withdrawal Requests Table (Paginated — CRV-YN-FE-05 & CRV-YN-FE-07) */}
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-[15px] font-semibold tracking-tight text-ink">
+                  <h2 className="font-display text-[15px] font-semibold tracking-tight text-ink">
                     Your Queued Withdrawal Requests ({totalRequestCount ?? parsedRequests.length})
-                  </h3>
+                  </h2>
                   {!withdrawHistoryFailed && totalRequestPages > 1 ? (
                     <div className="flex items-center gap-2 text-[12px] text-ink-muted">
                       <button
@@ -2834,9 +2834,9 @@ export function YieldNetworkVaultSurface({ynPointsEnabled = true}: {ynPointsEnab
       {IS_LOCAL_FORK ? (
         <div className="panel space-y-3 border-dashed border-accent/60 bg-surface/60 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-[15px] font-semibold tracking-tight text-ink">
+            <h2 className="font-display text-[15px] font-semibold tracking-tight text-ink">
               Local Mainnet-Fork Sandbox Controls (Chain 31337 Only)
-            </h3>
+            </h2>
             <span className="whitespace-nowrap rounded-pill border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent">
               Not compiled on mainnet builds
             </span>

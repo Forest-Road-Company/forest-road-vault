@@ -275,9 +275,9 @@ describe("EquityCarryVaultSurface (Investor UX, Safety & Operator Controls)", ()
     ).toBeTruthy();
 
     const depositBtn = screen.getByRole("button", {name: /Approve & Deposit USDC/i});
+    expect(depositBtn).toBeDisabled();
     fireEvent.click(depositBtn);
 
-    await screen.findByText(/The vault's initial deposit minimum is \$1,000\.00 USDC/i);
     expect(mocks.writeContract).not.toHaveBeenCalled();
   });
 
@@ -1099,5 +1099,51 @@ describe("EquityCarryVaultSurface (Investor UX, Safety & Operator Controls)", ()
     const quoteRes = await screen.findByTestId("ecv-live-quote-result");
     expect(quoteRes.textContent).toContain("No live executable quote available right now");
     expect(screen.getByTestId("ecv-get-quote-btn")).not.toBeDisabled();
+  });
+
+  it("shows Unavailable pills with a Retry button on API error and recovers when retried", async () => {
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({error: "vault_read_failed"}), {status: 503});
+      }
+      return new Response(JSON.stringify(makeApiSnapshot("50000000000")), {status: 200});
+    }) as typeof fetch;
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+
+    await screen.findByText(/Unable to load vault data: vault_read_failed/i);
+    expect(screen.queryByText(/^Loading\.\.\.$/)).toBeNull();
+    expect(screen.getAllByText(/^Unavailable$/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", {name: /Vault Data Unavailable/i})).toBeDisabled();
+
+    const retryBtn = screen.getByRole("button", {name: /^Retry$/i});
+    fireEvent.click(retryBtn);
+
+    await screen.findByRole("button", {name: /^Deposit USDC$/i});
+    expect(screen.queryByText(/Unable to load vault data/i)).toBeNull();
+  });
+
+  it("shows inline TVL cap warning and disables Deposit when entered amount exceeds vault capacity", async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ...makeApiSnapshot("50000000000000"),
+          userUsdcBalance: "50000000000000", // $50M wallet balance
+          tvlCapUsdc: "25000000000000", // $25M TVL cap
+        }),
+        {status: 200},
+      ),
+    ) as typeof fetch;
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByRole("button", {name: /^Deposit USDC$/i});
+
+    const depositInput = screen.getByLabelText(/Amount \(USDC\)/i);
+    fireEvent.change(depositInput, {target: {value: "30000000"}});
+
+    expect(screen.getByText(/Exceeds remaining vault capacity \(cap \$25,000,000\.00\)/i)).toBeTruthy();
+    expect(screen.getByRole("button", {name: /^Deposit USDC$/i})).toBeDisabled();
   });
 });

@@ -67,8 +67,8 @@ added tomorrow reds this document rather than quietly escaping the model.
 | `RESERVE_ADMIN_ROLE` | governance | reserve valuation acts, which are deliberately authenticated because a governance write-down leaves `live > recorded` on purpose. |
 | `SETTLEMENT_KEEPER_ROLE` | keeper EOA | drives redemption-queue settlement. Capture is a LIVENESS risk only: it cannot change who is owed, and the queue is reconstructable from events. |
 | `COMPLIANCE_ADMIN_ROLE` | compliance ops | maintains the `ComplianceRegistry` allowlist. Capture blocks minting for honest users and admits unscreened ones; it moves no value directly. |
-| `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` v5.0 only, undeployed) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
-| `OPERATOR_ROLE` | Forest Road Operations Safe (`EquityCarryVault`, pre-deployment candidate) | settles deposit/redemption epochs, executes staged JIT TWAP buy tranches (`deployTargetTranche`) and Morpho deleveraging within hard on-chain LTV/slippage/oracle-collar ceilings, and performs downward-only tracked-balance clamping (`syncTrackedBalances`); cannot redirect user funds, sweep donations, adopt upward rebases, exceed hard LTV/fee ceilings, or bypass oracle collars or sanctions checks. |
+| `SYLVA_ROLE` | Forest Road Labs / Operations Safe (`YieldNetworkVault` v5.0, live on Ethereum mainnet) | funds the USDC floor-subsidy escrow and sweeps only excess subsidy above reserved shortfall obligations; cannot touch depositor `sUSDfr` or principal. |
+| `OPERATOR_ROLE` | Forest Road Operations Safe & dedicated AWS KMS keepers (`EquityCarryVault`, live on Ethereum mainnet: frQQQ and frSPY) | settles deposit/redemption epochs, executes staged JIT TWAP buy tranches (`deployTargetTranche`) and Morpho deleveraging within hard on-chain LTV/slippage/oracle-collar ceilings, and performs downward-only tracked-balance clamping (`syncTrackedBalances`); cannot redirect user funds, sweep donations, adopt upward rebases, exceed hard LTV/fee ceilings, or bypass oracle collars or sanctions checks. |
 
 ### 2.2 Modules not covered by the component sections below
 
@@ -253,7 +253,8 @@ added tomorrow reds this document rather than quietly escaping the model.
   `UPGRADER_ROLE` is self-administered (`_setRoleAdmin(UPGRADER_ROLE, UPGRADER_ROLE)`), forbids
   self-revocation or self-renounce via `renounceRole`/`revokeRole` overrides
   (`ECV_UpgraderSelfRevokeForbidden`, requiring two-step rotation, `CRV-ECV-UUPS-03`), and is
-  restricted on mainnet to the 5-day `ForestRoadTimelock` (`DeployEquityCarryVault.s.sol` enforces
+  restricted on mainnet to the 48-hour `ForestRoadTimelock` (within the ~5-day end-to-end
+  `FRGovernor` proposal pipeline; `DeployEquityCarryVault.s.sol` enforces
   `upgrader == ETH_TIMELOCK`, `OZ_INITIALIZABLE_STORAGE_SLOT` locks, and active router legs on
   chain 1, paired with full `RoleGranted`/`RoleRevoked` log-replay exclusivity verification in
   `equity-carry-keeper/scripts/verify-upgrader-exclusivity.mjs`, `CRV-ECV-UUPS-05`), so

@@ -1665,7 +1665,16 @@ export function EquityCarryVaultSurface({
       ? `Exceeds your wallet balance (${fmtUsd(snap.userUsdcBalance)} available).`
       : null;
 
-  const depositInlineHint = depositFormatError ?? belowMinWarning ?? exceedsBalanceWarning;
+  const exceedsTvlCapWarning =
+    snap &&
+    snap.tvlCapUsdc > 0n &&
+    snap.activeNavUsdc !== null &&
+    parsedEnteredDepositUsdc > 0n &&
+    snap.activeNavUsdc + snap.pendingBatchUsdc + parsedEnteredDepositUsdc > snap.tvlCapUsdc
+      ? `Exceeds remaining vault capacity (cap ${fmtUsd(snap.tvlCapUsdc)}).`
+      : null;
+
+  const depositInlineHint = depositFormatError ?? belowMinWarning ?? exceedsBalanceWarning ?? exceedsTvlCapWarning;
 
   const exceedsShareBalanceWarning =
     snap && account && !userDataPending && parsedRedeemShares > 0n && parsedRedeemShares > snap.userShareBalance
@@ -1710,7 +1719,9 @@ export function EquityCarryVaultSurface({
     snap.blockTimestamp > snap.cowOrderValidTo;
 
   const vaultStatusPill = !snap || !equityDeployment
-    ? {label: "Loading...", tone: "border border-line bg-surface text-ink-faint"}
+    ? error
+      ? {label: "Unavailable", tone: "border border-danger/30 bg-danger-faint text-danger"}
+      : {label: "Loading...", tone: "border border-line bg-surface text-ink-faint"}
     : snap.depositsPaused
       ? {label: "Deposits Paused", tone: "border border-warn/30 bg-warn-faint text-warn"}
       : !snap.vaultKycAllowed
@@ -1743,7 +1754,9 @@ export function EquityCarryVaultSurface({
                         : {label: "Deposits Restricted", tone: "border border-warn/30 bg-warn-faint text-warn"};
 
   const redeemStatusLabel = !snap
-    ? "Loading..."
+    ? error
+      ? "Unavailable"
+      : "Loading..."
     : snap.redeemStatus === 0
       ? "Open (Quarterly)"
       : snap.redeemStatus === 1
@@ -1760,7 +1773,9 @@ export function EquityCarryVaultSurface({
         : wrongChain
           ? `Switch to ${EXPECTED_CHAIN.name}`
           : !snap
-            ? "Loading Vault..."
+            ? error
+              ? "Vault Data Unavailable"
+              : "Loading Vault..."
             : userDataPending
               ? "Loading Wallet..."
               : !snap.vaultKycAllowed
@@ -2268,9 +2283,16 @@ export function EquityCarryVaultSurface({
           <div
             role="alert"
             aria-live="assertive"
-            className="rounded-card border border-danger/30 bg-danger-faint px-4 py-3 text-sm text-danger"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger-faint px-4 py-3 text-sm text-danger"
           >
-            Unable to load vault data: {error}
+            <span>Unable to load vault data: {error}</span>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="rounded-pill border border-danger/40 bg-raised px-3.5 py-1 text-xs font-semibold text-danger transition-colors hover:bg-danger/10"
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -2741,7 +2763,9 @@ export function EquityCarryVaultSurface({
                 !snap.userDepositEligible ||
                 snap.depositsPaused ||
                 !snap.creditHealthy ||
-                snap.navUnavailable
+                snap.navUnavailable ||
+                Boolean(depositInlineHint) ||
+                parsedEnteredDepositUsdc === 0n
               }
               onClick={() => void handleDeposit()}
               className="op-action mt-5 min-h-[44px] w-full px-4 py-3 text-sm"
@@ -2995,7 +3019,9 @@ export function EquityCarryVaultSurface({
                 !snap ||
                 userDataPending ||
                 snap.redeemStatus !== 0 ||
-                snap.userShareBalance === 0n
+                snap.userShareBalance === 0n ||
+                Boolean(redeemInlineHint) ||
+                parsedRedeemShares === 0n
               }
               onClick={() => void handleRequestRedeem()}
               className="op-action mt-5 min-h-[44px] w-full px-4 py-3 text-sm"

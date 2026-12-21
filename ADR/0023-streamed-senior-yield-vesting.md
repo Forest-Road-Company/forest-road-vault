@@ -3,7 +3,7 @@
 **Status:** Accepted as an optional control on 2026-07-20; launch default amended
 to **zero vesting** by Forest Road on 2026-07-30. Complements
 [ADR-0022](0022-redemption-cooldown-and-conservative-nav.md) and does not reopen
-[ADR-0002](0002-variable-yield-passthrough.md).
+[ADR-0002](0002-variable-yield-pass-through.md).
 
 ## Context
 

@@ -13,7 +13,7 @@ export function generateMetadata(): Metadata {
     notFound();
   }
   return pageMetadata({
-    title: "Equity-Carry Vaults (frQQQ & frSPY) | Forest Road Vault",
+    title: "Equity Carry App (frQQQ & frSPY) | Forest Road Vault",
     description:
       "Get paid to own Nasdaq-100 (frQQQ) or S&P 500 (frSPY) exposure while your capital earns institutional private-credit yield underneath.",
     path: "/equity-carry",

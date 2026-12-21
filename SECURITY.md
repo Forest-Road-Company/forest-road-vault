@@ -2,18 +2,21 @@
 
 > **Live Ethereum mainnet deployment (V2, chain 1, deployed block 26,006,832, September 2026;
 > LMV Stage 2 executed 6 December 2026 at block 26,569,101; `FRV-30360-01`, `FRV-YN-STEP0-01`, and
-> `YieldNetworkVault v5.0` live 13 December 2026).**
+> `YieldNetworkVault v5.0` live 13 December 2026; Equity-Carry Vaults `frQQQ` & `frSPY` deployed
+> 20 December 2026 and permissionless Uniswap v4 public deposits live 21 December 2026).**
 > Forest Road Vault V2 is live on Ethereum mainnet and holds real capital across active borrower
-> facilities, `YieldNetworkVault v5.0` (`0xc995...DEd5`), a live Morpho Blue USDC/sUSDfr market,
+> facilities, `YieldNetworkVault v5.0` (`0xc995...DEd5`), Equity-Carry Vaults (`frQQQ`
+> `0x2d77...116a` & `frSPY` `0xFa45...465c`), a live Morpho Blue USDC/sUSDfr market,
 > Uniswap v4 liquidity pools, and live Ethereum↔BNB Smart Chain, Ethereum↔Base, and
 > Ethereum↔Solana LayerZero V2 `SUSDfrOFT` token bridges and rate feeds (BNB Smart Chain web routes
-> are live on `https://forestroadvault.com`; Base and Solana website switches remain default OFF
-> pending final web sign-off). Primary USDfr minting and direct USDC redemption are KYC-gated;
-> holding, transferring, staking (`sUSDfr`), swaps and Morpho lending/borrowing are open to
-> non-blocked addresses. Treat every defect affecting deployed contracts, bridges, keepers or the
-> web interface as live.
+> and `/equity-carry` are live on `https://forestroadvault.com`; Base and Solana website switches
+> remain default OFF pending final web sign-off). Primary USDfr minting and direct USDC redemption
+> are KYC-gated; holding, transferring, staking (`sUSDfr`), swaps, Morpho lending/borrowing, and
+> Equity-Carry Vault Uniswap v4 deposits (`allowlistEnabled = false`, Route `0` deactivated) are
+> open to non-blocked addresses. Treat every defect affecting deployed contracts, bridges, keepers
+> or the web interface as live.
 >
-> **Audit & open-finding status (18 December 2026):**
+> **Audit & open-finding status (21 December 2026):**
 > - **Latest full-system V2 audit:** **21 November 2026** (Corrovera 22-workstream review of
 >   `1a26a72b`, `0 C / 0 H`), followed by Corrovera delta re-audit **`PASS`** (**24 November 2026**,
 >   `ee9b228a`, `66/66` CI Run #753). **LMV Stage 1** (29 Nov, `0x8344...6b3e`) and **LMV Stage 2**
@@ -38,6 +41,12 @@
 >   custom axioms, `12` SHA-256 source locks), and `14` Foundry differential fuzz/regression tests
 >   (`22,003` local / `11,267` CI runs, `0` divergences), enforced continuously in CI. See
 >   [Formal Math Verification Report](https://forestroadvault.com/docs/audit/2026-12-18-formal-math-verification).
+> - **Equity-Carry Vaults (`frQQQ` & `frSPY`, live 20–21 December 2026):** `0 C / 0 H / 0 M` open
+>   across frozen smart contracts (`3cb93cd2`), Option 2 Uniswap v4 deposit routing
+>   (`DexUSDfrStakeSUSDfrRoute` + `UniswapV4DexSwapAdapter`, Corrovera Crucible Fix-Check #1 **`GO`**
+>   `0 C / 0 H / 0 M / 0 L / 2 I` on `74880769`, `4/4` Etherscan verified), AWS KMS policy signers
+>   (`GO`, `217/217` tests), and `equity-carry-keeper/` (`94/94` tests). See
+>   [Equity-Carry Vault Reviews](https://forestroadvault.com/docs/audit/2026-12-20-equity-carry-vault-reviews).
 > - **Sole live V2 structured Open item (`FRV-NEW-02`):** Off-chain Ethereum Morpho liquidation-bot
 >   update (`ee9b228a` with `HV-01` and `JO-08`) was rolled out and live-verified on 25 November
 >   2026, upgraded 6 December with batched scans and RPC failover, and is retained **Open** in the
@@ -72,9 +81,9 @@ There is no bug bounty at this stage.
 
 | Category | Scope |
 |---|---|
-| **In scope (Live Ethereum V2)** | Core protocol contracts (`USDfr`, `sUSDfr` impl `0x00Be...A3f2`, `MintRedeemController`, `ReserveManager`, `RedemptionQueue`, `ClaimBridge`, `WaterfallEngine`, `DefaultManager`, `CollateralRegistry`, `AttestationOracle`, `ComplianceRegistry`, `CuratorModule`, `GROVE`, `sGROVE`, `FRGovernor`, `Timelock`, `PointsModule`, `AssessedImpairmentSource`, `ConservativeExitImpairmentSource`, `MtmAtomicExecutor`, `SUSDfrExitValueOracle`) and live `YieldNetworkVault v5.0 Option A` (`0xc995...DEd5` + `YieldNetworkVaultMath` `0x891c...49C1`), verified on Etherscan/Sourcify and published at [Deployed Addresses](https://forestroadvault.com/docs/addresses). |
+| **In scope (Live Ethereum V2)** | Core protocol contracts (`USDfr`, `sUSDfr` impl `0x00Be...A3f2`, `MintRedeemController`, `ReserveManager`, `RedemptionQueue`, `ClaimBridge`, `WaterfallEngine`, `DefaultManager`, `CollateralRegistry`, `AttestationOracle`, `ComplianceRegistry`, `CuratorModule`, `GROVE`, `sGROVE`, `FRGovernor`, `Timelock`, `PointsModule`, `AssessedImpairmentSource`, `ConservativeExitImpairmentSource`, `MtmAtomicExecutor`, `SUSDfrExitValueOracle`), live `YieldNetworkVault v5.0 Option A` (`0xc995...DEd5` + `YieldNetworkVaultMath` `0x891c...49C1`), and live Equity-Carry Vaults (`frQQQ` `0x2d77...116a` & `frSPY` `0xFa45...465c`, `BestExecutionRouter`, `EquityCarryOracle`, `CowOrderEscrow`, `DexUSDfrStakeSUSDfrRoute`, `UniswapV4DexSwapAdapter`, and `PythAggregatorV3Adapter`), verified on Etherscan/Sourcify and published at [Deployed Addresses](https://forestroadvault.com/docs/addresses). |
 | **In scope (Cross-chain & preview)** | Live Ethereum↔BSC, Ethereum↔Base, and Ethereum↔Solana LayerZero V2 `SUSDfrOFTAdapter` / `SUSDfrOFT` token bridges, composers, and rate feeds (BNB Smart Chain web routes are live; Base and Solana website switches remain default OFF pending final web sign-off); Solana curator subscription vault program (devnet preview `3ZPRvNDUDRZuZ8Hug873JtSDJueA8D7PEVE21uLLAvwh` — not yet on Solana mainnet). |
-| **In scope (Web interface & APIs)** | `frontend/` (`https://forestroadvault.com`) where a defect could mislead a user about on-chain state, leak credentials, bypass RPC/rate protections or construct a harmful transaction. |
+| **In scope (Web interface & APIs)** | `frontend/` (`https://forestroadvault.com`, including `/app`, `/markets`, `/equity-carry`, `/yn`, `/api/rpc`, and `/api/equity-carry/*`) where a defect could mislead a user about on-chain state, leak credentials, bypass RPC/rate protections or construct a harmful transaction. |
 | **In scope (Withheld off-chain services)** | Deployment scripts, settlement/MTM/valuation/activity/bridge/checkpoint keepers, Morpho liquidation bots and operational tooling are withheld from the public repository. If you believe you have found a defect affecting them, please still report it. |
 | **Not live on mainnet** | The separate BNB Smart Chain credit protocol (`bsc/`), the Solana curator vault mainnet deployment, the retired dormant `YieldNetworkVault` v4.5 (`0xfA44...B6d7`, `tvlCapUsdc = 0`), and any parked/disabled routes are not live on mainnet. |
 

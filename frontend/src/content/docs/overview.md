@@ -126,6 +126,18 @@ escrow while passing through **100% of all `sUSDfr` upside above the floor**. Co
 remains strictly variable-yield pass-through with zero fixed-rate obligation on Forest Road
 Vault's credit book; redemptions continue to clear through the canonical FIFO `RedemptionQueue`.
 
+## Structured vaults: Equity-Carry Vaults (`/equity-carry`)
+
+On **20–21 December 2026**, Forest Road launched **Equity-Carry Vaults** — **frQQQ**
+(`0x2d77…116a`, Nasdaq-100 / `QQQx`) and **frSPY** (`0xFa45…465c`, S&P 500 / `SPYx`), UUPS
+ERC-7540 vaults on Ethereum mainnet with upgrade authority locked to the 48-hour
+`ForestRoadTimelock`. Open-access public deposits route USDC through Uniswap v4
+(`USDC → USDfr → sUSDfr` via `DexUSDfrStakeSUSDfrRoute`, with zero primary `USDfr` minting), post
+`98%` as `sUSDfr` collateral on Morpho Blue (`2%` USDC buffer), borrow USDC at a conservative `70%`
+target LTV, and acquire tokenized equity exposure automatically inside a `100 bps` on-chain
+slippage shield. See the [Equity-Carry Vaults app](/equity-carry) and the
+[Equity-Carry Vaults guide](/docs/equity-carry).
+
 Ethereum V2 is live and lending. See [Live deployment status](/docs/status) for the current
 loan book, what has run on mainnet, and the operating limits that apply, and the
 [how-to guide](/docs/how-to) to use the app.
