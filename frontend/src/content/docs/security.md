@@ -106,6 +106,13 @@ counterexamples found):
   remediation of all 4 Medium and 11 Low items from an independent internal proof review (recheck
   pending) and wired into continuous CI (`lean-math` + 9-suite `symbolic`).
 
+**Proofs across connected transactions (21 December 2026).** Forest Road then proved how loss
+protection behaves from one transaction to the next. Within the tested ranges, protection used by a
+redemption is not charged again when the loan later takes a loss, including after a partial release
+or repayment. A second solver rechecked every decision, all 23 deliberate-bug controls were caught,
+and a separate second review recalculated the money movements and found no accounting error. The report below gives the ranges
+and limits.
+
 See the [18 December 2026 Formal Math Verification Report](/docs/audit/2026-12-18-formal-math-verification)
 for full per-suite counts, theorem inventories, and explicit trust boundaries (multi-proxy
 `SafeERC20` whole-contract composition remains scoped for Phase 4, and custody, off-chain
