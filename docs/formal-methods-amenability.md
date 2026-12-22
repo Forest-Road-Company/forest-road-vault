@@ -1,6 +1,6 @@
 # Formal methods: proved properties and limits
 
-**Status:** current engineering assessment and release-gate specification (updated 18 December 2026;
+**Status:** current engineering assessment and release-gate specification (updated 22 December 2026;
 audited LMV Stage 2 candidate `ee9b228a` live on Ethereum mainnet 6 December 2026; YieldNetworkVault
 v5.0 live on Ethereum mainnet 13 December 2026).
 
@@ -88,6 +88,30 @@ by `LeanMathDifferential.t.sol`).
 | `MixedInterestSymbolic.t.sol` | `BridgeMixedInterestLib`, `WaterfallAccrualLib` | 6 | `BridgeMixedInterestLib` `setCashDue` and `setPikDue` strict monotonicity and exact aggregate `min(cashDue, effectivePik)` tracking; `clearPreparedOrigination` commitment rotation preventing stale-hash replay; `WaterfallAccrualLib.pendingLegacyPik` two-sided bounds (`coupon < 1e12` vs `>= 1e12`); `WaterfallAccrualLib.planLegacyPik` `1e12` USDC-grid floor, `uint176` exposure-capacity ceiling, backlog vs `caughtUp` live-term adoption rule, and exact `Waterfall_PikBelowScaleGrid` / `Waterfall_PikExposureCapacity` revert selectors | `mixed-interest-flip-aggregate-min` (`<` -> `>` killed) and `waterfall-plan-pik-omit-catchup` (unconditional `balanceAfter` adoption during backlog killed) |
 | `YieldNetworkLeavesSymbolic.t.sol` | `YieldNetworkVaultMath` | 7 | `floorFactorAt` monotonicity, `maxFloorFactor` upper bound, and strict tier slope ordering (`14% > 13% > 12%`); single-user `settleUserAt` exact `cumReq18`, `cumActSigned18`, and `owedUsdcSnapshot` conservation across symbolic balances, floor factors, and signed yield deltas (zero-loss-event path); single-user `reservedSubsidyObligationUsdc >= previewUserShortfall.totalAccruedUsdc` across symbolic floor factors, principals, and `NEW-01` negative-yield drawdowns (`accNetYieldPerShare < maxAccNetYieldSeen`) (unbounded multi-user solvency is proved in Lean 4) | `yield-network-halve-neg-yield-reserve`: halving `negYieldReserveUsdc` killed (`prevOwedUsdc=1`, `yieldDropWad=0x1c9c380`) |
 
+### 2.3 Bounded redemption-to-loss sequences (internal, 21 December 2026)
+
+A separate internal campaign follows committed state through compiled contract code across several
+calls: a protected redemption draws on all five first-loss class balances and the shared reserve,
+and a later facility loss is then charged against what remains. It covers three sequences: the
+redemption followed by the loss, and the same with a partial release or a partial repayment in
+between. Within the ranges tested:
+
+- the five balances left by the redemption are the ones used by the later loss;
+- protection already burned by the redemption is credited once and is not charged twice;
+- a Lean 4.14.0 proof shows that each of the five residual balances stays between zero and its
+  opening balance, and that together they equal the opening total less the amount drawn.
+
+Z3 decided the symbolic paths, cvc5 rechecked them, and Foundry replayed a concrete example of each.
+No production accounting discrepancy was established.
+
+**This result is bounded.** It covers finite input ranges, two facilities, a loss on the first
+facility, fixed roles and fixed clocks, over a synthetic storage fixture. It does not cover failing
+or misreporting protection sources, enabled callbacks, full release or payoff after the redemption,
+losses that fall first on another class, or arbitrary sequences of operations. It was reviewed
+internally, does not run in CI, and its proof scripts and evidence are not published, so readers
+cannot reproduce it from this repository. It is not included in the property and theorem counts in
+this document.
+
 ---
 
 ## 3. Lean 4.14.0 algebraic proofs & differential binding (`formal/lean/`)
@@ -139,7 +163,9 @@ and partial exit conservation.
 ## 4. Explicit trust boundaries and what is NOT proved
 
 This verification package proves core library arithmetic and isolated transitions; it is NOT a
-whole-contract or whole-protocol formal equivalence proof. Explicit residual boundaries:
+whole-contract or whole-protocol formal equivalence proof. The boundaries below describe the
+published suites; section 2.3 states the limits of the separate bounded campaign. Explicit residual
+boundaries:
 
 1. **Lean-to-EVM semantic gap:** Lean 4 operates on unbounded mathematical `Nat`/`Int` models.
    EVM `uint256`/`uint64` overflow reverts, storage-slot packing, ABI encoding, `delegatecall`
