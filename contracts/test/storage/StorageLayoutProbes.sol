@@ -131,10 +131,12 @@ contract StorageLayoutAggregateProbe {
     CowOrderEscrow.Layout internal ecvCowEscrowLayout;
     EquityCarryOracle.Layout internal ecvOracleLayout;
     EquityCarryVaultMath.CowOrder internal ecvCowOrder;
+    EquityCarryVaultMath.DepositBucketEpoch internal ecvDepositBucketEpoch;
     EquityCarryVaultMath.DepositEpoch internal ecvDepositEpoch;
     EquityCarryVaultMath.Layout internal ecvLayout;
     EquityCarryVaultMath.ModuleBindings internal ecvModuleBindings;
     EquityCarryVaultMath.QueuePosition internal ecvQueuePosition;
+    EquityCarryVaultMath.RedeemBucketEpoch internal ecvRedeemBucketEpoch;
     EquityCarryVaultMath.RedeemEpoch internal ecvRedeemEpoch;
     AtomicDvPRoute.Layout internal ecvAtomicDvPLayout;
     CurveStableSwapNgAdapter.Layout internal ecvCurveAdapterLayout;

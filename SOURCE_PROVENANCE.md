@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 22 December 2026 Equity-Carry Vault Option 3 Two-Bucket KYC/DEX Routing UUPS Upgrade Sync (`13` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `contracts/src/structured/{EquityCarryVault.sol,EquityCarryVaultBucketLib.sol,EquityCarryVaultCowLib.sol,EquityCarryVaultLogic.sol,EquityCarryVaultMath.sol,EquityCarryVaultRedeemLib.sol,EquityCarryVaultUnwindLib.sol,interfaces/IEquityCarryVaultEventsErrors.sol}`, `contracts/{slither-baseline.json,storage-layout.json}`, `contracts/test/storage/StorageLayoutProbes.sol`, `contracts/test/structured/BestExecutionRouter.t.sol`, `docs/threat-model.md` | `37fe20f537529e736cfe7c9a01dd8e55b8b704d6` (PR #226; byte-for-byte identical to Corrovera Crucible Fix-Check #4 `GO` audited commit `afa35a707f78b8c8da5c8d76ccba7547b287b116`) | Exact allowlisted sync (`--scope full`, `UNDECIDED: 0`, `Secret scan: clean`). Publishes the audited Option 3 two-bucket KYC vs. Non-KYC UUPS `EquityCarryVault` implementation, linked `DELEGATECALL` libraries (`EquityCarryVaultBucketLib`, `EquityCarryVaultUnwindLib`, and updated `Math`/`Logic`/`RedeemLib`/`CowLib`), append-only ERC-7201 storage layout baseline (`+52..+71`, `0` existing slot shifts), CI-pinned Slither `0.11.5` baseline, storage layout probes, and updated threat model. Private upgrade scripts (`UpgradeEquityCarryTwoBucket.s.sol`), operational keepers (`equity-carry-keeper/`), AWS KMS signers (`keeper-signer/`), and `CURRENT_UNAUDITED_SOURCE_HASHES.sha256` remain strictly withheld. |
+
 ## 21 December 2026 Three-Round Site, Security Policy & Docs Audit Remediation (`12` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

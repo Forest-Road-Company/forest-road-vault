@@ -117,11 +117,16 @@ library EquityCarryVaultLogic {
         grossUsdc = activeIdleUsdc(d.usdc);
         {
             MorphoPosition memory pos = d.morpho.position(d.morphoMarketId, address(this));
-            uint256 effCollShares = uint256(pos.collateral) < s.trackedMorphoCollateralShares
-                ? uint256(pos.collateral)
-                : s.trackedMorphoCollateralShares;
-            grossUsdc += d.oracle.susdfrToUsdc(effCollShares);
-            (, debtUsdc,,) = d.oracle.morphoPositionHealth(address(this));
+            uint256 liveColl = uint256(pos.collateral);
+            uint256 effCollShares =
+                liveColl < s.trackedMorphoCollateralShares ? liveColl : s.trackedMorphoCollateralShares;
+            uint256 liveCollUsdc;
+            (liveCollUsdc, debtUsdc,,) = d.oracle.morphoPositionHealth(address(this));
+            if (effCollShares == liveColl) {
+                grossUsdc += liveCollUsdc;
+            } else if (effCollShares > 0) {
+                grossUsdc += d.oracle.susdfrToUsdc(effCollShares);
+            }
         }
 
         uint256 liveQueuedSusdfrShares;
@@ -138,12 +143,21 @@ library EquityCarryVaultLogic {
         {
             uint256 balUsdfr = d.usdfr.balanceOf(address(this));
             uint256 effIdleUsdfr = balUsdfr < s.trackedIdleUsdfr ? balUsdfr : s.trackedIdleUsdfr;
-            grossUsdc += _valueUsdfrUsdc(d, effIdleUsdfr + liveClaimableUsdfr);
+            if (effIdleUsdfr + liveClaimableUsdfr > 0) {
+                grossUsdc += _valueUsdfrUsdc(d, effIdleUsdfr + liveClaimableUsdfr);
+            }
         }
         {
             uint256 balSusdfr = d.susdfr.balanceOf(address(this));
             uint256 effIdleSusdfr = balSusdfr < s.trackedIdleSusdfr ? balSusdfr : s.trackedIdleSusdfr;
-            grossUsdc += d.oracle.susdfrToUsdc(effIdleSusdfr) + d.oracle.susdfrToUsdc(liveQueuedSusdfrShares);
+            if (effIdleSusdfr > 0 && liveQueuedSusdfrShares > 0) {
+                uint256 pWad = d.oracle.susdfrExitPriceWad();
+                grossUsdc += Math.mulDiv(effIdleSusdfr, pWad, 1e36) + Math.mulDiv(liveQueuedSusdfrShares, pWad, 1e36);
+            } else if (effIdleSusdfr > 0) {
+                grossUsdc += d.oracle.susdfrToUsdc(effIdleSusdfr);
+            } else if (liveQueuedSusdfrShares > 0) {
+                grossUsdc += d.oracle.susdfrToUsdc(liveQueuedSusdfrShares);
+            }
         }
         {
             uint256 balTarget = d.targetAsset.balanceOf(address(this));
@@ -160,21 +174,52 @@ library EquityCarryVaultLogic {
         return grossUsdc > debtUsdc ? grossUsdc - debtUsdc : 0;
     }
 
-    function navPerShareWad(uint256 totalSupply_) external view returns (uint256) {
-        return EquityCarryVaultMath.navPerShareWad(activeNetAssetValueUsdc(), totalSupply_);
+    function queryVaultMetric(uint8 kind) external view returns (uint256) {
+        EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
+        if (kind == 0) return activeIdleUsdc(IERC20(s.bindings.usdc));
+        if (kind < 3) {
+            uint256 nav = activeNetAssetValueUsdc();
+            if (kind == 1) return nav;
+            return EquityCarryVaultMath.navPerShareWad(nav, IERC20(address(this)).totalSupply());
+        }
+        if (kind == 3) return uint256(uint160(s.bindings.usdc));
+        if (kind == 4) return uint256(uint160(s.bindings.usdfr));
+        if (kind == 5) return uint256(uint160(s.bindings.susdfr));
+        if (kind == 6) return uint256(uint160(s.bindings.controller));
+        if (kind == 7) return uint256(uint160(s.bindings.queue));
+        if (kind == 8) return uint256(uint160(s.compliance));
+        if (kind == 9) return uint256(uint160(s.bindings.morpho));
+        if (kind == 10) return uint256(uint160(s.bindings.targetAsset));
+        if (kind == 11) return uint256(uint160(s.bindings.router));
+        if (kind == 12) return uint256(uint160(s.cowOrderEscrow));
+        if (kind == 13) return uint256(uint160(s.secondaryUsdfrRoute));
+        if (kind == 14) return uint256(uint160(s.bindings.oracle));
+        if (kind == 15) return s.currentDepositEpoch;
+        if (kind == 16) return s.currentRedeemEpoch;
+        if (kind == 17) return s.highWaterMarkWad;
+        if (kind == 18) return s.tvlCapUsdc;
+        if (kind == 19) return s.totalQueuedSusdfrShares;
+        if (kind == 20) return s.reservedTargetSurplus;
+        if (kind == 21) return uint256(s.bindings.morphoMarketId);
+        if (kind == 22) return s.depositsPaused ? 1 : 0;
+        if (kind == 23) return s.allowlistEnabled ? 1 : 0;
+        if (kind == 24) return uint256(uint160(s.pendingOracle));
+        if (kind == 25) return s.pendingOracleEta;
+        if (kind == 26) return uint256(uint160(s.protocolFeeRecipient));
+        if (kind == 27) return uint256(uint160(s.distributorFeeRecipient));
+        if (kind == 28) return s.trackedMorphoCollateralShares;
+        if (kind == 29) return s.trackedIdleSusdfr;
+        if (kind == 30) return s.trackedIdleUsdfr;
+        return s.trackedTargetBalance;
     }
 
-    function finalizeSettleDepositEpoch(uint256 totalSupply_)
+    /// @notice Pre-settlement gate checks + Morpho accrual + zero-supply residual dust sweep (`CRV-ECV-08`),
+    ///         combined with fee crystallization prep into a single `DELEGATECALL`.
+    function prepareSettleAndCrystallize()
         external
-        returns (uint256 epochId, uint256 batchUsdc, uint256 sharesMinted)
+        returns (address protoRec, uint256 protoShares, address distRec, uint256 distShares)
     {
-        uint256 preNav = activeNetAssetValueUsdc();
-        (epochId, batchUsdc, sharesMinted) = EquityCarryVaultMath.settleDepositEpochAccounting(preNav, totalSupply_);
-        emit DepositEpochSettled(epochId, batchUsdc, sharesMinted, preNav);
-    }
-
-    /// @notice Pre-settlement gate checks + Morpho accrual + zero-supply residual dust sweep (`CRV-ECV-08`).
-    function prepareSettleDepositEpoch(uint256 supply) external {
+        uint256 supply = IERC20(address(this)).totalSupply();
         EquityCarryVaultCowLib.requireSharePricingReady();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         IComplianceRegistry compliance_ = IComplianceRegistry(s.compliance);
@@ -201,25 +246,61 @@ library EquityCarryVaultLogic {
                 }
             }
         }
+        return _prepareCrystallizeFees(supply);
+    }
+
+    /// @notice Returns `activeNetAssetValueUsdc()` adjusted to back out realized two-bucket unwind conversion
+    ///         PnL during `Unwinding` (`F-4`, `FC2-02`, `CRV-ECV-O3-07`) so fee crystallization & HWM updates
+    ///         strictly reflect portfolio performance and NEVER fabricate positive NAV on an insolvent or
+    ///         zero-equity vault (`grossUsdc <= debtUsdc`).
+    function feeAdjustedNetAssetValueUsdc() public view returns (uint256) {
+        (uint256 grossUsdc, uint256 debtUsdc) = activeGrossAndDebtUsdc();
+        if (grossUsdc <= debtUsdc) return 0;
+        uint256 activeNav = grossUsdc - debtUsdc;
+        EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
+        uint256 epochId = s.currentRedeemEpoch;
+        EquityCarryVaultMath.RedeemEpoch storage ep = s.redeemEpochs[epochId];
+        if (ep.status != EquityCarryVaultMath.RedeemEpochStatus.Unwinding) return activeNav;
+        EquityCarryVaultMath.RedeemBucketEpoch storage rb = s.redeemBucketEpochs[epochId];
+        if (ep.totalShares == 0) return activeNav;
+        int256 totalConvPnl;
+        if (rb.legacyUnbucketed || rb.kycShares + rb.dexShares + rb.revokedShares != ep.totalShares) {
+            // Back out any pre-activation `exitSUSDfrViaBestDex` conversion PnL (`CRV-ECV-O3-FC3-02`).
+            totalConvPnl = rb.kycConvPnlUsdc;
+        } else {
+            totalConvPnl = rb.kycConvPnlUsdc + rb.dexConvPnlUsdc + rb.revokedConvPnlUsdc;
+        }
+        if (totalConvPnl == 0) return activeNav;
+        int256 adj = int256(activeNav) - totalConvPnl;
+        return adj <= 0 ? 0 : uint256(adj);
     }
 
     /// @notice Computes fee minting allocation, enforces fail-open sanction resilience, updates HWM,
     ///         and emits fee events; caller executes `_mint` for any nonzero `protoShares`/`distShares`.
-    function prepareCrystallizeFees(uint256 supply)
+    function prepareCrystallizeFees()
         external
+        returns (address protoRec, uint256 protoShares, address distRec, uint256 distShares)
+    {
+        return _prepareCrystallizeFees(IERC20(address(this)).totalSupply());
+    }
+
+    function _prepareCrystallizeFees(uint256 supply)
+        internal
         returns (address protoRec, uint256 protoShares, address distRec, uint256 distShares)
     {
         EquityCarryVaultCowLib.requireSharePricingReady();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
-        Deps memory d = _deps();
-        d.morpho.accrueInterest(d.morpho.idToMarketParams(d.morphoMarketId));
+        {
+            IMorphoBlue m = IMorphoBlue(s.bindings.morpho);
+            m.accrueInterest(m.idToMarketParams(s.bindings.morphoMarketId));
+        }
         uint64 nowTs = uint64(block.timestamp);
         if (supply == 0 || (s.managementFeeBps == 0 && s.performanceFeeBps == 0)) {
             if (nowTs > s.lastFeeAccrualAt) s.lastFeeAccrualAt = nowTs;
             return (address(0), 0, address(0), 0);
         }
 
-        uint256 activeNav = activeNetAssetValueUsdc();
+        uint256 activeNav = feeAdjustedNetAssetValueUsdc();
         (uint256 feeShares, uint256 newHwmWad) = EquityCarryVaultMath.computeFeeShares(
             EquityCarryVaultMath.FeeCalcInput({
                 activeNavUsdc: activeNav,
@@ -263,8 +344,8 @@ library EquityCarryVaultLogic {
     /// @notice Downward-only balance reconciliation (`OPERATOR_ROLE`, callable in both `Open` and `Unwinding`
     ///         epochs): clamps tracked balances down to live balances after Morpho liquidations/losses without
     ///         adopting donations (`M-03`, `LOW-2`). Strictly NAV-invariant since `min(live, min(live, tracked)) == min(live, tracked)`.
-    function syncTrackedBalances(uint256 totalSupply_) external {
-        if (totalSupply_ == 0) revert ECV_ZeroAmount();
+    function syncTrackedBalances() external {
+        if (IERC20(address(this)).totalSupply() == 0) revert ECV_ZeroAmount();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         Deps memory d = _deps();
         uint256 liveColl = uint256(d.morpho.position(d.morphoMarketId, address(this)).collateral);
@@ -275,6 +356,7 @@ library EquityCarryVaultLogic {
         if (liveColl < s.trackedMorphoCollateralShares) s.trackedMorphoCollateralShares = liveColl;
         if (liveSusdfr < s.trackedIdleSusdfr) s.trackedIdleSusdfr = liveSusdfr;
         if (liveUsdfr < s.trackedIdleUsdfr) s.trackedIdleUsdfr = liveUsdfr;
+        if (s.currentUnwindUsdfrPool > s.trackedIdleUsdfr) s.currentUnwindUsdfrPool = s.trackedIdleUsdfr;
         if (liveTarget < s.trackedTargetBalance) s.trackedTargetBalance = liveTarget;
         uint256 liveTargetExcess = liveTarget > s.trackedTargetBalance ? liveTarget - s.trackedTargetBalance : 0;
         if (s.reservedTargetSurplus > liveTargetExcess) s.reservedTargetSurplus = liveTargetExcess;
@@ -287,8 +369,8 @@ library EquityCarryVaultLogic {
     ///         (e.g., equity stock split) or quarantined CoW positive surplus (`M-03`, `CRV-ECV-COW-03`, `CRV-ECV-COW-11`).
     ///         Permitted in both `Open` and `Unwinding` epochs while no CoW order is active so stock splits during
     ///         redemption unwinding can always be adopted before `finalizeRedeemEpoch`.
-    function adoptTargetRebase(uint256 totalSupply_, uint256 exactDelta) external {
-        if (totalSupply_ == 0 || exactDelta == 0) revert ECV_ZeroAmount();
+    function adoptTargetRebase(uint256 exactDelta) external {
+        if (IERC20(address(this)).totalSupply() == 0 || exactDelta == 0) revert ECV_ZeroAmount();
         EquityCarryVaultCowLib.requireNoCowOrderOrPendingCleanup();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         Deps memory d = _deps();
@@ -325,39 +407,19 @@ library EquityCarryVaultLogic {
         emit UntrackedDonationSwept(token, to, excess);
     }
 
-    function deployBestSingle(
-        uint256 batchUsdc,
+    function supplyCollateralAndDeployTarget(
+        uint256 usdcForSusdfr,
+        uint256 susdfrAcquired,
         uint256 maxBorrowUsdc,
-        uint256 minSusdfrOut,
         uint256 minTargetOut,
-        bytes[] calldata susdfrRouteData,
+        SplitLeg[] calldata targetSplitLegs,
         bytes[] calldata targetRouteData
     ) external {
         Deps memory d = _deps();
-        uint256 usdcForSusdfr = Math.mulDiv(batchUsdc, BPS - EquityCarryVaultMath.vaultStorage().minBufferBps, BPS);
-        uint256 susdfrAcquired = _buySusdfrBest(d, usdcForSusdfr, minSusdfrOut, susdfrRouteData);
-        uint256 usdcBorrowed = _supplyCollateralAndBorrow(d, susdfrAcquired, maxBorrowUsdc, true);
-        uint256 preTargetBal = d.targetAsset.balanceOf(address(this));
-        uint256 targetAcquired = usdcBorrowed > 0 ? _buyTargetBest(d, usdcBorrowed, minTargetOut, targetRouteData) : 0;
-        if (targetAcquired > 0) {
-            _recordTargetAcquired(preTargetBal, targetAcquired);
-        }
-
-        (,, uint256 postLtvBps,) = d.oracle.morphoPositionHealth(address(this));
-        emit CapitalDeployed(usdcForSusdfr, susdfrAcquired, usdcBorrowed, targetAcquired, postLtvBps);
-    }
-
-    function deploySplit(uint256 batchUsdc, SplitDeployParams calldata p) external {
-        if (batchUsdc != p.expectedBatchUsdc) revert ECV_BatchSizeMismatch(p.expectedBatchUsdc, batchUsdc);
-        Deps memory d = _deps();
-        uint256 usdcForSusdfr = Math.mulDiv(batchUsdc, BPS - EquityCarryVaultMath.vaultStorage().minBufferBps, BPS);
-        uint256 susdfrAcquired =
-            _buySusdfrSplitOrBest(d, usdcForSusdfr, p.minSusdfrOut, p.susdfrSplitLegs, p.susdfrBenchmarkData);
-        uint256 usdcBorrowed =
-            _supplyCollateralAndBorrow(d, susdfrAcquired, p.maxBorrowUsdc, p.targetSplitLegs.length == 0);
+        uint256 usdcBorrowed = _supplyCollateralAndBorrow(d, susdfrAcquired, maxBorrowUsdc, targetSplitLegs.length == 0);
         uint256 preTargetBal = d.targetAsset.balanceOf(address(this));
         uint256 targetAcquired = usdcBorrowed > 0
-            ? _buyTargetSplitOrBest(d, usdcBorrowed, p.minTargetOut, p.targetSplitLegs, p.targetBenchmarkData)
+            ? _buyTargetSplitOrBest(d, usdcBorrowed, minTargetOut, targetSplitLegs, targetRouteData)
             : 0;
         if (targetAcquired > 0) {
             _recordTargetAcquired(preTargetBal, targetAcquired);
@@ -372,13 +434,12 @@ library EquityCarryVaultLogic {
     ///      `targetLtvBps`, immediately routing into `targetAsset` via `BestExecutionRouter` with zero
     ///      external escrow custody or idle borrow drag.
     function deployTargetTranche(
-        uint256 supply,
         uint256 borrowUsdc,
         uint256 minTargetOut,
         SplitLeg[] calldata targetSplitLegs,
         bytes[] calldata targetRouteData
     ) external returns (uint256 targetAcquired) {
-        if (borrowUsdc == 0 || supply == 0) revert ECV_ZeroAmount();
+        if (borrowUsdc == 0 || IERC20(address(this)).totalSupply() == 0) revert ECV_ZeroAmount();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         if (s.depositsPaused) revert ECV_DepositsPaused();
         if (!IComplianceRegistry(s.compliance).isAllowed(address(this))) revert ECV_VaultNotKycAllowed();
@@ -575,62 +636,6 @@ library EquityCarryVaultLogic {
         uint256 effectiveBacking = backing < supply ? backing : supply;
         uint256 aligned = usdfrAmount - (usdfrAmount % USDFR_WHOLE_USDC_UNIT);
         return Math.mulDiv(aligned, effectiveBacking, supply) / USDFR_WHOLE_USDC_UNIT;
-    }
-
-    function _buySusdfrBest(
-        Deps memory d,
-        uint256 usdcForSusdfr,
-        uint256 callerMinOut,
-        bytes[] calldata susdfrRouteData
-    ) internal returns (uint256 susdfrAcquired) {
-        uint256 oracleMin = d.oracle.usdcToSusdfrMin(usdcForSusdfr, EquityCarryVaultMath.vaultStorage().maxSlippageBps);
-        uint256 minSusdfrOut = callerMinOut > oracleMin ? callerMinOut : oracleMin;
-        d.usdc.forceApprove(address(d.router), usdcForSusdfr);
-        (susdfrAcquired,) = d.router.executeBestSUSDfrBuy(usdcForSusdfr, minSusdfrOut, address(this), susdfrRouteData);
-        d.usdc.forceApprove(address(d.router), 0);
-    }
-
-    function _buyTargetBest(Deps memory d, uint256 usdcBorrowed, uint256 callerMinOut, bytes[] calldata targetRouteData)
-        internal
-        returns (uint256 targetAcquired)
-    {
-        uint256 oracleMin = d.oracle.usdcToTargetMin(usdcBorrowed, EquityCarryVaultMath.vaultStorage().maxSlippageBps);
-        uint256 minTargetOut = callerMinOut > oracleMin ? callerMinOut : oracleMin;
-        d.usdc.forceApprove(address(d.router), usdcBorrowed);
-        (targetAcquired,) = d.router.executeBestTargetBuy(usdcBorrowed, minTargetOut, address(this), targetRouteData);
-        d.usdc.forceApprove(address(d.router), 0);
-    }
-
-    function _buySusdfrSplitOrBest(
-        Deps memory d,
-        uint256 usdcForSusdfr,
-        uint256 callerMinOut,
-        SplitLeg[] calldata splitLegs,
-        bytes[] calldata benchmarkData
-    ) internal returns (uint256 susdfrAcquired) {
-        uint16 slippageBps = EquityCarryVaultMath.vaultStorage().maxSlippageBps;
-        uint256 oracleMinTotal = d.oracle.usdcToSusdfrMin(usdcForSusdfr, slippageBps);
-        uint256 minSusdfrOut = callerMinOut > oracleMinTotal ? callerMinOut : oracleMinTotal;
-        d.usdc.forceApprove(address(d.router), usdcForSusdfr);
-        if (splitLegs.length > 0) {
-            SplitLeg[] memory hardened = new SplitLeg[](splitLegs.length);
-            for (uint256 i = 0; i < splitLegs.length; ++i) {
-                uint256 oracleMin = d.oracle.usdcToSusdfrMin(splitLegs[i].amountIn, slippageBps);
-                uint256 effMin = splitLegs[i].minAmountOut > oracleMin ? splitLegs[i].minAmountOut : oracleMin;
-                if (effMin == 0) revert ECV_ZeroAmount();
-                hardened[i] = SplitLeg({
-                    routeIndex: splitLegs[i].routeIndex,
-                    amountIn: splitLegs[i].amountIn,
-                    minAmountOut: effMin,
-                    routeData: splitLegs[i].routeData
-                });
-            }
-            susdfrAcquired =
-                d.router.executeSplitSUSDfrBuy(usdcForSusdfr, minSusdfrOut, address(this), hardened, benchmarkData);
-        } else {
-            (susdfrAcquired,) = d.router.executeBestSUSDfrBuy(usdcForSusdfr, minSusdfrOut, address(this), benchmarkData);
-        }
-        d.usdc.forceApprove(address(d.router), 0);
     }
 
     function _buyTargetSplitOrBest(

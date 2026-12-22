@@ -10,9 +10,11 @@ import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
 import {IRedemptionQueue} from "../interfaces/IRedemptionQueue.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 import {BestExecutionRouter} from "./BestExecutionRouter.sol";
+import {EquityCarryVaultBucketLib} from "./EquityCarryVaultBucketLib.sol";
 import {EquityCarryVaultCowLib} from "./EquityCarryVaultCowLib.sol";
 import {EquityCarryVaultLogic} from "./EquityCarryVaultLogic.sol";
 import {EquityCarryVaultMath} from "./EquityCarryVaultMath.sol";
+import {EquityCarryVaultUnwindLib} from "./EquityCarryVaultUnwindLib.sol";
 import {ITargetAssetRoute, SplitLeg, TargetRouteKind} from "./interfaces/IBestExecutionRoute.sol";
 import {IEquityCarryOracle} from "./interfaces/IEquityCarryOracle.sol";
 import {IMorphoBlue, MorphoMarketParams, MorphoMarketState, MorphoPosition} from "./interfaces/IMorphoBlue.sol";
@@ -68,7 +70,6 @@ library EquityCarryVaultRedeemLib {
     event TargetUnwoundForEpoch(
         uint256 indexed epochId, uint256 targetSold, uint256 usdcReceived, uint256 morphoRepaid
     );
-    event SUSDfrExitedViaDex(uint256 indexed epochId, uint256 susdfrSold, uint256 usdcReceived);
     event SUSDfrQueuedForRedeem(uint256 indexed epochId, uint256 indexed queueRequestId, uint256 susdfrShares);
     event SUSDfrQueueClaimed(
         uint256 indexed epochId, uint256 indexed queueRequestId, uint256 usdfrClaimed, uint256 usdcReceived
@@ -89,6 +90,7 @@ library EquityCarryVaultRedeemLib {
     error ECV_ZeroAddress();
     error ECV_ZeroAmount();
     error ECV_VaultNotKycAllowed();
+    error ECV_SecondaryUsdfrRouteNotConfigured();
     error ECV_SanctionedAddress(address account);
     error ECV_NotAllowlisted(address account);
     error ECV_MaxOpenLtvExceeded(uint256 ltvBps, uint16 maxAllowedBps);
@@ -126,29 +128,21 @@ library EquityCarryVaultRedeemLib {
         });
     }
 
-    function applyFeeParamsWithNav(
-        uint16 managementFeeBps,
-        uint16 performanceFeeBps,
-        uint16 distributorFeeShareBps,
-        address protocolFeeRecipient,
-        address distributorFeeRecipient,
-        uint256 totalSupply_
-    ) external {
+    function applyFeeParamsWithNav(uint256 packedFees, address protocolFeeRecipient, address distributorFeeRecipient)
+        external
+    {
         EquityCarryVaultMath.applyFeeParams(
-            managementFeeBps,
-            performanceFeeBps,
-            distributorFeeShareBps,
+            uint16(packedFees),
+            uint16(packedFees >> 16),
+            uint16(packedFees >> 32),
             protocolFeeRecipient,
             distributorFeeRecipient,
-            EquityCarryVaultLogic.activeNetAssetValueUsdc(),
-            totalSupply_
+            EquityCarryVaultLogic.feeAdjustedNetAssetValueUsdc(),
+            IERC20(address(this)).totalSupply()
         );
     }
 
-    function executeRequestDeposit(uint256 assetsUsdc, address receiver, uint256 totalSupply_)
-        external
-        returns (uint256 epochId)
-    {
+    function executeRequestDeposit(uint256 assetsUsdc, address receiver) external returns (uint256 epochId) {
         if (assetsUsdc == 0) revert ECV_ZeroAmount();
         if (receiver == address(0) || receiver == address(this)) revert ECV_ZeroAddress();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
@@ -160,8 +154,19 @@ library EquityCarryVaultRedeemLib {
         _requireEligible(reg, s, msg.sender);
         if (receiver != msg.sender) _requireEligible(reg, s, receiver);
 
+        bool twoBucketActive = s.secondaryUsdfrRoute != address(0);
+        // KYC bucket requires self-deposit (`msg.sender == receiver`) + active `ComplianceRegistry.isAllowed()`
+        // (`CRV-ECV-O3-01`); third-party deposits route strictly via DEX-only (`isKyc = false`), and
+        // pre-activation intake unconditionally requires `isKyc` regardless of `allowlistEnabled` (`CRV-ECV-O3-05`).
+        bool isKyc = (msg.sender == receiver) && reg.isAllowed(msg.sender);
+        if (!twoBucketActive && !isKyc) {
+            revert ECV_SecondaryUsdfrRouteNotConfigured();
+        }
+
         uint256 activeNavUsdc = EquityCarryVaultLogic.activeNetAssetValueUsdc();
-        epochId = EquityCarryVaultMath.recordDepositRequest(assetsUsdc, receiver, totalSupply_, activeNavUsdc);
+        epochId = EquityCarryVaultMath.recordDepositRequest(
+            assetsUsdc, receiver, IERC20(address(this)).totalSupply(), activeNavUsdc, twoBucketActive, isKyc
+        );
         IERC20(s.bindings.usdc).safeTransferFrom(msg.sender, address(this), assetsUsdc);
         emit DepositRequested(epochId, msg.sender, receiver, assetsUsdc);
     }
@@ -197,7 +202,7 @@ library EquityCarryVaultRedeemLib {
         if (s.allowlistEnabled && !s.depositorAllowed[account]) revert ECV_NotAllowlisted(account);
     }
 
-    function startRedeemEpochUnwind(uint256 totalSupply_) external returns (uint256 epochId) {
+    function startRedeemEpochUnwind() external returns (uint256 epochId) {
         EquityCarryVaultCowLib.requireSharePricingReady();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         epochId = s.currentRedeemEpoch;
@@ -216,7 +221,10 @@ library EquityCarryVaultRedeemLib {
         }
 
         uint256 activeNav_ = EquityCarryVaultLogic.activeNetAssetValueUsdc();
-        uint256 estTargetUsdc = Math.mulDiv(activeNav_, ep.totalShares, totalSupply_);
+        uint256 supply = IERC20(address(this)).totalSupply();
+        uint256 estTargetUsdc = Math.mulDiv(activeNav_, ep.totalShares, supply);
+        s.currentUnwindUsdfrPool = 0;
+        EquityCarryVaultUnwindLib.initUnwindBucketCap(epochId, ep.totalShares, supply);
         ep.status = EquityCarryVaultMath.RedeemEpochStatus.Unwinding;
         ep.targetUsdcLocked = estTargetUsdc;
         emit RedeemEpochUnwindStarted(epochId, ep.totalShares, estTargetUsdc);
@@ -314,25 +322,7 @@ library EquityCarryVaultRedeemLib {
         external
         returns (uint256 usdcReceived)
     {
-        Deps memory d = _deps();
-        EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
-        uint256 epochId = s.currentRedeemEpoch;
-        if (s.redeemEpochs[epochId].status != EquityCarryVaultMath.RedeemEpochStatus.Unwinding) {
-            revert ECV_RedeemEpochNotUnwinding();
-        }
-        if (susdfrShares == 0) revert ECV_ZeroAmount();
-        uint256 rawBal = d.susdfr.balanceOf(address(this));
-        uint256 availSusdfr = rawBal < s.trackedIdleSusdfr ? rawBal : s.trackedIdleSusdfr;
-        if (susdfrShares > availSusdfr) revert ECV_InsufficientSUSDfrBalance(susdfrShares, availSusdfr);
-
-        uint256 oracleMin = d.oracle.susdfrToUsdcMin(susdfrShares, s.maxSlippageBps);
-        uint256 effMinOut = minUsdcOut > oracleMin ? minUsdcOut : oracleMin;
-        IERC20(address(d.susdfr)).forceApprove(address(d.router), susdfrShares);
-        (usdcReceived,) = d.router.executeBestSUSDfrSell(susdfrShares, effMinOut, address(this), susdfrRouteData);
-        IERC20(address(d.susdfr)).forceApprove(address(d.router), 0);
-
-        s.trackedIdleSusdfr = susdfrShares >= s.trackedIdleSusdfr ? 0 : s.trackedIdleSusdfr - susdfrShares;
-        emit SUSDfrExitedViaDex(epochId, susdfrShares, usdcReceived);
+        return EquityCarryVaultBucketLib.exitSUSDfrViaBestDex(susdfrShares, minUsdcOut, susdfrRouteData);
     }
 
     function queueSUSDfrRedemption(uint256 susdfrShares) external returns (uint256 queueRequestId) {
@@ -378,10 +368,21 @@ library EquityCarryVaultRedeemLib {
         {
             uint256 usdfrBefore = d.usdfr.balanceOf(address(this));
             uint256 prevTrackedUsdfr = usdfrBefore < s.trackedIdleUsdfr ? usdfrBefore : s.trackedIdleUsdfr;
+            if (s.currentUnwindUsdfrPool > prevTrackedUsdfr) s.currentUnwindUsdfrPool = prevTrackedUsdfr;
             d.queue.claim(queueRequestId);
             totalUsdfrAfter = d.usdfr.balanceOf(address(this));
             usdfrClaimed = totalUsdfrAfter - usdfrBefore;
             s.trackedIdleUsdfr = prevTrackedUsdfr + usdfrClaimed;
+            if (s.secondaryUsdfrRoute == address(0) && usdfrClaimed > 0) {
+                // Record exact originating-epoch provenance for pre-activation claims (`CRV-ECV-O3-FC2-01`).
+                s.preActUsdfrByEpoch[qp.redeemEpochId] += usdfrClaimed;
+            }
+            if (
+                qp.redeemEpochId == s.currentRedeemEpoch
+                    && s.redeemEpochs[s.currentRedeemEpoch].status == EquityCarryVaultMath.RedeemEpochStatus.Unwinding
+            ) {
+                EquityCarryVaultUnwindLib.creditUnwindUsdfrClaim(qp.redeemEpochId, usdfrClaimed);
+            }
         }
 
         {
@@ -397,39 +398,75 @@ library EquityCarryVaultRedeemLib {
         }
 
         if (redeemNow) {
-            uint256 redeemTarget = totalUsdfrAfter < s.trackedIdleUsdfr ? totalUsdfrAfter : s.trackedIdleUsdfr;
-            uint256 burned;
-            (burned, usdcReceived) = _redeemAlignedUsdfr(d, redeemTarget, minUsdcOut, deadline);
-            s.trackedIdleUsdfr = burned >= s.trackedIdleUsdfr ? 0 : s.trackedIdleUsdfr - burned;
+            if (s.secondaryUsdfrRoute == address(0)) {
+                // Strictly claim-local burn bound to `qp.redeemEpochId` — never consumes unrelated prior
+                // idle USDfr (`CRV-ECV-O3-FC2-01`).
+                uint256 alignedClaimed = usdfrClaimed - (usdfrClaimed % USDFR_WHOLE_USDC_UNIT);
+                if (alignedClaimed == 0) {
+                    if (minUsdcOut > 0) revert ECV_SlippageExceeded(minUsdcOut, 0);
+                } else {
+                    (, usdcReceived) = EquityCarryVaultUnwindLib.convertPreActEpochUsdfr(
+                        qp.redeemEpochId, alignedClaimed, minUsdcOut, deadline
+                    );
+                }
+            } else {
+                uint256 redeemTarget = totalUsdfrAfter < s.trackedIdleUsdfr ? totalUsdfrAfter : s.trackedIdleUsdfr;
+                if (redeemTarget < USDFR_WHOLE_USDC_UNIT) {
+                    if (minUsdcOut > 0) revert ECV_SlippageExceeded(minUsdcOut, 0);
+                } else {
+                    (, usdcReceived) =
+                        EquityCarryVaultUnwindLib.convertIdleUsdfrBest(type(uint256).max, minUsdcOut, deadline, "");
+                }
+            }
         }
 
         emit SUSDfrQueueClaimed(qp.redeemEpochId, queueRequestId, usdfrClaimed, usdcReceived);
     }
 
-    function redeemIdleUsdfr(uint256 usdfrAmount, uint256 minUsdcOut, uint256 deadline)
+    function convertIdleUsdfr(bool dexOnly, uint256 usdfrAmount, uint256 minUsdcOut, uint256 deadline)
         external
-        returns (uint256 usdfrBurned, uint256 usdcReceived)
+        returns (uint256 usdfrConverted, uint256 usdcReceived)
     {
-        Deps memory d = _deps();
-        EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
-        uint256 bal = d.usdfr.balanceOf(address(this));
-        uint256 trackedAvail = bal < s.trackedIdleUsdfr ? bal : s.trackedIdleUsdfr;
-        uint256 toRedeem = usdfrAmount == type(uint256).max ? trackedAvail : usdfrAmount;
-        if (toRedeem > trackedAvail) revert ECV_InsufficientUsdfrBalance(toRedeem, trackedAvail);
-        uint256 aligned = toRedeem - (toRedeem % USDFR_WHOLE_USDC_UNIT);
-        if (aligned == 0) revert ECV_ZeroAmount();
+        if (dexOnly) {
+            return EquityCarryVaultUnwindLib.sellIdleUsdfrViaDex(usdfrAmount, minUsdcOut);
+        }
+        return EquityCarryVaultUnwindLib.convertIdleUsdfrBest(usdfrAmount, minUsdcOut, deadline, "");
+    }
 
-        // Enforce on-chain backing/slippage floor alongside operator `minUsdcOut` (`L-10`).
-        uint256 effMinOut = _usdfrRedeemFloor(d, aligned, minUsdcOut, s.maxSlippageBps);
-        uint256 usdcBefore = d.usdc.balanceOf(address(this));
-        d.usdfr.forceApprove(address(d.controller), aligned);
-        d.controller.redeem(aligned, effMinOut, deadline);
-        d.usdfr.forceApprove(address(d.controller), 0);
-        usdfrBurned = bal - d.usdfr.balanceOf(address(this));
-        usdcReceived = d.usdc.balanceOf(address(this)) - usdcBefore;
-        s.trackedIdleUsdfr = usdfrBurned >= s.trackedIdleUsdfr ? 0 : s.trackedIdleUsdfr - usdfrBurned;
+    function setSecondaryUsdfrRoute(address newRoute) external {
+        EquityCarryVaultBucketLib.setSecondaryUsdfrRoute(newRoute);
+    }
 
-        emit IdleUsdfrRedeemed(usdfrBurned, usdcReceived);
+    function settleSingleAndDeploy(
+        uint256 maxBorrowUsdc,
+        uint256 minSusdfrOut,
+        uint256 minTargetOut,
+        bytes[] calldata susdfrRouteData,
+        bytes[] calldata targetRouteData
+    ) external returns (uint256 epochId, uint256 sharesMinted) {
+        return EquityCarryVaultBucketLib.settleSingleAndDeploy(
+            maxBorrowUsdc, minSusdfrOut, minTargetOut, susdfrRouteData, targetRouteData
+        );
+    }
+
+    function settleSplitAndDeploy(EquityCarryVaultLogic.SplitDeployParams calldata p)
+        external
+        returns (uint256 epochId, uint256 sharesMinted)
+    {
+        return EquityCarryVaultBucketLib.settleSplitAndDeploy(p);
+    }
+
+    function settleBucketsAndDeploy(
+        uint256 expectedBatchUsdc,
+        uint256 maxBorrowUsdc,
+        uint256 minKycSusdfrOut,
+        uint256 minDexSusdfrOut,
+        uint256 minTargetOut,
+        bool deferDexBucket
+    ) external returns (uint256 epochId, uint256 sharesMinted) {
+        return EquityCarryVaultBucketLib.settleBucketsAndDeploy(
+            expectedBatchUsdc, maxBorrowUsdc, minKycSusdfrOut, minDexSusdfrOut, minTargetOut, deferDexBucket
+        );
     }
 
     /// @notice Zero-dilution operator buyout for unroutable/unqueueable tracked non-USDC dust (`<= $100`)
@@ -472,9 +509,11 @@ library EquityCarryVaultRedeemLib {
             revert ECV_DustBuyoutExceedsCap(usdcPaid, MAX_FULL_REDEEM_DUST_USDC);
         }
 
-        // CEI: zero tracked non-USDC dust counters before token transfers.
+        // CEI: zero tracked non-USDC dust counters (including pre-activation epoch provenance) before transfers (`CRV-ECV-O3-FC3-03`).
         s.trackedIdleSusdfr = 0;
         s.trackedIdleUsdfr = 0;
+        s.currentUnwindUsdfrPool = 0;
+        s.preActUsdfrByEpoch[epochId] = 0;
         s.trackedTargetBalance = 0;
 
         d.usdc.safeTransferFrom(msg.sender, address(this), usdcPaid);
@@ -511,33 +550,23 @@ library EquityCarryVaultRedeemLib {
         return usdc > 0 ? usdc : 1;
     }
 
-    function sweepSmallIdleUsdfrBeforeFinalize() external {
-        Deps memory d = _deps();
+    function sweepAndPrepareCrystallize()
+        external
+        returns (address protoRec, uint256 protoShares, address distRec, uint256 distShares)
+    {
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
-        EquityCarryVaultMath.RedeemEpoch storage ep = s.redeemEpochs[s.currentRedeemEpoch];
-        if (ep.status != EquityCarryVaultMath.RedeemEpochStatus.Unwinding) revert ECV_RedeemEpochNotUnwinding();
-
-        uint256 balUsdfr = d.usdfr.balanceOf(address(this));
-        uint256 trackedUsdfr = balUsdfr < s.trackedIdleUsdfr ? balUsdfr : s.trackedIdleUsdfr;
-        if (trackedUsdfr < USDFR_WHOLE_USDC_UNIT) return;
-        uint256 aligned = trackedUsdfr - (trackedUsdfr % USDFR_WHOLE_USDC_UNIT);
-        if (aligned == 0 || aligned > MAX_AUTO_PAR_SWEEP_USDFR) return;
-
-        uint256 usdcBefore = d.usdc.balanceOf(address(this));
-        d.usdfr.forceApprove(address(d.controller), aligned);
-        try d.controller.redeem(aligned) {} catch {}
-        d.usdfr.forceApprove(address(d.controller), 0);
-        uint256 burned = balUsdfr - d.usdfr.balanceOf(address(this));
-        if (burned > 0) {
-            s.trackedIdleUsdfr = burned >= s.trackedIdleUsdfr ? 0 : s.trackedIdleUsdfr - burned;
-            emit IdleUsdfrRedeemed(burned, d.usdc.balanceOf(address(this)) - usdcBefore);
+        if (s.redeemEpochs[s.currentRedeemEpoch].status != EquityCarryVaultMath.RedeemEpochStatus.Unwinding) {
+            revert ECV_RedeemEpochNotUnwinding();
         }
+        EquityCarryVaultUnwindLib.sweepSmallIdleUsdfrBeforeFinalize();
+        return EquityCarryVaultLogic.prepareCrystallizeFees();
     }
 
-    function prepareFinalizeRedeemEpoch(uint256 supplyBefore)
+    function prepareFinalizeRedeemEpoch()
         external
         returns (uint256 epochId, uint256 burnedShares, uint256 exactPayoutUsdc)
     {
+        uint256 supplyBefore = IERC20(address(this)).totalSupply();
         EquityCarryVaultCowLib.requireSharePricingReady();
         Deps memory d = _deps();
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
@@ -554,14 +583,21 @@ library EquityCarryVaultRedeemLib {
         uint256 balUsdfr = d.usdfr.balanceOf(address(this));
         uint256 idleUsdfr = balUsdfr < s.trackedIdleUsdfr ? balUsdfr : s.trackedIdleUsdfr;
         if (idleUsdfr >= USDFR_WHOLE_USDC_UNIT) {
-            if (idleUsdfr > MAX_AUTO_PAR_SWEEP_USDFR || !_isUnredeemableSubParDust(d, idleUsdfr)) {
+            if (
+                idleUsdfr > MAX_AUTO_PAR_SWEEP_USDFR
+                    || (
+                        !_isUnredeemableSubParDust(d, idleUsdfr)
+                            && !EquityCarryVaultUnwindLib.isUnroutableDexDust(idleUsdfr)
+                    )
+            ) {
                 revert ECV_UnredeemedUsdfrRemains(idleUsdfr);
             }
         }
 
         uint256 activeNav = EquityCarryVaultLogic.activeNetAssetValueUsdc();
         (, uint256 remDebt, uint256 postLtvBps,) = d.oracle.morphoPositionHealth(address(this));
-        exactPayoutUsdc = supplyBefore == 0 ? 0 : Math.mulDiv(activeNav, ep.totalShares, supplyBefore);
+        exactPayoutUsdc =
+            EquityCarryVaultUnwindLib.computeRedeemEpochPayout(epochId, activeNav, ep.totalShares, supplyBefore);
         uint256 availIdle = _activeIdleUsdc(d.usdc, s);
         // Dust clamp applies strictly to 100% full-supply exits (`H-02`) so partial exits never transfer
         // value from exiting LPs to remaining shareholders.
@@ -610,6 +646,11 @@ library EquityCarryVaultRedeemLib {
         ep.remainingUsdcPayout = exactPayoutUsdc;
         ep.finalizedAt = uint64(block.timestamp);
         ep.status = EquityCarryVaultMath.RedeemEpochStatus.Claimable;
+        s.currentUnwindUsdfrPool = 0;
+        if (s.preActUsdfrByEpoch[epochId] > s.trackedIdleUsdfr) {
+            s.preActUsdfrByEpoch[epochId] = s.trackedIdleUsdfr;
+        }
+        EquityCarryVaultUnwindLib.finalizeRedeemBuckets(epochId, activeNav, exactPayoutUsdc, supplyBefore);
         EquityCarryVaultMath.openNextRedeemEpoch(ep.epochEndsAt);
 
         emit RedeemEpochFinalized(epochId, burnedShares, exactPayoutUsdc);
@@ -629,46 +670,6 @@ library EquityCarryVaultRedeemLib {
         }
         s.activeQueueRequestIds.pop();
         delete s.queueIndexPlusOne[queueRequestId];
-    }
-
-    function _redeemAlignedUsdfr(Deps memory d, uint256 usdfrAvailable, uint256 minUsdcOut, uint256 deadline)
-        internal
-        returns (uint256 usdfrBurned, uint256 usdcReceived)
-    {
-        uint256 aligned = usdfrAvailable - (usdfrAvailable % USDFR_WHOLE_USDC_UNIT);
-        if (aligned == 0) {
-            if (minUsdcOut > 0) revert ECV_SlippageExceeded(minUsdcOut, 0);
-            return (0, 0);
-        }
-        uint256 effMinOut =
-            _usdfrRedeemFloor(d, aligned, minUsdcOut, EquityCarryVaultMath.vaultStorage().maxSlippageBps);
-        uint256 balBefore = d.usdfr.balanceOf(address(this));
-        uint256 usdcBefore = d.usdc.balanceOf(address(this));
-        d.usdfr.forceApprove(address(d.controller), aligned);
-        d.controller.redeem(aligned, effMinOut, deadline);
-        d.usdfr.forceApprove(address(d.controller), 0);
-        usdfrBurned = balBefore - d.usdfr.balanceOf(address(this));
-        usdcReceived = d.usdc.balanceOf(address(this)) - usdcBefore;
-    }
-
-    function _usdfrRedeemFloor(Deps memory d, uint256 alignedUsdfr, uint256 callerMinUsdcOut, uint16 maxSlippageBps)
-        internal
-        view
-        returns (uint256)
-    {
-        uint256 expectedUsdc;
-        if (d.controller.backingInvariantHolds()) {
-            expectedUsdc = alignedUsdfr / USDFR_WHOLE_USDC_UNIT;
-        } else {
-            uint256 supply = d.controller.totalUSDfr();
-            uint256 backing = d.controller.recognizedBackingValue();
-            if (supply > 0 && backing > 0) {
-                uint256 effectiveBacking = backing < supply ? backing : supply;
-                expectedUsdc = Math.mulDiv(alignedUsdfr, effectiveBacking, supply) / USDFR_WHOLE_USDC_UNIT;
-            }
-        }
-        uint256 floor = Math.mulDiv(expectedUsdc, BPS - maxSlippageBps, BPS);
-        return callerMinUsdcOut > floor ? callerMinUsdcOut : floor;
     }
 
     function _approveTargetSellSpenders(Deps memory d, uint256 amount) internal {

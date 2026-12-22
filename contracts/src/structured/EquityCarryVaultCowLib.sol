@@ -301,16 +301,12 @@ library EquityCarryVaultCowLib {
 
     /// @notice Opens a single CoW BUY (`numParts == 1`) or `ComposableCoW` multi-part TWAP BUY (`numParts in [2..24]`)
     ///         funded by a JIT Morpho Blue borrow bounded by tracked `sUSDfr` collateral and `targetLtvBps`/`maxOpenLtvBps`.
-    function openCowTargetBuy(
-        uint256 supply,
-        uint256 borrowUsdc,
-        uint256 minTargetOut,
-        uint32 partDuration,
-        uint16 numParts,
-        bytes32 appData
-    ) external returns (bytes32 orderId) {
-        if (borrowUsdc == 0 || supply == 0) revert ECV_ZeroAmount();
-        _validateTimingAndParts(partDuration, numParts, false);
+    function openCowTargetBuy(uint256 borrowUsdc, uint256 minTargetOut, uint256 packedTiming, bytes32 appData)
+        external
+        returns (bytes32 orderId)
+    {
+        if (borrowUsdc == 0 || IERC20(address(this)).totalSupply() == 0) revert ECV_ZeroAmount();
+        _validateTimingAndParts(uint32(packedTiming), uint16(packedTiming >> 32), false);
         EquityCarryVaultMath.Layout storage s = EquityCarryVaultMath.vaultStorage();
         if (s.cowOrder.active) revert ECV_CowOrderActive();
         address escrowAddr = s.cowOrderEscrow;
@@ -325,7 +321,7 @@ library EquityCarryVaultCowLib {
             revert ECV_RedeemEpochUnwinding();
         }
 
-        uint256 usdcBorrowed = _borrowForCowBuy(d, borrowUsdc, numParts);
+        uint256 usdcBorrowed = _borrowForCowBuy(d, borrowUsdc, uint16(packedTiming >> 32));
         uint256 effMinOut;
         uint256 maxCredited;
         {
@@ -346,7 +342,7 @@ library EquityCarryVaultCowLib {
         ICowOrderEscrow(escrowAddr).flushIdleTokens();
         d.usdc.safeTransfer(escrowAddr, usdcBorrowed);
         uint256 actualSellSent = d.usdc.balanceOf(escrowAddr);
-        uint256 effectiveSell = (actualSellSent / numParts) * numParts;
+        uint256 effectiveSell = (actualSellSent / uint16(packedTiming >> 32)) * uint16(packedTiming >> 32);
         if (effectiveSell == 0) revert ECV_ZeroAmount();
 
         return _submitAndStoreOrder(
@@ -357,8 +353,8 @@ library EquityCarryVaultCowLib {
                 effectiveSell: effectiveSell,
                 effMinOut: effMinOut,
                 maxCredited: maxCredited,
-                partDuration: partDuration,
-                numParts: numParts,
+                partDuration: uint32(packedTiming),
+                numParts: uint16(packedTiming >> 32),
                 repayMorphoOnSettle: true,
                 appData: appData
             })
@@ -371,11 +367,12 @@ library EquityCarryVaultCowLib {
         address caller,
         uint256 targetToSell,
         uint256 minUsdcOut,
-        uint32 partDuration,
-        uint16 numParts,
+        uint256 packedTiming,
         bool repayMorphoOnSettle,
         bytes32 appData
     ) external returns (bytes32 orderId) {
+        uint32 partDuration = uint32(packedTiming);
+        uint16 numParts = uint16(packedTiming >> 32);
         bool isOperator = IAccessControl(address(this)).hasRole(OPERATOR_ROLE, caller);
         if (!isOperator && !IAccessControl(address(this)).hasRole(GUARDIAN_ROLE, caller)) {
             revert ECV_UnauthorizedPauseCaller(caller);

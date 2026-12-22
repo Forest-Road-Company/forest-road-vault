@@ -208,10 +208,15 @@ contract MockDexAdapter is IDexSwapAdapter {
 
     address public immutable tokenA; // usdc
     address public immutable tokenB; // susdfr or target
+    address public authorizedCaller;
 
     constructor(address a, address b) {
         tokenA = a;
         tokenB = b;
+    }
+
+    function setAuthorizedCaller(address caller) external {
+        authorizedCaller = caller;
     }
 
     function setRates(uint256 bNum, uint256 bDen, uint256 sNum, uint256 sDen) external {

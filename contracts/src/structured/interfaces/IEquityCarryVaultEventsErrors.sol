@@ -154,6 +154,25 @@ interface IEquityCarryVaultEventsErrors {
     event CowDetachedEscrowWrittenOff(address indexed escrow);
     event ReservedTargetSurplusReleased(uint256 amount, uint256 remainingReserved);
 
+    // ── Events emitted by EquityCarryVaultBucketLib / Two-Bucket Routing ─
+    event SecondaryUsdfrRouteUpdated(address indexed oldRoute, address indexed newRoute);
+    event DepositBucketReclassified(uint256 indexed epochId, address indexed account, uint256 assetsUsdc);
+    event RedeemBucketReclassified(uint256 indexed epochId, address indexed account, uint256 shares);
+    event DepositBucketsSettled(
+        uint256 indexed epochId,
+        uint256 kycAssetsUsdc,
+        uint256 dexAssetsUsdc,
+        uint256 kycSusdfrAcquired,
+        uint256 dexSusdfrAcquired,
+        uint256 kycSharesMinted,
+        uint256 dexSharesMinted
+    );
+    event IdleUsdfrSoldViaDex(uint256 usdfrSold, uint256 usdcReceived);
+    event DepositDexBucketDeferred(uint256 indexed fromEpochId, uint256 indexed toEpochId, uint256 deferredUsdc);
+    event RedeemBucketsFinalized(
+        uint256 indexed epochId, uint256 kycShares, uint256 dexShares, uint256 kycUsdcPayout, uint256 dexUsdcPayout
+    );
+
     // ── Errors emitted by linked libraries (absent from vault body) ──────
     error ECV_InvalidConfig();
     error ECV_UpgraderSelfRevokeForbidden();
@@ -200,4 +219,13 @@ interface IEquityCarryVaultEventsErrors {
     error ECV_CowCancelNotAllowed();
     error ECV_CowEmergencyCleanupPending();
     error ECV_ReservedTargetSurplusRemains(uint256 reservedSurplus);
+    error ECV_SecondaryUsdfrRouteNotConfigured();
+    error ECV_InvalidSecondaryUsdfrRoute();
+    error ECV_SecondaryRouteUnavailable();
+    error ECV_PendingDexBucketActive();
+    error ECV_PrimaryRedeemExceedsKycBucket(uint256 requestedUsdfr, uint256 remainingKycCapUsdfr);
+    error ECV_ReclassifyNotApplicable();
+    error ECV_NoExecutableUsdfrRoute();
+    error ECV_EpochParticipantCapReached();
+    error ECV_UnwindCapExceeded(uint256 requestedUsdfr, uint256 remainingCapUsdfr);
 }

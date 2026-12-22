@@ -138,16 +138,16 @@ added tomorrow reds this document rather than quietly escaping the model.
   yield above the floor to depositors; undeployed, pending delta audit and new protocol-exemption
   governance). Owns no storage or authority; host retains all role, pause, and reentrancy boundaries.
 - Quarterly Equity-Carry Vault stack (`EquityCarryVault`, linked delegatecall libraries
-  `EquityCarryVaultMath`, `EquityCarryVaultLogic`, `EquityCarryVaultRedeemLib`, and
-  `EquityCarryVaultCowLib`, isolated CoW Protocol escrow `CowOrderEscrow`, oracle
-  `EquityCarryOracle`, router `BestExecutionRouter`, execution routes `PrimarySUSDfrMintRoute`,
-  `DexUSDfrStakeSUSDfrRoute`, `DexSUSDfrSwapRoute`, `DexTargetSwapRoute`, `AtomicDvPRoute`, and
-  `ERC4626TargetRoute`, and production DEX / oracle adapters `UniV3SwapMathLib`,
-  `UniswapV3DexSwapAdapter`, `UniswapV4DexSwapAdapter`, `CurveStableSwapNgAdapter`, and
-  `PythAggregatorV3Adapter`, together with their narrow interfaces `IEquityCarryOracle`,
-  `IEquityCarryVaultEventsErrors`, `ICowOrderEscrow`, `ICowVaultComplianceView`, `IGPv2Settlement`,
-  `IComposableCoW`, `ITwapHandlerMinimal`, `ISUSDfrRoute`, `IDexUsdfrSecondaryRoute`,
-  `ITargetAssetRoute`, `IDexSwapAdapter`, `IAggregatorV3`,
+  `EquityCarryVaultMath`, `EquityCarryVaultLogic`, `EquityCarryVaultRedeemLib`,
+  `EquityCarryVaultCowLib`, `EquityCarryVaultBucketLib`, and `EquityCarryVaultUnwindLib`, isolated CoW Protocol escrow
+  `CowOrderEscrow`, oracle `EquityCarryOracle`, router `BestExecutionRouter`, execution routes
+  `PrimarySUSDfrMintRoute`, `DexUSDfrStakeSUSDfrRoute`, `DexSUSDfrSwapRoute`, `DexTargetSwapRoute`,
+  `AtomicDvPRoute`, and `ERC4626TargetRoute`, and production DEX / oracle adapters
+  `UniV3SwapMathLib`, `UniswapV3DexSwapAdapter`, `UniswapV4DexSwapAdapter`,
+  `CurveStableSwapNgAdapter`, and `PythAggregatorV3Adapter`, together with their narrow interfaces
+  `IEquityCarryOracle`, `IEquityCarryVaultEventsErrors`, `ICowOrderEscrow`,
+  `ICowVaultComplianceView`, `IGPv2Settlement`, `IComposableCoW`, `ITwapHandlerMinimal`,
+  `ISUSDfrRoute`, `IDexUsdfrSecondaryRoute`, `ITargetAssetRoute`, `IDexSwapAdapter`, `IAggregatorV3`,
   `IMorphoBlue`, `IMorphoIrm`, `IMorphoOracle`, `IExitOracleWithModules`, `IReserveExitLock`,
   `IPausableToken`, `IRedeemPausableCheck`, `IRedeemReserveOperationalCheck`,
   `IUniswapV3FactoryMinimal`, `IUniswapV3PoolMinimal`, `ISwapRouter02Minimal`,

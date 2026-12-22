@@ -2918,6 +2918,51 @@
       }
     ]
   },
+  "contracts/src/structured/EquityCarryVaultMath.sol:DepositBucketEpoch": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "kycAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "dexAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "kycSharesMinted"
+      },
+      {
+        "type": "uint256",
+        "name": "dexSharesMinted"
+      },
+      {
+        "type": "uint256",
+        "name": "kycRemainingAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "dexRemainingAssetsUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "kycRemainingShares"
+      },
+      {
+        "type": "uint256",
+        "name": "dexRemainingShares"
+      },
+      {
+        "type": "bool",
+        "name": "twoBucketSettled"
+      },
+      {
+        "type": "bool",
+        "name": "legacyUnbucketed"
+      }
+    ]
+  },
   "contracts/src/structured/EquityCarryVaultMath.sol:DepositEpoch": {
     "kind": "mapping-value",
     "fields": [
@@ -3157,6 +3202,94 @@
       {
         "type": "address",
         "name": "detachedPendingEscrow"
+      },
+      {
+        "type": "address",
+        "name": "secondaryUsdfrRoute"
+      },
+      {
+        "type": "mapping(uint256 => DepositBucketEpoch)",
+        "name": "depositBucketEpochs"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingKycDepositByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingDexDepositByUser"
+      },
+      {
+        "type": "mapping(uint256 => RedeemBucketEpoch)",
+        "name": "redeemBucketEpochs"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingKycRedeemByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingDexRedeemByUser"
+      },
+      {
+        "type": "uint256",
+        "name": "currentUnwindUsdfrPool"
+      },
+      {
+        "type": "mapping(uint256 => address[])",
+        "name": "pendingKycDepositors"
+      },
+      {
+        "type": "mapping(uint256 => address[])",
+        "name": "pendingDexDepositors"
+      },
+      {
+        "type": "mapping(uint256 => address[])",
+        "name": "pendingKycRedeemers"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint8))",
+        "name": "epochListFlags"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "kycDepositorIdxPlusOne"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "dexDepositorIdxPlusOne"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "preActVerifiedDepositByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "preActVerifiedRedeemByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "pendingRevokedRedeemByUser"
+      },
+      {
+        "type": "mapping(uint256 => uint256)",
+        "name": "preActUsdfrByEpoch"
+      },
+      {
+        "type": "mapping(uint256 => address[])",
+        "name": "revokedRedeemers"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "revokedUsdfrConsumedByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => int256))",
+        "name": "revokedConvPnlByUser"
+      },
+      {
+        "type": "mapping(uint256 => mapping(address => uint256))",
+        "name": "revokedUsdcPayoutByUser"
       }
     ],
     "namespace": "forestroad.storage.EquityCarryVault",
@@ -3221,6 +3354,119 @@
       {
         "type": "bool",
         "name": "active"
+      }
+    ]
+  },
+  "contracts/src/structured/EquityCarryVaultMath.sol:RedeemBucketEpoch": {
+    "kind": "mapping-value",
+    "fields": [
+      {
+        "type": "uint256",
+        "name": "kycShares"
+      },
+      {
+        "type": "uint256",
+        "name": "dexShares"
+      },
+      {
+        "type": "uint256",
+        "name": "kycRemainingShares"
+      },
+      {
+        "type": "uint256",
+        "name": "dexRemainingShares"
+      },
+      {
+        "type": "uint256",
+        "name": "kycUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "dexUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "kycRemainingUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "dexRemainingUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "claimedUsdfrTotal"
+      },
+      {
+        "type": "uint256",
+        "name": "primaryUsdfrRedeemed"
+      },
+      {
+        "type": "uint256",
+        "name": "primaryUsdcReceived"
+      },
+      {
+        "type": "uint256",
+        "name": "dexUsdfrSold"
+      },
+      {
+        "type": "uint256",
+        "name": "dexUsdcReceived"
+      },
+      {
+        "type": "bool",
+        "name": "twoBucketFinalized"
+      },
+      {
+        "type": "bool",
+        "name": "legacyUnbucketed"
+      },
+      {
+        "type": "uint256",
+        "name": "kycUsdfrConsumed"
+      },
+      {
+        "type": "uint256",
+        "name": "dexUsdfrConsumed"
+      },
+      {
+        "type": "int256",
+        "name": "kycConvPnlUsdc"
+      },
+      {
+        "type": "int256",
+        "name": "dexConvPnlUsdc"
+      },
+      {
+        "type": "uint256",
+        "name": "maxEpochUsdfrCap"
+      },
+      {
+        "type": "uint256",
+        "name": "susdfrDexCapUsed"
+      },
+      {
+        "type": "uint256",
+        "name": "revokedShares"
+      },
+      {
+        "type": "uint256",
+        "name": "revokedRemainingShares"
+      },
+      {
+        "type": "uint256",
+        "name": "revokedUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "revokedRemainingUsdcPayout"
+      },
+      {
+        "type": "uint256",
+        "name": "revokedUsdfrConsumed"
+      },
+      {
+        "type": "int256",
+        "name": "revokedConvPnlUsdc"
       }
     ]
   },

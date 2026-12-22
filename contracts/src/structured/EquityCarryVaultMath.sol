@@ -32,6 +32,10 @@ library EquityCarryVaultMath {
     uint64 internal constant MIN_EPOCH_DURATION = 30 days;
     uint64 internal constant MIN_NOTICE_PERIOD = 25 days; // > 21d RedemptionQueue cooldown + settlement margin
     uint64 internal constant ORACLE_ROTATION_DELAY = 2 days;
+    uint256 internal constant MAX_BUCKET_PARTICIPANTS = 64;
+    uint8 internal constant FLAG_KYC_DEPOSITOR = 1;
+    uint8 internal constant FLAG_DEX_DEPOSITOR = 2;
+    uint8 internal constant FLAG_KYC_REDEEMER = 4;
 
     enum DepositEpochStatus {
         Open,
@@ -84,6 +88,57 @@ library EquityCarryVaultMath {
         bool active;
         bool isBuy;
         bool repayMorphoOnSettle;
+    }
+
+    /// @dev Per-deposit-epoch segregated KYC vs. DEX-only bucket telemetry.
+    ///      `twoBucketSettled == false` on legacy epochs preserves exact legacy `claimableDepositShares` math.
+    struct DepositBucketEpoch {
+        uint256 kycAssetsUsdc;
+        uint256 dexAssetsUsdc;
+        uint256 kycSharesMinted;
+        uint256 dexSharesMinted;
+        uint256 kycRemainingAssetsUsdc;
+        uint256 dexRemainingAssetsUsdc;
+        uint256 kycRemainingShares;
+        uint256 dexRemainingShares;
+        bool twoBucketSettled;
+        bool legacyUnbucketed;
+    }
+
+    /// @dev Per-redeem-epoch segregated KYC vs. DEX-only unwind & payout telemetry.
+    ///      `twoBucketFinalized == false` on legacy epochs preserves exact legacy `claimableRedeemUsdc` math.
+    struct RedeemBucketEpoch {
+        uint256 kycShares;
+        uint256 dexShares;
+        uint256 kycRemainingShares;
+        uint256 dexRemainingShares;
+        uint256 kycUsdcPayout;
+        uint256 dexUsdcPayout;
+        uint256 kycRemainingUsdcPayout;
+        uint256 dexRemainingUsdcPayout;
+        uint256 claimedUsdfrTotal;
+        uint256 primaryUsdfrRedeemed;
+        uint256 primaryUsdcReceived;
+        uint256 dexUsdfrSold;
+        uint256 dexUsdcReceived;
+        bool twoBucketFinalized;
+        bool legacyUnbucketed;
+        uint256 kycUsdfrConsumed;
+        uint256 dexUsdfrConsumed;
+        int256 kycConvPnlUsdc;
+        int256 dexConvPnlUsdc;
+        uint256 maxEpochUsdfrCap;
+        /// @dev Direct `sUSDfr -> USDC` DEX exit cap consumption tracked separately from `claimedUsdfrTotal`
+        ///      so direct sUSDfr exits never inflate KYC primary `USDfr` redemption quota (`CRV-ECV-O3-FC1-01`).
+        uint256 susdfrDexCapUsed;
+        /// @dev Dedicated mid-unwind revoked-KYC accounting pool isolating already-realized Non-KYC DEX PnL
+        ///      from late-revoked KYC redeemers (`CRV-ECV-O3-FC1-07`).
+        uint256 revokedShares;
+        uint256 revokedRemainingShares;
+        uint256 revokedUsdcPayout;
+        uint256 revokedRemainingUsdcPayout;
+        uint256 revokedUsdfrConsumed;
+        int256 revokedConvPnlUsdc;
     }
 
     /// @dev LAYOUT-FROZEN: embedded directly inside `Layout`; changing its width shifts later fields.
@@ -175,6 +230,47 @@ library EquityCarryVaultMath {
         ///      closed until `reconcileCowOrder(true)` completes recovery (through `reservedTargetSurplus`
         ///      and Morpho auto-repayment) or admin explicitly writes off the dead escrow at `totalSupply == 0`.
         address detachedPendingEscrow;
+        // ── UUPS Append-Only Tail Extension: Two-Bucket KYC / Non-KYC Secondary Routing ──
+        /// @dev Secondary DEX route (`DexUSDfrStakeSUSDfrRoute`) supporting `USDC -> USDfr -> sUSDfr` and
+        ///      `USDfr -> USDC` without calling `MintRedeemController`. Non-zero activates two-bucket routing.
+        address secondaryUsdfrRoute;
+        mapping(uint256 => DepositBucketEpoch) depositBucketEpochs;
+        mapping(uint256 => mapping(address => uint256)) pendingKycDepositByUser;
+        mapping(uint256 => mapping(address => uint256)) pendingDexDepositByUser;
+        mapping(uint256 => RedeemBucketEpoch) redeemBucketEpochs;
+        mapping(uint256 => mapping(address => uint256)) pendingKycRedeemByUser;
+        mapping(uint256 => mapping(address => uint256)) pendingDexRedeemByUser;
+        /// @dev Tracks strictly `USDfr` claimed from `RedemptionQueue` positions belonging to the active
+        ///      `currentRedeemEpoch` unwind so prior-epoch queue tails cannot contaminate current-epoch
+        ///      KYC caps or conversion PnL (`C-1`, `H-2`).
+        uint256 currentUnwindUsdfrPool;
+        /// @dev Bounded enumerable participant sets (`<= MAX_BUCKET_PARTICIPANTS`) enabling automatic
+        ///      on-chain revocation sweeps before primary mint/redeem (`CRV-ECV-O3-01`) and atomic
+        ///      Non-KYC deposit rollover (`CRV-ECV-O3-08`).
+        mapping(uint256 => address[]) pendingKycDepositors;
+        mapping(uint256 => address[]) pendingDexDepositors;
+        mapping(uint256 => address[]) pendingKycRedeemers;
+        mapping(uint256 => mapping(address => uint8)) epochListFlags;
+        /// @dev O(1) swap-and-pop index maps (`idx + 1`) so cancelled/reclassified deposit participants never leave
+        ///      tombstones in `pendingKycDepositors` / `pendingDexDepositors` (`CRV-ECV-O3-FC1-02`).
+        mapping(uint256 => mapping(address => uint256)) kycDepositorIdxPlusOne;
+        mapping(uint256 => mapping(address => uint256)) dexDepositorIdxPlusOne;
+        /// @dev Post-upgrade verified KYC amounts tracked separately from inherited pre-upgrade balances so
+        ///      pre-activation windows (`secondaryUsdfrRoute == 0`) cannot certify inherited escrow (`CRV-ECV-O3-FC1-06`).
+        mapping(uint256 => mapping(address => uint256)) preActVerifiedDepositByUser;
+        mapping(uint256 => mapping(address => uint256)) preActVerifiedRedeemByUser;
+        /// @dev Shares moved out of `pendingKycRedeemByUser` during `Unwinding` into the isolated `revoked` pool
+        ///      (`CRV-ECV-O3-FC1-07`).
+        mapping(uint256 => mapping(address => uint256)) pendingRevokedRedeemByUser;
+        /// @dev Per-epoch pre-activation claimed `USDfr` provenance (`secondaryUsdfrRoute == 0`) so queue tails
+        ///      from revoked/inherited epochs can never burn via regulated primary (`CRV-ECV-O3-FC2-01`).
+        mapping(uint256 => uint256) preActUsdfrByEpoch;
+        /// @dev Bounded per-epoch list & per-user quota/PnL/payout ledgers for mid-unwind revoked KYC redeemers
+        ///      (`<= MAX_BUCKET_PARTICIPANTS`) isolating arbitrary multi-wave revocations (`CRV-ECV-O3-FC2-03`).
+        mapping(uint256 => address[]) revokedRedeemers;
+        mapping(uint256 => mapping(address => uint256)) revokedUsdfrConsumedByUser;
+        mapping(uint256 => mapping(address => int256)) revokedConvPnlByUser;
+        mapping(uint256 => mapping(address => uint256)) revokedUsdcPayoutByUser;
     }
 
     // keccak256(abi.encode(uint256(keccak256("forestroad.storage.EquityCarryVault")) - 1)) & ~bytes32(uint256(0xff))
@@ -317,6 +413,12 @@ library EquityCarryVaultMath {
     error ECV_NoPendingOracle();
     error ECV_OracleRotationTooEarly(uint64 eta, uint256 nowTs);
     error ECV_CowEmergencyCleanupPending();
+    error ECV_ReclassifyNotApplicable();
+    error ECV_PendingDexBucketActive();
+    error ECV_EpochParticipantCapReached();
+
+    event DepositBucketReclassified(uint256 indexed epochId, address indexed account, uint256 assetsUsdc);
+    event RedeemBucketReclassified(uint256 indexed epochId, address indexed account, uint256 shares);
 
     event DepositorAllowedUpdated(address indexed account, bool allowed, address indexed distributor);
     event TvlCapUpdated(uint256 oldCap, uint256 newCap);
@@ -424,28 +526,42 @@ library EquityCarryVaultMath {
         emit OracleProposed(s.bindings.oracle, newOracle, eta);
     }
 
-    function executeOracle() external returns (address oldOracle, address newOracle) {
+    function execAdminOp(uint8 op, uint256 arg) external {
         Layout storage s = vaultStorage();
-        newOracle = s.pendingOracle;
-        if (newOracle == address(0)) revert ECV_NoPendingOracle();
-        if (block.timestamp < s.pendingOracleEta) {
-            revert ECV_OracleRotationTooEarly(s.pendingOracleEta, block.timestamp);
+        if (op == 0) {
+            address newOracle = s.pendingOracle;
+            if (newOracle == address(0)) revert ECV_NoPendingOracle();
+            if (block.timestamp < s.pendingOracleEta) {
+                revert ECV_OracleRotationTooEarly(s.pendingOracleEta, block.timestamp);
+            }
+            _validateOracleBindings(s.bindings, newOracle);
+            address oldOracle = s.bindings.oracle;
+            s.bindings.oracle = newOracle;
+            s.pendingOracle = address(0);
+            s.pendingOracleEta = 0;
+            emit OracleUpdated(oldOracle, newOracle);
+        } else if (op == 1) {
+            address pending = s.pendingOracle;
+            if (pending == address(0)) revert ECV_NoPendingOracle();
+            s.pendingOracle = address(0);
+            s.pendingOracleEta = 0;
+            emit OracleProposalCancelled(pending);
+        } else if (op == 2) {
+            uint256 oldCap = s.tvlCapUsdc;
+            s.tvlCapUsdc = arg;
+            emit TvlCapUpdated(oldCap, arg);
+        } else if (op == 3) {
+            bool paused_ = arg != 0;
+            if (!paused_ && s.detachedPendingEscrow != address(0)) {
+                revert ECV_CowEmergencyCleanupPending();
+            }
+            s.depositsPaused = paused_;
+            emit DepositsPausedUpdated(paused_);
+        } else {
+            bool enabled = arg != 0;
+            s.allowlistEnabled = enabled;
+            emit AllowlistEnabledUpdated(enabled);
         }
-        _validateOracleBindings(s.bindings, newOracle);
-        oldOracle = s.bindings.oracle;
-        s.bindings.oracle = newOracle;
-        s.pendingOracle = address(0);
-        s.pendingOracleEta = 0;
-        emit OracleUpdated(oldOracle, newOracle);
-    }
-
-    function cancelOracleProposal() external {
-        Layout storage s = vaultStorage();
-        address pending = s.pendingOracle;
-        if (pending == address(0)) revert ECV_NoPendingOracle();
-        s.pendingOracle = address(0);
-        s.pendingOracleEta = 0;
-        emit OracleProposalCancelled(pending);
     }
 
     function _validateInitBindings(
@@ -560,6 +676,61 @@ library EquityCarryVaultMath {
         }
     }
 
+    function applyRiskParamsPacked(uint256 packed) external {
+        uint16 targetLtvBps = uint16(packed);
+        uint16 maxOpenLtvBps = uint16(packed >> 16);
+        uint16 rebalanceTriggerLtvBps = uint16(packed >> 32);
+        uint16 emergencyDeleverageLtvBps = uint16(packed >> 48);
+        uint16 minBufferBps = uint16(packed >> 64);
+        uint16 maxSlippageBps = uint16(packed >> 80);
+        uint16 maxOpenBorrowRateBps = uint16(packed >> 96);
+        validateRiskParams(
+            targetLtvBps,
+            maxOpenLtvBps,
+            rebalanceTriggerLtvBps,
+            emergencyDeleverageLtvBps,
+            minBufferBps,
+            maxSlippageBps,
+            maxOpenBorrowRateBps
+        );
+        Layout storage s = vaultStorage();
+        s.targetLtvBps = targetLtvBps;
+        s.maxOpenLtvBps = maxOpenLtvBps;
+        s.rebalanceTriggerLtvBps = rebalanceTriggerLtvBps;
+        s.emergencyDeleverageLtvBps = emergencyDeleverageLtvBps;
+        s.minBufferBps = minBufferBps;
+        s.maxSlippageBps = maxSlippageBps;
+        s.maxOpenBorrowRateBps = maxOpenBorrowRateBps;
+        emit RiskParamsUpdated(
+            targetLtvBps,
+            maxOpenLtvBps,
+            rebalanceTriggerLtvBps,
+            emergencyDeleverageLtvBps,
+            minBufferBps,
+            maxSlippageBps,
+            maxOpenBorrowRateBps
+        );
+    }
+
+    function queryUserEpoch(uint8 kind, uint256 epochId, address account) external view returns (uint256) {
+        Layout storage s = vaultStorage();
+        if (kind == 0) {
+            return s.depositEpochs[epochId].status == DepositEpochStatus.Open
+                ? s.pendingDepositByUser[epochId][account]
+                : 0;
+        }
+        if (kind == 1) {
+            return s.redeemEpochs[epochId].status == RedeemEpochStatus.Claimable
+                ? 0
+                : s.pendingRedeemByUser[epochId][account];
+        }
+        if (kind == 2) return claimableDepositShares(epochId, account);
+        if (kind == 3) return claimableRedeemUsdc(epochId, account);
+        if (kind == 4) return claimableRedeemShares(epochId, account);
+        if (kind == 5) return s.depositorAllowed[account] ? 1 : 0;
+        return uint256(uint160(s.distributorOf[account]));
+    }
+
     function applyRiskParams(
         uint16 targetLtvBps,
         uint16 maxOpenLtvBps,
@@ -646,27 +817,6 @@ library EquityCarryVaultMath {
         );
     }
 
-    function setTvlCap(uint256 newCapUsdc) external {
-        Layout storage s = vaultStorage();
-        uint256 oldCap = s.tvlCapUsdc;
-        s.tvlCapUsdc = newCapUsdc;
-        emit TvlCapUpdated(oldCap, newCapUsdc);
-    }
-
-    function setDepositsPaused(bool paused_) external {
-        Layout storage s = vaultStorage();
-        if (!paused_ && s.detachedPendingEscrow != address(0)) {
-            revert ECV_CowEmergencyCleanupPending();
-        }
-        s.depositsPaused = paused_;
-        emit DepositsPausedUpdated(paused_);
-    }
-
-    function setAllowlistEnabled(bool enabled) external {
-        vaultStorage().allowlistEnabled = enabled;
-        emit AllowlistEnabledUpdated(enabled);
-    }
-
     function applyFeeRecipients(address protocolFeeRecipient, address distributorFeeRecipient) external {
         Layout storage s = vaultStorage();
         if (
@@ -690,6 +840,24 @@ library EquityCarryVaultMath {
         if (ep.status != DepositEpochStatus.Settled || s.depositClaimedByUser[epochId][owner]) {
             return 0;
         }
+        DepositBucketEpoch storage b = s.depositBucketEpochs[epochId];
+        if (b.twoBucketSettled) {
+            uint256 kycSh = _bucketProRata(
+                s.pendingKycDepositByUser[epochId][owner],
+                b.kycAssetsUsdc,
+                b.kycSharesMinted,
+                b.kycRemainingAssetsUsdc,
+                b.kycRemainingShares
+            );
+            uint256 dexSh = _bucketProRata(
+                s.pendingDexDepositByUser[epochId][owner],
+                b.dexAssetsUsdc,
+                b.dexSharesMinted,
+                b.dexRemainingAssetsUsdc,
+                b.dexRemainingShares
+            );
+            return kycSh + dexSh;
+        }
         uint256 userAssets = s.pendingDepositByUser[epochId][owner];
         if (userAssets == 0 || ep.totalAssetsUsdc == 0) return 0;
         if (userAssets == ep.remainingAssetsUsdc) return ep.remainingShares;
@@ -703,11 +871,43 @@ library EquityCarryVaultMath {
         if (ep.status != RedeemEpochStatus.Claimable || s.redeemClaimedByUser[epochId][owner]) {
             return 0;
         }
+        RedeemBucketEpoch storage rb = s.redeemBucketEpochs[epochId];
+        if (rb.twoBucketFinalized) {
+            uint256 kycUsdc = _bucketProRata(
+                s.pendingKycRedeemByUser[epochId][owner],
+                rb.kycShares,
+                rb.kycUsdcPayout,
+                rb.kycRemainingShares,
+                rb.kycRemainingUsdcPayout
+            );
+            uint256 dexUsdc = _bucketProRata(
+                s.pendingDexRedeemByUser[epochId][owner],
+                rb.dexShares,
+                rb.dexUsdcPayout,
+                rb.dexRemainingShares,
+                rb.dexRemainingUsdcPayout
+            );
+            uint256 revSh = s.pendingRevokedRedeemByUser[epochId][owner];
+            uint256 revUsdc = revSh == 0 ? 0 : s.revokedUsdcPayoutByUser[epochId][owner];
+            if (revUsdc > rb.revokedRemainingUsdcPayout) revUsdc = rb.revokedRemainingUsdcPayout;
+            return kycUsdc + dexUsdc + revUsdc;
+        }
         uint256 userShares = s.pendingRedeemByUser[epochId][owner];
         if (userShares == 0 || ep.totalShares == 0) return 0;
         if (userShares == ep.remainingShares) return ep.remainingUsdcPayout;
         uint256 q = Math.mulDiv(userShares, ep.totalUsdcPayout, ep.totalShares);
         return q > ep.remainingUsdcPayout ? ep.remainingUsdcPayout : q;
+    }
+
+    function _bucketProRata(uint256 userAmt, uint256 totalAmt, uint256 totalOut, uint256 remAmt, uint256 remOut)
+        internal
+        pure
+        returns (uint256)
+    {
+        if (userAmt == 0 || totalAmt == 0 || remOut == 0) return 0;
+        if (userAmt == remAmt) return remOut;
+        uint256 q = Math.mulDiv(userAmt, totalOut, totalAmt);
+        return q > remOut ? remOut : q;
     }
 
     function claimableRedeemShares(uint256 epochId, address owner) public view returns (uint256) {
@@ -719,13 +919,18 @@ library EquityCarryVaultMath {
         return s.pendingRedeemByUser[epochId][owner];
     }
 
-    function recordDepositRequest(uint256 assetsUsdc, address receiver, uint256 totalSupply_, uint256 activeNavUsdc)
-        external
-        returns (uint256 epochId)
-    {
+    function recordDepositRequest(
+        uint256 assetsUsdc,
+        address receiver,
+        uint256 totalSupply_,
+        uint256 activeNavUsdc,
+        bool recordBucket,
+        bool isKyc
+    ) external returns (uint256 epochId) {
         Layout storage s = vaultStorage();
         if (s.depositsPaused) revert ECV_DepositsPaused();
         epochId = s.currentDepositEpoch;
+        if (s.depositBucketEpochs[epochId].legacyUnbucketed) revert ECV_PendingDexBucketActive();
         uint256 minReq = (totalSupply_ == 0 && s.depositEpochs[epochId].totalAssetsUsdc == 0)
             ? s.minFirstDepositUsdc
             : s.minDepositUsdc;
@@ -737,6 +942,24 @@ library EquityCarryVaultMath {
         s.pendingDepositEscrowUsdc += assetsUsdc;
         s.depositEpochs[epochId].totalAssetsUsdc += assetsUsdc;
         s.pendingDepositByUser[epochId][receiver] += assetsUsdc;
+
+        if (recordBucket) {
+            DepositBucketEpoch storage b = s.depositBucketEpochs[epochId];
+            if (isKyc) {
+                s.pendingKycDepositByUser[epochId][receiver] += assetsUsdc;
+                b.kycAssetsUsdc += assetsUsdc;
+                _addDepositParticipant(s, epochId, receiver, true, true);
+            } else {
+                s.pendingDexDepositByUser[epochId][receiver] += assetsUsdc;
+                b.dexAssetsUsdc += assetsUsdc;
+                _addDepositParticipant(s, epochId, receiver, false, true);
+            }
+        } else {
+            // Pre-activation deposit intake requires KYC (`CRV-ECV-O3-05`); track verified post-upgrade amount
+            // separately from inherited pre-upgrade escrow (`CRV-ECV-O3-FC1-06`).
+            s.preActVerifiedDepositByUser[epochId][receiver] += assetsUsdc;
+            _addDepositParticipant(s, epochId, receiver, true, true);
+        }
     }
 
     function recordCancelDeposit(address owner) external returns (uint256 epochId, uint256 refundedUsdc) {
@@ -746,8 +969,31 @@ library EquityCarryVaultMath {
         if (refundedUsdc == 0) revert ECV_NothingPending();
 
         s.pendingDepositByUser[epochId][owner] = 0;
+        s.preActVerifiedDepositByUser[epochId][owner] = 0;
         s.depositEpochs[epochId].totalAssetsUsdc -= refundedUsdc;
         s.pendingDepositEscrowUsdc -= refundedUsdc;
+
+        DepositBucketEpoch storage b = s.depositBucketEpochs[epochId];
+        uint256 kycAmt = s.pendingKycDepositByUser[epochId][owner];
+        uint256 dexAmt = s.pendingDexDepositByUser[epochId][owner];
+        if (kycAmt > 0 || dexAmt > 0) {
+            if (kycAmt > 0) {
+                s.pendingKycDepositByUser[epochId][owner] = 0;
+                b.kycAssetsUsdc = kycAmt >= b.kycAssetsUsdc ? 0 : b.kycAssetsUsdc - kycAmt;
+            }
+            if (dexAmt > 0) {
+                s.pendingDexDepositByUser[epochId][owner] = 0;
+                b.dexAssetsUsdc = dexAmt >= b.dexAssetsUsdc ? 0 : b.dexAssetsUsdc - dexAmt;
+            }
+        }
+        // Swap-and-pop participant lists so deposit+cancel cycles leave zero tombstones (`CRV-ECV-O3-FC1-02`).
+        _removeDepositParticipant(s, epochId, owner, true);
+        _removeDepositParticipant(s, epochId, owner, false);
+        // Clear `legacyUnbucketed` when the final legacy pending deposit cancels so the empty epoch
+        // resumes normal two-bucket deposit intake instead of bricking (`CRV-ECV-O3-FC1-03`).
+        if (b.legacyUnbucketed && s.depositEpochs[epochId].totalAssetsUsdc == 0) {
+            b.legacyUnbucketed = false;
+        }
     }
 
     function recordClaimDeposit(uint256 epochId, address owner, address receiver) external returns (uint256 shares) {
@@ -762,13 +1008,8 @@ library EquityCarryVaultMath {
         if (ep.status != DepositEpochStatus.Settled) revert ECV_EpochNotSettled(epochId);
         if (s.depositClaimedByUser[epochId][owner]) revert ECV_AlreadyClaimed(epochId, owner);
 
-        shares = claimableDepositShares(epochId, owner);
+        shares = _consumeDepositClaim(s, ep, epochId, owner);
         if (shares == 0) revert ECV_NothingPending();
-
-        s.depositClaimedByUser[epochId][owner] = true;
-        ep.remainingAssetsUsdc -= s.pendingDepositByUser[epochId][owner];
-        ep.remainingShares -= shares;
-        s.unclaimedDepositShares -= shares;
         emit DepositClaimed(epochId, owner, receiver, shares);
     }
 
@@ -777,15 +1018,13 @@ library EquityCarryVaultMath {
         returns (uint256 redeemEpochId, uint256 shares)
     {
         Layout storage s = vaultStorage();
-        if (IComplianceRegistry(s.compliance).isJurisdictionBlocked(owner)) revert ECV_SanctionedAddress(owner);
+        IComplianceRegistry reg = IComplianceRegistry(s.compliance);
+        if (reg.isJurisdictionBlocked(owner)) revert ECV_SanctionedAddress(owner);
         DepositEpoch storage dep = s.depositEpochs[depositEpochId];
         if (dep.status != DepositEpochStatus.Settled) {
             revert ECV_EpochNotSettled(depositEpochId);
         }
         if (s.depositClaimedByUser[depositEpochId][owner]) revert ECV_AlreadyClaimed(depositEpochId, owner);
-
-        shares = claimableDepositShares(depositEpochId, owner);
-        if (shares == 0) revert ECV_NothingPending();
 
         redeemEpochId = s.currentRedeemEpoch;
         RedeemEpoch storage rep = s.redeemEpochs[redeemEpochId];
@@ -794,20 +1033,21 @@ library EquityCarryVaultMath {
             revert ECV_RedeemNoticeCutoffPassed(rep.noticeCutoffAt, block.timestamp);
         }
 
-        s.depositClaimedByUser[depositEpochId][owner] = true;
-        dep.remainingAssetsUsdc -= s.pendingDepositByUser[depositEpochId][owner];
-        dep.remainingShares -= shares;
-        s.unclaimedDepositShares -= shares;
+        shares = _consumeDepositClaim(s, dep, depositEpochId, owner);
+        if (shares == 0) revert ECV_NothingPending();
+
         rep.totalShares += shares;
         s.pendingRedeemSharesTotal += shares;
         s.pendingRedeemByUser[redeemEpochId][owner] += shares;
+        _recordRedeemBucket(s, reg, redeemEpochId, owner, shares);
         emit DepositClaimed(depositEpochId, owner, address(this), shares);
         emit RedeemRequested(redeemEpochId, owner, shares);
     }
 
     function recordRequestRedeem(address owner, uint256 shares) external returns (uint256 epochId) {
         Layout storage s = vaultStorage();
-        if (IComplianceRegistry(s.compliance).isJurisdictionBlocked(owner)) revert ECV_SanctionedAddress(owner);
+        IComplianceRegistry reg = IComplianceRegistry(s.compliance);
+        if (reg.isJurisdictionBlocked(owner)) revert ECV_SanctionedAddress(owner);
         if (shares == 0) revert ECV_ZeroAmount();
 
         epochId = s.currentRedeemEpoch;
@@ -820,6 +1060,7 @@ library EquityCarryVaultMath {
         ep.totalShares += shares;
         s.pendingRedeemSharesTotal += shares;
         s.pendingRedeemByUser[epochId][owner] += shares;
+        _recordRedeemBucket(s, reg, epochId, owner, shares);
         emit RedeemRequested(epochId, owner, shares);
     }
 
@@ -834,11 +1075,145 @@ library EquityCarryVaultMath {
         uint256 userShares = s.pendingRedeemByUser[epochId][owner];
         if (userShares == 0) revert ECV_NothingPending();
 
-        usdcPaid = claimableRedeemUsdc(epochId, owner);
+        RedeemBucketEpoch storage rb = s.redeemBucketEpochs[epochId];
+        if (rb.twoBucketFinalized) {
+            uint256 kycSh = s.pendingKycRedeemByUser[epochId][owner];
+            uint256 dexSh = s.pendingDexRedeemByUser[epochId][owner];
+            uint256 revSh = s.pendingRevokedRedeemByUser[epochId][owner];
+            uint256 kycUsdc =
+                _bucketProRata(kycSh, rb.kycShares, rb.kycUsdcPayout, rb.kycRemainingShares, rb.kycRemainingUsdcPayout);
+            uint256 dexUsdc =
+                _bucketProRata(dexSh, rb.dexShares, rb.dexUsdcPayout, rb.dexRemainingShares, rb.dexRemainingUsdcPayout);
+            uint256 revUsdc = revSh == 0 ? 0 : s.revokedUsdcPayoutByUser[epochId][owner];
+            if (revUsdc > rb.revokedRemainingUsdcPayout) revUsdc = rb.revokedRemainingUsdcPayout;
+            usdcPaid = kycUsdc + dexUsdc + revUsdc;
+            rb.kycRemainingShares -= kycSh;
+            rb.kycRemainingUsdcPayout -= kycUsdc;
+            rb.dexRemainingShares -= dexSh;
+            rb.dexRemainingUsdcPayout -= dexUsdc;
+            rb.revokedRemainingShares -= revSh;
+            rb.revokedRemainingUsdcPayout -= revUsdc;
+        } else {
+            usdcPaid = claimableRedeemUsdc(epochId, owner);
+        }
         s.redeemClaimedByUser[epochId][owner] = true;
         ep.remainingShares -= userShares;
         ep.remainingUsdcPayout -= usdcPaid;
         s.claimableRedemptionEscrowUsdc -= usdcPaid;
+    }
+
+    function _addDepositParticipant(Layout storage s, uint256 epochId, address account, bool isKyc, bool enforceCap)
+        internal
+    {
+        mapping(address => uint256) storage idxMap =
+            isKyc ? s.kycDepositorIdxPlusOne[epochId] : s.dexDepositorIdxPlusOne[epochId];
+        if (idxMap[account] != 0) return;
+        address[] storage list = isKyc ? s.pendingKycDepositors[epochId] : s.pendingDexDepositors[epochId];
+        if (
+            enforceCap
+                && s.pendingKycDepositors[epochId].length + s.pendingDexDepositors[epochId].length
+                    >= MAX_BUCKET_PARTICIPANTS
+        ) {
+            revert ECV_EpochParticipantCapReached();
+        }
+        list.push(account);
+        idxMap[account] = list.length;
+        s.epochListFlags[epochId][account] |= (isKyc ? FLAG_KYC_DEPOSITOR : FLAG_DEX_DEPOSITOR);
+    }
+
+    function _removeDepositParticipant(Layout storage s, uint256 epochId, address account, bool isKyc) internal {
+        mapping(address => uint256) storage idxMap =
+            isKyc ? s.kycDepositorIdxPlusOne[epochId] : s.dexDepositorIdxPlusOne[epochId];
+        uint256 idxPlusOne = idxMap[account];
+        if (idxPlusOne == 0) return;
+        address[] storage list = isKyc ? s.pendingKycDepositors[epochId] : s.pendingDexDepositors[epochId];
+        uint256 idx = idxPlusOne - 1;
+        uint256 lastIdx = list.length - 1;
+        if (idx != lastIdx) {
+            address moved = list[lastIdx];
+            list[idx] = moved;
+            idxMap[moved] = idxPlusOne;
+        }
+        list.pop();
+        delete idxMap[account];
+        s.epochListFlags[epochId][account] &= ~(isKyc ? FLAG_KYC_DEPOSITOR : FLAG_DEX_DEPOSITOR);
+    }
+
+    function _trackParticipant(
+        Layout storage s,
+        uint256 epochId,
+        address account,
+        uint8 flag,
+        address[] storage list,
+        bool enforceCap
+    ) internal {
+        uint8 cur = s.epochListFlags[epochId][account];
+        if ((cur & flag) == 0) {
+            if (enforceCap && list.length >= MAX_BUCKET_PARTICIPANTS) revert ECV_EpochParticipantCapReached();
+            s.epochListFlags[epochId][account] = cur | flag;
+            list.push(account);
+        }
+    }
+
+    function _consumeDepositClaim(Layout storage s, DepositEpoch storage ep, uint256 epochId, address owner)
+        internal
+        returns (uint256 shares)
+    {
+        DepositBucketEpoch storage b = s.depositBucketEpochs[epochId];
+        if (b.twoBucketSettled) {
+            uint256 kycAmt = s.pendingKycDepositByUser[epochId][owner];
+            uint256 dexAmt = s.pendingDexDepositByUser[epochId][owner];
+            uint256 kycSh = _bucketProRata(
+                kycAmt, b.kycAssetsUsdc, b.kycSharesMinted, b.kycRemainingAssetsUsdc, b.kycRemainingShares
+            );
+            uint256 dexSh = _bucketProRata(
+                dexAmt, b.dexAssetsUsdc, b.dexSharesMinted, b.dexRemainingAssetsUsdc, b.dexRemainingShares
+            );
+            shares = kycSh + dexSh;
+            if (shares == 0) return 0;
+            b.kycRemainingAssetsUsdc -= kycAmt;
+            b.kycRemainingShares -= kycSh;
+            b.dexRemainingAssetsUsdc -= dexAmt;
+            b.dexRemainingShares -= dexSh;
+        } else {
+            shares = claimableDepositShares(epochId, owner);
+            if (shares == 0) return 0;
+        }
+        s.depositClaimedByUser[epochId][owner] = true;
+        ep.remainingAssetsUsdc -= s.pendingDepositByUser[epochId][owner];
+        ep.remainingShares -= shares;
+        s.unclaimedDepositShares -= shares;
+    }
+
+    function _recordRedeemBucket(
+        Layout storage s,
+        IComplianceRegistry reg,
+        uint256 epochId,
+        address owner,
+        uint256 shares
+    ) internal {
+        if (s.secondaryUsdfrRoute == address(0)) {
+            // Pre-activation KYC provenance tracking (`CRV-ECV-O3-FC1-06`): only post-upgrade redeemers who
+            // pass `ComplianceRegistry.isAllowed` are recorded so revoked or inherited pre-upgrade redeemers
+            // cannot burn via primary `MintRedeemController.redeem()` prior to route activation.
+            if (reg.isAllowed(owner)) {
+                s.preActVerifiedRedeemByUser[epochId][owner] += shares;
+                _trackParticipant(s, epochId, owner, FLAG_KYC_REDEEMER, s.pendingKycRedeemers[epochId], true);
+            }
+            return;
+        }
+        RedeemBucketEpoch storage rb = s.redeemBucketEpochs[epochId];
+        // Carried-over `legacyUnbucketed` epochs convert 100% via secondary DEX (zero primary access,
+        // `CRV-ECV-O3-05`), so no primary KYC bucket tracking is needed on them.
+        if (rb.legacyUnbucketed) return;
+        if (reg.isAllowed(owner)) {
+            s.pendingKycRedeemByUser[epochId][owner] += shares;
+            rb.kycShares += shares;
+            _trackParticipant(s, epochId, owner, FLAG_KYC_REDEEMER, s.pendingKycRedeemers[epochId], true);
+        } else {
+            s.pendingDexRedeemByUser[epochId][owner] += shares;
+            rb.dexShares += shares;
+        }
     }
 
     function settleDepositEpochAccounting(uint256 preNav, uint256 totalSupply_)

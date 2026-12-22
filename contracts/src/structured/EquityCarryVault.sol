@@ -14,6 +14,7 @@ import {IMintRedeemController} from "../interfaces/IMintRedeemController.sol";
 import {IRedemptionQueue} from "../interfaces/IRedemptionQueue.sol";
 import {IsUSDfr} from "../interfaces/IsUSDfr.sol";
 import {BestExecutionRouter} from "./BestExecutionRouter.sol";
+import {EquityCarryVaultBucketLib} from "./EquityCarryVaultBucketLib.sol";
 import {EquityCarryVaultCowLib} from "./EquityCarryVaultCowLib.sol";
 import {EquityCarryVaultLogic} from "./EquityCarryVaultLogic.sol";
 import {EquityCarryVaultMath} from "./EquityCarryVaultMath.sol";
@@ -130,58 +131,77 @@ contract EquityCarryVault is
     // ── Canonical Module Views (ERC-7201 Storage Backed for UUPS) ────────
 
     function usdc() external view returns (IERC20) {
-        return IERC20(_s().bindings.usdc);
+        return IERC20(_addr(0));
     }
 
     function usdfr() external view returns (IERC20) {
-        return IERC20(_s().bindings.usdfr);
+        return IERC20(_addr(1));
     }
 
     function susdfr() external view returns (IsUSDfr) {
-        return IsUSDfr(_s().bindings.susdfr);
+        return IsUSDfr(_addr(2));
     }
 
     function controller() external view returns (IMintRedeemController) {
-        return IMintRedeemController(_s().bindings.controller);
+        return IMintRedeemController(_addr(3));
     }
 
     function queue() external view returns (IRedemptionQueue) {
-        return IRedemptionQueue(_s().bindings.queue);
+        return IRedemptionQueue(_addr(4));
     }
 
     function compliance() external view returns (IComplianceRegistry) {
-        return IComplianceRegistry(_s().compliance);
+        return IComplianceRegistry(_addr(5));
     }
 
     function morpho() external view returns (IMorphoBlue) {
-        return IMorphoBlue(_s().bindings.morpho);
+        return IMorphoBlue(_addr(6));
     }
 
     function morphoMarketId() external view returns (bytes32) {
-        return _s().bindings.morphoMarketId;
+        return bytes32(_metric(21));
     }
 
     function targetAsset() external view returns (IERC20) {
-        return IERC20(_s().bindings.targetAsset);
+        return IERC20(_addr(7));
     }
 
     function router() external view returns (BestExecutionRouter) {
-        return BestExecutionRouter(_s().bindings.router);
+        return BestExecutionRouter(_addr(8));
     }
 
     function cowOrderEscrow() external view returns (address) {
-        return _s().cowOrderEscrow;
+        return _addr(9);
+    }
+
+    function secondaryUsdfrRoute() external view returns (address) {
+        return _addr(10);
+    }
+
+    function bucketEpoch(bool isRedeem, uint256 epochId)
+        external
+        view
+        returns (uint256 kycInput, uint256 dexInput, uint256 kycOutput, uint256 dexOutput, bool completed)
+    {
+        return _queryBucket(isRedeem ? 1 : 0, epochId);
+    }
+
+    function effectiveDepositBuckets(uint256 epochId)
+        external
+        view
+        returns (uint256 effectiveKycUsdc, uint256 effectiveDexUsdc, bool isLegacyUnbucketed)
+    {
+        (effectiveKycUsdc, effectiveDexUsdc,,, isLegacyUnbucketed) = _queryBucket(2, epochId);
     }
 
     // ── View Surface ─────────────────────────────────────────────────────
 
     function oracle() external view returns (IEquityCarryOracle) {
-        return IEquityCarryOracle(_s().bindings.oracle);
+        return IEquityCarryOracle(_addr(11));
     }
 
     function pendingOracleRotation() external view returns (address pendingOracle, uint64 eta) {
-        EquityCarryVaultMath.Layout storage s = _s();
-        return (s.pendingOracle, s.pendingOracleEta);
+        return (address(uint160(_metric(24))), uint64(_metric(25)));
     }
 
     function trackedPositions()
@@ -189,16 +209,15 @@ contract EquityCarryVault is
         view
         returns (uint256 morphoCollateralShares, uint256 idleSusdfr, uint256 idleUsdfr, uint256 targetBalance)
     {
-        EquityCarryVaultMath.Layout storage s = _s();
-        return (s.trackedMorphoCollateralShares, s.trackedIdleSusdfr, s.trackedIdleUsdfr, s.trackedTargetBalance);
+        return (_metric(28), _metric(29), _metric(30), _metric(31));
     }
 
     function activeIdleUsdc() external view returns (uint256) {
-        return EquityCarryVaultLogic.activeIdleUsdc(IERC20(_s().bindings.usdc));
+        return _metric(0);
     }
 
     function activeNetAssetValueUsdc() external view returns (uint256) {
-        return EquityCarryVaultLogic.activeNetAssetValueUsdc();
+        return _metric(1);
     }
 
     function activeGrossAndDebtUsdc() external view returns (uint256 grossUsdc, uint256 debtUsdc) {
@@ -206,15 +225,15 @@ contract EquityCarryVault is
     }
 
     function navPerShareWad() external view returns (uint256) {
-        return EquityCarryVaultLogic.navPerShareWad(totalSupply());
+        return _metric(2);
     }
 
     function currentDepositEpoch() external view returns (uint256) {
-        return _s().currentDepositEpoch;
+        return _u256(0);
     }
 
     function currentRedeemEpoch() external view returns (uint256) {
-        return _s().currentRedeemEpoch;
+        return _u256(1);
     }
 
     function depositEpoch(uint256 epochId) external view returns (EquityCarryVaultMath.DepositEpoch memory) {
@@ -226,65 +245,58 @@ contract EquityCarryVault is
     }
 
     function pendingDepositRequest(uint256 epochId, address owner) external view returns (uint256) {
-        EquityCarryVaultMath.Layout storage s = _s();
-        return s.depositEpochs[epochId].status == EquityCarryVaultMath.DepositEpochStatus.Open
-            ? s.pendingDepositByUser[epochId][owner]
-            : 0;
+        return _userEpoch(0, epochId, owner);
     }
 
     function pendingRedeemRequest(uint256 epochId, address owner) external view returns (uint256) {
-        EquityCarryVaultMath.Layout storage s = _s();
-        return s.redeemEpochs[epochId].status == EquityCarryVaultMath.RedeemEpochStatus.Claimable
-            ? 0
-            : s.pendingRedeemByUser[epochId][owner];
+        return _userEpoch(1, epochId, owner);
     }
 
     function claimableDepositShares(uint256 epochId, address owner) external view returns (uint256) {
-        return EquityCarryVaultMath.claimableDepositShares(epochId, owner);
+        return _userEpoch(2, epochId, owner);
     }
 
     function claimableRedeemUsdc(uint256 epochId, address owner) external view returns (uint256) {
-        return EquityCarryVaultMath.claimableRedeemUsdc(epochId, owner);
+        return _userEpoch(3, epochId, owner);
     }
 
     /// @notice Returns unclaimed redeemed shares in a finalized (`Claimable`) epoch, remaining
     ///         non-zero even when pro-rata USDC floors to 0 so dust claimants can discover and
     ///         settle zero-payout claims cleanly.
     function claimableRedeemShares(uint256 epochId, address account) external view returns (uint256) {
-        return EquityCarryVaultMath.claimableRedeemShares(epochId, account);
+        return _userEpoch(4, epochId, account);
     }
 
     function isDepositorAllowed(address account) external view returns (bool) {
-        return _s().depositorAllowed[account];
+        return _userEpoch(5, 0, account) != 0;
     }
 
     function distributorOf(address account) external view returns (address) {
-        return _s().distributorOf[account];
+        return address(uint160(_userEpoch(6, 0, account)));
     }
 
     function highWaterMarkWad() external view returns (uint256) {
-        return _s().highWaterMarkWad;
+        return _u256(2);
     }
 
     function tvlCapUsdc() external view returns (uint256) {
-        return _s().tvlCapUsdc;
+        return _u256(3);
     }
 
     function depositsPaused() external view returns (bool) {
-        return _s().depositsPaused;
+        return _metric(22) != 0;
     }
 
     function allowlistEnabled() external view returns (bool) {
-        return _s().allowlistEnabled;
+        return _metric(23) != 0;
     }
 
     function totalQueuedSusdfrShares() external view returns (uint256) {
-        return _s().totalQueuedSusdfrShares;
+        return _u256(4);
     }
 
     function feeRecipients() external view returns (address protocolRecipient, address distributorRecipient) {
-        EquityCarryVaultMath.Layout storage s = _s();
-        return (s.protocolFeeRecipient, s.distributorFeeRecipient);
+        return (address(uint160(_metric(26))), address(uint160(_metric(27))));
     }
 
     function riskConfig()
@@ -315,7 +327,7 @@ contract EquityCarryVault is
     // ── Asynchronous Epoch Deposit Flow ──────────────────────────────────
 
     function requestDeposit(uint256 assetsUsdc, address receiver) external nonReentrant returns (uint256 epochId) {
-        return EquityCarryVaultRedeemLib.executeRequestDeposit(assetsUsdc, receiver, totalSupply());
+        return EquityCarryVaultRedeemLib.executeRequestDeposit(assetsUsdc, receiver);
     }
 
     function cancelDepositRequest() external nonReentrant returns (uint256 refundedUsdc) {
@@ -329,11 +341,11 @@ contract EquityCarryVault is
         bytes[] calldata susdfrRouteData,
         bytes[] calldata targetRouteData
     ) external onlyOperator nonReentrant returns (uint256 epochId, uint256 sharesMinted) {
-        uint256 batchUsdc;
-        (epochId, batchUsdc, sharesMinted) = _settleDepositEpochCore();
-        EquityCarryVaultLogic.deployBestSingle(
-            batchUsdc, maxBorrowUsdc, minSusdfrOut, minTargetOut, susdfrRouteData, targetRouteData
+        _prepareSettle();
+        (epochId, sharesMinted) = EquityCarryVaultRedeemLib.settleSingleAndDeploy(
+            maxBorrowUsdc, minSusdfrOut, minTargetOut, susdfrRouteData, targetRouteData
         );
+        _mint(address(this), sharesMinted);
     }
 
     function settleDepositEpochAndDeploySplit(EquityCarryVaultLogic.SplitDeployParams calldata p)
@@ -342,9 +354,24 @@ contract EquityCarryVault is
         nonReentrant
         returns (uint256 epochId, uint256 sharesMinted)
     {
-        uint256 batchUsdc;
-        (epochId, batchUsdc, sharesMinted) = _settleDepositEpochCore();
-        EquityCarryVaultLogic.deploySplit(batchUsdc, p);
+        _prepareSettle();
+        (epochId, sharesMinted) = EquityCarryVaultRedeemLib.settleSplitAndDeploy(p);
+        _mint(address(this), sharesMinted);
+    }
+
+    function settleDepositEpochBuckets(
+        uint256 expectedBatchUsdc,
+        uint256 maxBorrowUsdc,
+        uint256 minKycSusdfrOut,
+        uint256 minDexSusdfrOut,
+        uint256 minTargetOut,
+        bool deferDexBucket
+    ) external onlyOperator nonReentrant returns (uint256 epochId, uint256 sharesMinted) {
+        _prepareSettle();
+        (epochId, sharesMinted) = EquityCarryVaultRedeemLib.settleBucketsAndDeploy(
+            expectedBatchUsdc, maxBorrowUsdc, minKycSusdfrOut, minDexSusdfrOut, minTargetOut, deferDexBucket
+        );
+        _mint(address(this), sharesMinted);
     }
 
     /// @notice Executes a staged / TWAP target-asset buy tranche (`OPERATOR_ROLE`, Open epoch only),
@@ -356,9 +383,7 @@ contract EquityCarryVault is
         SplitLeg[] calldata targetSplitLegs,
         bytes[] calldata targetRouteData
     ) external onlyOperator nonReentrant returns (uint256 targetAcquired) {
-        return EquityCarryVaultLogic.deployTargetTranche(
-            totalSupply(), borrowUsdc, minTargetOut, targetSplitLegs, targetRouteData
-        );
+        return EquityCarryVaultLogic.deployTargetTranche(borrowUsdc, minTargetOut, targetSplitLegs, targetRouteData);
     }
 
     // ── Vault-Native CoW Protocol Asynchronous Intent & TWAP Execution ───
@@ -373,7 +398,7 @@ contract EquityCarryVault is
         bytes32 appData
     ) external onlyOperator nonReentrant returns (bytes32 orderId) {
         return EquityCarryVaultCowLib.openCowTargetBuy(
-            totalSupply(), borrowUsdc, minTargetOut, partDuration, numParts, appData
+            borrowUsdc, minTargetOut, uint256(partDuration) | (uint256(numParts) << 32), appData
         );
     }
 
@@ -388,7 +413,12 @@ contract EquityCarryVault is
         bytes32 appData
     ) external nonReentrant returns (bytes32 orderId) {
         return EquityCarryVaultCowLib.openCowTargetSell(
-            msg.sender, targetToSell, minUsdcOut, partDuration, numParts, repayMorphoOnSettle, appData
+            msg.sender,
+            targetToSell,
+            minUsdcOut,
+            uint256(partDuration) | (uint256(numParts) << 32),
+            repayMorphoOnSettle,
+            appData
         );
     }
 
@@ -441,7 +471,7 @@ contract EquityCarryVault is
 
     function startRedeemEpochUnwind() external onlyOperator nonReentrant returns (uint256 epochId) {
         _crystallizeFees();
-        return EquityCarryVaultRedeemLib.startRedeemEpochUnwind(totalSupply());
+        return EquityCarryVaultRedeemLib.startRedeemEpochUnwind();
     }
 
     function unwindTargetForEpoch(
@@ -498,7 +528,24 @@ contract EquityCarryVault is
         nonReentrant
         returns (uint256 usdfrBurned, uint256 usdcReceived)
     {
-        return EquityCarryVaultRedeemLib.redeemIdleUsdfr(usdfrAmount, minUsdcOut, deadline);
+        return _convertUsdfr(false, usdfrAmount, minUsdcOut, deadline);
+    }
+
+    function sellIdleUsdfrViaDex(uint256 usdfrAmount, uint256 minUsdcOut)
+        external
+        onlyOperator
+        nonReentrant
+        returns (uint256 usdfrSold, uint256 usdcReceived)
+    {
+        return _convertUsdfr(true, usdfrAmount, minUsdcOut, 0);
+    }
+
+    function setSecondaryUsdfrRoute(address newRoute) external onlyAdmin nonReentrant {
+        EquityCarryVaultRedeemLib.setSecondaryUsdfrRoute(newRoute);
+    }
+
+    function reclassifyRevoked(bool isRedeem, uint256 epochId, address account) external returns (uint256 moved) {
+        return EquityCarryVaultBucketLib.reclassifyRevoked(isRedeem, epochId, account);
     }
 
     /// @notice Zero-dilution buyout of sub-$100 unroutable/unqueueable tracked non-USDC dust during
@@ -508,10 +555,11 @@ contract EquityCarryVault is
     }
 
     function finalizeRedeemEpoch() external onlyOperator nonReentrant returns (uint256 epochId) {
-        EquityCarryVaultRedeemLib.sweepSmallIdleUsdfrBeforeFinalize();
-        _crystallizeFees();
+        (address protoRec, uint256 protoShares, address distRec, uint256 distShares) =
+            EquityCarryVaultRedeemLib.sweepAndPrepareCrystallize();
+        _mintFees(protoRec, protoShares, distRec, distShares);
         uint256 burnedShares;
-        (epochId, burnedShares,) = EquityCarryVaultRedeemLib.prepareFinalizeRedeemEpoch(totalSupply());
+        (epochId, burnedShares,) = EquityCarryVaultRedeemLib.prepareFinalizeRedeemEpoch();
         _burn(address(this), burnedShares);
     }
 
@@ -528,11 +576,11 @@ contract EquityCarryVault is
     }
 
     function syncTrackedBalances() external onlyOperator nonReentrant {
-        EquityCarryVaultLogic.syncTrackedBalances(totalSupply());
+        EquityCarryVaultLogic.syncTrackedBalances();
     }
 
     function adoptTargetRebase(uint256 exactDelta) external onlyAdmin nonReentrant {
-        EquityCarryVaultLogic.adoptTargetRebase(totalSupply(), exactDelta);
+        EquityCarryVaultLogic.adoptTargetRebase(exactDelta);
     }
 
     function releaseReservedTargetSurplus(uint256 amount) external onlyAdmin nonReentrant {
@@ -540,7 +588,7 @@ contract EquityCarryVault is
     }
 
     function reservedTargetSurplus() external view returns (uint256) {
-        return _s().reservedTargetSurplus;
+        return _u256(5);
     }
 
     function sweepUntrackedDonation(address token, address to)
@@ -557,16 +605,16 @@ contract EquityCarryVault is
     }
 
     function executeOracle() external onlyAdmin {
-        EquityCarryVaultMath.executeOracle();
+        _adminMath(0, 0);
     }
 
     function cancelOracleProposal() external {
         _requireEitherRole(DEFAULT_ADMIN_ROLE, GUARDIAN_ROLE);
-        EquityCarryVaultMath.cancelOracleProposal();
+        _adminMath(1, 0);
     }
 
     function setTvlCap(uint256 newCapUsdc) external onlyAdmin {
-        EquityCarryVaultMath.setTvlCap(newCapUsdc);
+        _adminMath(2, newCapUsdc);
     }
 
     function setRiskParams(
@@ -578,15 +626,10 @@ contract EquityCarryVault is
         uint16 maxSlippageBps,
         uint16 maxOpenBorrowRateBps
     ) external onlyAdmin {
-        EquityCarryVaultMath.applyRiskParams(
-            targetLtvBps,
-            maxOpenLtvBps,
-            rebalanceTriggerLtvBps,
-            emergencyDeleverageLtvBps,
-            minBufferBps,
-            maxSlippageBps,
-            maxOpenBorrowRateBps
-        );
+        uint256 packed = uint256(targetLtvBps) | (uint256(maxOpenLtvBps) << 16)
+            | (uint256(rebalanceTriggerLtvBps) << 32) | (uint256(emergencyDeleverageLtvBps) << 48)
+            | (uint256(minBufferBps) << 64) | (uint256(maxSlippageBps) << 80) | (uint256(maxOpenBorrowRateBps) << 96);
+        EquityCarryVaultMath.applyRiskParamsPacked(packed);
     }
 
     function setFeeParams(
@@ -597,14 +640,9 @@ contract EquityCarryVault is
         address distributorFeeRecipient
     ) external onlyAdmin nonReentrant {
         _crystallizeFees();
-        EquityCarryVaultRedeemLib.applyFeeParamsWithNav(
-            managementFeeBps,
-            performanceFeeBps,
-            distributorFeeShareBps,
-            protocolFeeRecipient,
-            distributorFeeRecipient,
-            totalSupply()
-        );
+        uint256 packedFees =
+            uint256(managementFeeBps) | (uint256(performanceFeeBps) << 16) | (uint256(distributorFeeShareBps) << 32);
+        EquityCarryVaultRedeemLib.applyFeeParamsWithNav(packedFees, protocolFeeRecipient, distributorFeeRecipient);
     }
 
     /// @notice Rotates fee recipients (`DEFAULT_ADMIN_ROLE`). Planned rotations pass `crystallizeBeforeRotation = true`
@@ -626,11 +664,11 @@ contract EquityCarryVault is
         } else {
             _requireAdmin();
         }
-        EquityCarryVaultMath.setDepositsPaused(paused_);
+        _adminMath(3, paused_ ? 1 : 0);
     }
 
     function setAllowlistEnabled(bool enabled) external onlyCompliance {
-        EquityCarryVaultMath.setAllowlistEnabled(enabled);
+        _adminMath(4, enabled ? 1 : 0);
     }
 
     function setDepositorsAllowed(address[] calldata accounts, bool allowed, address distributor)
@@ -685,12 +723,45 @@ contract EquityCarryVault is
 
     // ── Internal Core Helpers ────────────────────────────────────────────
 
-    function _settleDepositEpochCore() internal returns (uint256 epochId, uint256 batchUsdc, uint256 sharesMinted) {
-        EquityCarryVaultLogic.prepareSettleDepositEpoch(totalSupply());
-        _crystallizeFees();
+    function _addr(uint8 idx) internal view returns (address) {
+        return address(uint160(_metric(idx + 3)));
+    }
 
-        (epochId, batchUsdc, sharesMinted) = EquityCarryVaultLogic.finalizeSettleDepositEpoch(totalSupply());
-        _mint(address(this), sharesMinted);
+    function _u256(uint8 idx) internal view returns (uint256) {
+        return _metric(idx + 15);
+    }
+
+    function _metric(uint8 kind) internal view returns (uint256) {
+        return EquityCarryVaultLogic.queryVaultMetric(kind);
+    }
+
+    function _userEpoch(uint8 kind, uint256 epochId, address account) internal view returns (uint256) {
+        return EquityCarryVaultMath.queryUserEpoch(kind, epochId, account);
+    }
+
+    function _queryBucket(uint8 mode, uint256 epochId)
+        internal
+        view
+        returns (uint256, uint256, uint256, uint256, bool)
+    {
+        return EquityCarryVaultBucketLib.queryBucket(mode, epochId);
+    }
+
+    function _adminMath(uint8 op, uint256 arg) internal {
+        EquityCarryVaultMath.execAdminOp(op, arg);
+    }
+
+    function _convertUsdfr(bool dexOnly, uint256 usdfrAmount, uint256 minUsdcOut, uint256 deadline)
+        internal
+        returns (uint256, uint256)
+    {
+        return EquityCarryVaultRedeemLib.convertIdleUsdfr(dexOnly, usdfrAmount, minUsdcOut, deadline);
+    }
+
+    function _prepareSettle() internal {
+        (address protoRec, uint256 protoShares, address distRec, uint256 distShares) =
+            EquityCarryVaultLogic.prepareSettleAndCrystallize();
+        _mintFees(protoRec, protoShares, distRec, distShares);
     }
 
     function _requireEitherRole(bytes32 roleA, bytes32 roleB) internal view {
@@ -701,7 +772,11 @@ contract EquityCarryVault is
 
     function _crystallizeFees() internal {
         (address protoRec, uint256 protoShares, address distRec, uint256 distShares) =
-            EquityCarryVaultLogic.prepareCrystallizeFees(totalSupply());
+            EquityCarryVaultLogic.prepareCrystallizeFees();
+        _mintFees(protoRec, protoShares, distRec, distShares);
+    }
+
+    function _mintFees(address protoRec, uint256 protoShares, address distRec, uint256 distShares) internal {
         if (protoShares > 0) _mint(protoRec, protoShares);
         if (distShares > 0) _mint(distRec, distShares);
     }
