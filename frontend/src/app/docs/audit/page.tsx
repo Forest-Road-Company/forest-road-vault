@@ -140,9 +140,12 @@ export default function AuditRegisterPage() {
         >
           <div className="min-w-0">
             <p className="running-head text-on-navy-accent">
-              Machine-checked math proofs (internal formal verification · 18 Dec 2026)
+              Beyond testing: machine-checked mathematical proof (internal · Dec 2026)
             </p>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-on-navy">
+              Tests check examples. Proofs cover every input in their stated range. Forest Road does
+              both. New on 21 December: proofs that follow first-loss protection from a redemption
+              into a later loan loss, showing within set ranges that the loss does not charge it again.{" "}
               <strong>0 math defects</strong> across live Ethereum V2 core accounting libraries and{" "}
               <code className="font-mono text-[12.5px]">YieldNetworkVaultMath v5.0</code>:{" "}
               <strong>68/68</strong> Halmos 0.3.3 real-bytecode symbolic proofs (3,122 paths, 10/10

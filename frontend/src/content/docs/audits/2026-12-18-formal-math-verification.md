@@ -11,6 +11,38 @@ Within this strictly scoped live production smart-contract math boundary:
 - **89 of 89 Lean `4.14.0` algebraic theorems PASS** (`879` kernel declarations across `5` modules audited directly via the Lean `4.14.0` kernel `Environment`, `0` `sorry`, `0` custom axioms, `0` unsafe/opaque/extern bypasses, standard axioms `propext`/`Quot.sound`/`Classical.choice` only), locked via **12 SHA-256 + line-range provenance bindings** (`formal/lean/PROVENANCE.json`) and cross-checked against compiled Solidity bytecode via **14 Foundry differential fuzz and regression tests** against a line-by-line verified Solidity transcription of the Lean definitions (**22,003 local runs** at `--fuzz-runs 2000`; **11,267 CI runs** at `foundry.toml`'s default `1,024` runs; **0 divergences**).
 - **Review & remediation history:** 8 internal adversarial proof-audit rounds (`0 C / 0 H / 0 M / 0 L`) were followed by an independent internal proof review on 18 December 2026 that confirmed `0` bugs in live `contracts/src/`, clean Lean `4.14.0` proofs, and sound Halmos wrapper arithmetic while flagging `4` coverage/CI Medium findings (`M-2` both-ends-February EOM rule, `M-3` `CivilDate30360.advanceDate`, `M-7` `WaterfallAccrualLib.planLegacyPik`, and `M-9` hosted `VaultFeeAndStreamSymbolic` timeout in earlier Run `50370054079` where `44` properties passed before `1` timed out at the prior `15s` assertion limit and `17` were skipped) plus `11` Low coverage/disclosure items. All `4` Mediums, the in-repo wrapper soundness test (`M-1`), the `AccrualMath_BasisTooLarge` boundary test (`L-1`), and the scope disclosures (`M-4`, `M-6`, `M-8`, `L-1`..`L-8`) were remediated in code and verified in CI (independent recheck pending).
 
+## Beyond testing: what this program adds
+
+Tests and audits are the usual standard for smart contracts. Forest Road does both, then adds mathematical proof. A test checks the examples someone thought to try. A proof covers **every** input in its stated range, and a machine checks each step.
+
+| Layer | What was done | Result |
+| --- | --- | --- |
+| Proofs on compiled contract code | 68 properties across 9 suites, 3,122 execution paths | 68 of 68 pass |
+| Algebraic proofs in Lean | 89 theorems, including results for any number of users or periods | 89 of 89 pass, no gaps or added assumptions |
+| Proofs of connected transactions | Three redemption-to-loss sequences, described below | Every end state in range proved |
+| Second solver | cvc5 rechecked every solver decision in those sequences | All agree |
+| Deliberate bugs | 33 controls that run the checks on code altered to be wrong: 10 in the published suites, 23 for the sequences | 33 of 33 caught |
+| Separate second review | Recalculated the money movements at 12,126 recorded steps and confirmed that the proved paths cover every input in range | All match, no accounting error found |
+| Compiled code compared with the Lean definitions | 22,003 randomized local runs | 0 differences |
+| External stress testing by Corrovera | 1,378,304 calls, including 2,048 on a fork of live Ethereum ([brief](/docs/audit/2026-12-14-core-verification-brief-corrovera)) | 0 reverts, 0 Critical, High or Medium accounting defects |
+
+The deliberate bugs matter as much as the proofs. They show that the checks fail when the code is wrong.
+
+### Following the money across transactions (21 December 2026)
+
+The hardest accounting question in a credit protocol is what happens when one event changes the starting point for the next. Forest Road proved this for its loss protection: a holder redeems while a loan is impaired, first-loss protection absorbs part of the cost, and the loan later takes a loss.
+
+Across every input in the tested range, the proofs show that:
+
+- **Protection used by the redemption is not charged again by the later loss.** It is credited against that loss, up to the loan's recorded impairment and the size of the loss. Any unused credit stays on the books.
+- **Every balance carries forward exactly.** The five first-loss balances left by the redemption are the ones the later loss draws on. Lean proves that none falls below zero or rises above its opening balance, and that together they equal the opening total less the amount drawn.
+- **The order of losses holds.** First-loss protection is used before the shared reserve, and the shared reserve before senior capital.
+- **Partial releases and repayments do not break it.** The same results hold when either happens between the redemption and the loss.
+
+The three sequences reached 339, 339 and 843 distinct end states. The largest alone took 141,599 solver decisions. Each end state was also replayed as a concrete example in Foundry. A separate second review, by a reviewer who did not write the proofs, re-solved the final check for all of them with no failures. It also asked for stricter automatic checks on how the evidence is collected, which Forest Road will complete before publishing the scripts. **No accounting error was found.**
+
+These sequence proofs use the compiled contracts on a test fixture with two loans. They cover set input ranges, one loss, on the first loan, and fixed roles and timing. Full releases, full payoffs and failing protection sources come next. The scripts for this stage are not yet public.
+
 ## Phase 1: Real-Bytecode Halmos `0.3.3` Symbolic Proofs
 
 All 9 suites execute against unmodified compiled `solc 0.8.30` (`cancun`, `optimizer_runs = 100`) EVM bytecode via `tools/run-halmos-symbolic.py` (patched Halmos `0.3.3` with `cvc5-int` across all 6 math suites, fail-closed `num_bounded_loops == 0` enforcement, and CI-gated by `tools/test-halmos-wrapper-soundness.py`):
@@ -66,5 +98,5 @@ Both proof layers are wired into `.github/workflows/ci.yml`:
   - Halmos `YieldNetworkLeavesSymbolic` checks single-user settlement/reserve leaves; unbounded multi-user solvency is proved in `YieldNetworkAccounting.lean` under zero-loss-event scope (`lossEvents.length == 0`) assuming stored aggregates equal per-user sums, `floorFactorAt` is non-decreasing, and principal/shares are zero or non-zero together.
   - `AccrualMathSymbolic` bounds symbolic bases to `uint128`/`uint96` (the `type(uint256).max / 10_000` `AccrualMath_BasisTooLarge` revert guard is explicitly tested in `LeanMathDifferential.t.sol`); `capHit` minimality proofs fix concrete basis/rate/year; and `SettlementAndRoundingSymbolic` exercises `initialize` only (not live `initializeMonitored`/`initializeLegacy`).
   - All Halmos proofs run on patched Halmos `0.3.3` + `cvc5-int` (`tools/run-halmos-symbolic.py`), whose arithmetic rewrites are checked by Lean 4 and `tools/test-halmos-wrapper-soundness.py`; Z3/cvc5/Yices binaries remain part of the trusted computing base.
-- **Residual formal scope (Phase 4 candidate):** Full multi-contract bytecode composition (real `SafeERC20` transfers across `MintRedeemController.mint`/`redeem`, live cross-contract `DefaultManager.realizeLoss` / `ReserveManager.ratifyAndOpen` orchestration, universal sum-over-mapping invariants across all 13 ERC-7201 storage namespaces, and formal bytecode-to-Lean translation validation) is documented in `docs/formal-methods-amenability.md` and scoped for optional Phase 4 whole-contract verification (Certora CVL 2 / Kontrol).
+- **Residual formal scope (Phase 4 candidate):** Beyond the bounded sequences of 21 December 2026 described above, full multi-contract bytecode composition (real `SafeERC20` transfers across `MintRedeemController.mint`/`redeem`, live cross-contract `DefaultManager.realizeLoss` / `ReserveManager.ratifyAndOpen` orchestration, universal sum-over-mapping invariants across all 13 ERC-7201 storage namespaces, and formal bytecode-to-Lean translation validation) is documented in `docs/formal-methods-amenability.md` and scoped for optional Phase 4 whole-contract verification (Certora CVL 2 / Kontrol).
 - **Outside mathematical proof:** Exogenous USDC custody loss or issuer blocklisting, off-chain attestation truthfulness (`IAttestationOracle`), legal enforceability of credit facilities, and governance/guardian key security lie outside any smart-contract proof. Forest Road Vault should never be described as "completely formally verified."
