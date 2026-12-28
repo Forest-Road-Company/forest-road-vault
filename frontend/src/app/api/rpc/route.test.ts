@@ -460,7 +460,7 @@ describe("request shapes the site never sends (review F3)", () => {
   };
   const logsRange = {
     code: -32602,
-    message: "eth_getLogs through this proxy needs numeric fromBlock and toBlock at most 100,000 blocks apart, or a blockHash",
+    message: "eth_getLogs through this proxy needs numeric fromBlock and toBlock at most 10,000 blocks apart, or a blockHash",
   };
 
   it.each(["eth_call", "eth_estimateGas"])("forwards %s as the site sends it", async (method) => {
@@ -492,11 +492,11 @@ describe("request shapes the site never sends (review F3)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("forwards eth_getLogs with the site's ranges: one block, a 9,000-block chunk, exactly 100,000 blocks, a block hash", async () => {
+  it("forwards eth_getLogs with the site's ranges: one block, a 9,000-block chunk, exactly 10,000 blocks, a block hash", async () => {
     for (const filter of [
       {address: ADDRESS, fromBlock: "0x10", toBlock: "0x10"},
       LOGS,
-      {address: ADDRESS, fromBlock: "0x1", toBlock: `0x${(100_000).toString(16)}`},
+      {address: ADDRESS, fromBlock: "0x1", toBlock: `0x${(10_000).toString(16)}`},
       {address: ADDRESS, blockHash: `0x${"ab".repeat(32)}`, topics: [null]},
       {address: [ADDRESS], topics: [`0x${"cd".repeat(32)}`], fromBlock: "0x0", toBlock: "0x0"},
     ]) {
@@ -512,7 +512,7 @@ describe("request shapes the site never sends (review F3)", () => {
     ["only a lower bound", {fromBlock: "0x1"}],
     ["only an upper bound", {toBlock: "0x1"}],
     ["bounds in the wrong order", {fromBlock: "0x10", toBlock: "0xf"}],
-    ["100,001 blocks", {fromBlock: "0x1", toBlock: `0x${(100_001).toString(16)}`}],
+    ["10,001 blocks", {fromBlock: "0x1", toBlock: `0x${(10_001).toString(16)}`}],
     ["a decimal bound", {fromBlock: "1", toBlock: "2"}],
     ["a leading-zero quantity", {fromBlock: "0x01", toBlock: "0x02"}],
     ["a block hash with bounds", {blockHash: `0x${"ab".repeat(32)}`, fromBlock: "0x1", toBlock: "0x1"}],

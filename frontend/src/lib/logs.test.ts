@@ -5,6 +5,7 @@ import {
   DEFAULT_BLOCK_CHUNK,
   readBlockRangeChunked,
 } from "@/lib/logs";
+import {RPC_PROXY_MAX_LOG_BLOCK_SPAN} from "@/lib/rpcProxy.server";
 import {RPC_PROXY_MAX_BATCH} from "@/lib/rpcProxyShared";
 
 /**
@@ -99,7 +100,8 @@ describe("readBlockRangeChunked: order and the in-flight bound", () => {
     // YieldPositionPanel runs three streams; their concurrent chunks share one viem batch.
     expect(3 * BROWSER_HISTORY_CONCURRENCY).toBeLessThanOrEqual(RPC_PROXY_MAX_BATCH);
     expect(BROWSER_HISTORY_CONCURRENCY).toBe(3);
-    expect(DEFAULT_BLOCK_CHUNK).toBe(50_000n);
+    expect(DEFAULT_BLOCK_CHUNK).toBe(9_000n);
+    expect(DEFAULT_BLOCK_CHUNK).toBeLessThanOrEqual(RPC_PROXY_MAX_LOG_BLOCK_SPAN);
   });
 });
 

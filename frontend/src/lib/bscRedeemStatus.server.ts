@@ -18,7 +18,9 @@ export const ENDPOINT_COMPOSE_ABI = parseAbi(["function composeQueue(address fro
 export const BSC_CONFIRMATIONS = 20n;
 const BSC_LOG_WINDOW = 2_000n;
 const BSC_LOG_WINDOWS_PER_READ = 4n;
-const ETH_LOG_WINDOW = 50_000n;
+const ETH_LOG_WINDOW = 9_000n;
+const ETH_LOG_WAVE_SIZE = 6;
+const ETH_LOG_WAVES_PER_READ = 4;
 
 /** `lookup` (Corrovera BP-W1-06): a value the owner pasted, either a BNB Chain transaction hash or a redemption id; the
  *  server tells them apart. Exclusive with `sourceHash` and `guid`, and only with the owner's wallet. */
@@ -186,35 +188,47 @@ async function findDelivery(config: Pick<BscRedeemConfig, "bindings" | "redeem">
     const completionTopicSet = new Set(completionTopics.map(t => t.toLowerCase()));
     const topics = [completionTopics, guid] as const;
     let from = c.ethFrom ?? ethStart;
-    for (let i = 0; i < 4 && from <= ethHead; i++) {
-      const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
-      const logs = await r.logs("ethereum", config.redeem.composer, topics, from, to);
-      const matching = logs.filter(
-        l =>
-          l.topics[0] !== undefined &&
-          completionTopicSet.has(l.topics[0].toLowerCase()) &&
-          l.topics[1]?.toLowerCase() === guid.toLowerCase(),
+    for (let wave = 0; wave < ETH_LOG_WAVES_PER_READ && from <= ethHead; wave++) {
+      const ranges: Array<{from: bigint; to: bigint}> = [];
+      for (let i = 0; i < ETH_LOG_WAVE_SIZE && from <= ethHead; i++) {
+        const to = from + ETH_LOG_WINDOW - 1n < ethHead ? from + ETH_LOG_WINDOW - 1n : ethHead;
+        ranges.push({from, to});
+        from = to + 1n;
+      }
+      const waveLogs = await Promise.all(
+        ranges.map((range) => r.logs("ethereum", config.redeem.composer, topics, range.from, range.to)),
       );
-      const finalizedHit = matching
-        .filter(l => l.blockNumber <= safeEthHead)
-        .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];
-      if (finalizedHit) {
-        c.completionBlock = finalizedHit.blockNumber;
-        break;
-      }
-      if (matching.length > 0) {
-        // CRV-FC4-08: Wait for ETH_FINALITY_LAG (`safeEthHead`) before committing `completionBlock`
-        // so a shallow Ethereum reorg cannot permanently skew `bscFrom` past canonical BSC delivery.
-        const earliestUnfinalized = matching.reduce(
-          (min, l) => (l.blockNumber < min ? l.blockNumber : min),
-          matching[0].blockNumber,
+      let foundFinalized = false;
+      for (let i = 0; i < ranges.length; i++) {
+        const logs = waveLogs[i]!;
+        const matching = logs.filter(
+          l =>
+            l.topics[0] !== undefined &&
+            completionTopicSet.has(l.topics[0].toLowerCase()) &&
+            l.topics[1]?.toLowerCase() === guid.toLowerCase(),
         );
-        const safeResume = safeEthHead + 1n;
-        const clamped = earliestUnfinalized < safeResume ? earliestUnfinalized : safeResume;
-        c.ethFrom = c.ethFrom !== undefined && c.ethFrom > clamped ? c.ethFrom : clamped;
-        return;
+        const finalizedHit = matching
+          .filter(l => l.blockNumber <= safeEthHead)
+          .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))[0];
+        if (finalizedHit) {
+          c.completionBlock = finalizedHit.blockNumber;
+          foundFinalized = true;
+          break;
+        }
+        if (matching.length > 0) {
+          // CRV-FC4-08: Wait for ETH_FINALITY_LAG (`safeEthHead`) before committing `completionBlock`
+          // so a shallow Ethereum reorg cannot permanently skew `bscFrom` past canonical BSC delivery.
+          const earliestUnfinalized = matching.reduce(
+            (min, l) => (l.blockNumber < min ? l.blockNumber : min),
+            matching[0].blockNumber,
+          );
+          const safeResume = safeEthHead + 1n;
+          const clamped = earliestUnfinalized < safeResume ? earliestUnfinalized : safeResume;
+          c.ethFrom = c.ethFrom !== undefined && c.ethFrom > clamped ? c.ethFrom : clamped;
+          return;
+        }
       }
-      from = to + 1n;
+      if (foundFinalized) break;
     }
     if (c.completionBlock === undefined) {
       const nextEthFrom = from <= safeEthHead + 1n ? from : safeEthHead + 1n;

@@ -7,7 +7,7 @@
  * Unlike wagmi's `useWatchContractEvent`, this never probes `eth_newFilter` (which `/api/rpc`
  * deliberately refuses with -32601) and starts polling logs on the first interval rather than
  * wasting two polling intervals on filter fallback. After a long sleep (a laptop lid closed for
- * two weeks), the catch-up range can exceed the RPC proxy's 100,000-block `eth_getLogs` limit; on
+ * days), the catch-up range can exceed the RPC proxy's 10,000-block `eth_getLogs` limit; on
  * any read error this restarts from the current block once per `restartDelayMs` at most (no tight
  * loop), logging a fixed label with the error's class (never its message, which can carry an RPC
  * URL). Nothing is lost that matters: the card's own reads poll on their own interval, and the

@@ -4,6 +4,12 @@ This public repository is assembled from committed private trees strictly by all
 (`tools/publish-public-repo.mjs`). Private repository history is never merged into this public
 repository.
 
+## 28 December 2026 Option 3 Live Execution Docs & 10k-Block `eth_getLogs` Frontend Sync (`11` allowlisted files)
+
+| Surface | Private Source Commit | Scope & Transformation |
+|---|---|---|
+| `frontend/src/app/docs/addresses/page.tsx`, `frontend/src/content/docs/equity-carry.md`, `frontend/src/content/docs/audits/2026-12-20-equity-carry-vault-reviews.md` (`3` files, PR #241) + `frontend/src/app/api/rpc/route.test.ts`, `frontend/src/components/app/RestartingEventWatcher.{tsx,test.tsx}`, `frontend/src/lib/{bscRedeemStatus.server.ts,bscRedeemStatus.test.ts,logs.ts,logs.test.ts,rpcProxy.server.ts}` (`8` files, PR #240) | `f89ac938fe17e6874da35f6d7322bde68bea7732` (PR #241; includes PR #240 `dab4721f63d55c739e1192aed4dae650be4c54bd`, live on `https://forestroadvault.com`) | Exact allowlisted sync (`--scope frontend`, `UNDECIDED: 0`, `Secret scan: clean`, `606` allowlisted blobs scanned, `4,614` private paths blocked, `0` leaks). Records live 28 December 2026 Ethereum mainnet execution of `FRV-ECV-OPTION3-01` (block `26,728,640`, tx `0xc46c...413c`) upgrading both `frQQQ` and `frSPY` proxies to shared audited Option 3 V2 implementation `0xcFECf12C9cF3213Adbda21bC6ab5eF3e78E15971` with dual-bucket KYC (`PrimarySUSDfrMintRoute`) and non-KYC (`DexUSDfrStakeSUSDfrRoute`) routing active, and syncs the live `<= 10,000`-block `eth_getLogs` query cap (`DEFAULT_BLOCK_CHUNK = 9_000n`, `RPC_PROXY_MAX_LOG_BLOCK_SPAN = 10_000n`, chunked `bscRedeemStatus` and `RestartingEventWatcher` log reads). Published `contracts/src/structured/` remains untouched at live mainnet Option 3 bytecode parity (`37fe20f5` / `0xcFEC...5971`), withholding undeployed Track 1/Track 2 contract changes, private manifests, operational keepers, and `docs/operations/OPERATIONS_MANUAL.md`. Verified directly inside this public tree: `tsc --noEmit` (`0`), `eslint --max-warnings 0` (`0`), and Vitest `5/5` suites (`249/249` PASS, including strict EIP-55 address checks). |
+
 ## 22 December 2026 Equity-Carry Vault Option 3 Two-Bucket KYC/DEX Routing UUPS Upgrade Sync (`13` allowlisted files)
 
 | Surface | Private Source Commit | Scope & Transformation |

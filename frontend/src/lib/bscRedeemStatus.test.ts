@@ -180,6 +180,34 @@ describe("delivery on BNB Chain", () => {
     const targetBlock = 135_123_456n;
     expect(await bscBlockAtOrBefore(concaveBsc, tsAt(targetBlock), 132_616_430n)).toBe(targetBlock);
   });
+  it("keeps Ethereum completion eth_getLogs windows at most 9,000 blocks wide and resumes cleanly across polls", async () => {
+    const c = setup(3);
+    const wideStart = ETH_HEAD - 250_000n;
+    const config = {...c.config, redeem: {...c.config.redeem, ethereumStartBlock: wideStart}};
+    const ethSpans: Array<readonly [bigint, bigint]> = [];
+    const origLogs = c.r.logs.bind(c.r);
+    const wrapped: RedeemStatusReader = {
+      ...c.r,
+      async logs(chain, at, topics, from, to) {
+        if (chain === "ethereum") ethSpans.push([from, to]);
+        return origLogs(chain, at, topics, from, to);
+      },
+    };
+    const completionBlock = wideStart + 225_000n;
+    c.logs.push(completion(completionBlock), received(BSC_HEAD - 50n));
+    const first = await readRedeemStatus(config, byGuid, wrapped);
+    expect(first.cursor.completionBlock).toBeUndefined();
+    expect(ethSpans).toHaveLength(24);
+    for (const [from, to] of ethSpans) {
+      expect(to - from + 1n).toBeLessThanOrEqual(9_000n);
+    }
+    expect(first.cursor.ethFrom).toBe(wideStart + 216_000n);
+    const second = await readRedeemStatus(config, {...byGuid, cursor: first.cursor}, wrapped);
+    expect(second.cursor.completionBlock).toBe(completionBlock);
+    for (const [from, to] of ethSpans) {
+      expect(to - from + 1n).toBeLessThanOrEqual(9_000n);
+    }
+  });
 });
 
 describe("wire format", () => {

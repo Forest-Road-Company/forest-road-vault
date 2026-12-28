@@ -38,7 +38,7 @@ const LIVE_MAINNET_INTEGRATIONS = {
   yieldNetworkVaultV5: "0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5",
   yieldNetworkVaultMathV5: "0x891cEabBba99068a56c4214E0aeD3499D60e49C1",
   ecvFrQqqProxy: "0x2d77c32144B60Dc816aD8630211a7ed0646F116a",
-  ecvFrQqqImpl: "0x3DFFa43e909f881210483b3afA8b65b6fC363647",
+  ecvFrQqqImpl: "0xcFECf12C9cF3213Adbda21bC6ab5eF3e78E15971",
   ecvFrQqqTarget: "0xa753A7395cAe905Cd615Da0B82A53E0560f250af",
   ecvFrQqqOracle: "0xAbFb5E27005aca5B1019A41cCBb7B4c0D1aBDd83",
   ecvFrQqqRouter: "0xCc23F11c55e3b6b45B06FC023bD2C9433C021C9C",
@@ -46,7 +46,7 @@ const LIVE_MAINNET_INTEGRATIONS = {
   ecvFrQqqUsdfrV4Adapter: "0xE743A393b475F4BC345b43D920517288FFEeB3b9",
   ecvFrQqqEscrow: "0x1583Fbd5687f7Ddf4A460175e28Edb48efCD214F",
   ecvFrSpyProxy: "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c",
-  ecvFrSpyImpl: "0x6737f66bf27782E31A05aecc09F670AD0641c82d",
+  ecvFrSpyImpl: "0xcFECf12C9cF3213Adbda21bC6ab5eF3e78E15971",
   ecvFrSpyTarget: "0x90A2a4c76b5D8c0bc892A69EA28Aa775a8f2dD48",
   ecvFrSpyOracle: "0x9b2785f2756E5c761379DD0D5039D49343D4d376",
   ecvFrSpyRouter: "0x09944140869f0b6a64Bc4e8936Fa5923D9FF05c6",
@@ -446,10 +446,11 @@ export default function AddressesPage() {
               <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
                 <span className="text-[13.5px] font-medium text-ink">Equity-Carry Vault: frQQQ (Nasdaq-100)</span>
                 <span className="text-[13px] leading-relaxed text-ink-muted">
-                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,715; permissionless Uniswap v4
-                  USDC → USDfr → sUSDfr deposit routing live 21 December 2026 with allowlistEnabled = false and
-                  PrimarySUSDfrMintRoute deactivated; upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr
-                  private-credit collateral on Morpho Blue with automated QQQx (Nasdaq-100) equity exposure. See the{" "}
+                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,715; upgraded to audited
+                  Option 3 two-bucket KYC/non-KYC routing via FRV-ECV-OPTION3-01 on 28 December 2026, block 26,728,640,
+                  with PrimarySUSDfrMintRoute active for KYC deposits, Uniswap v4 DEX-only routing enforced for non-KYC
+                  deposits, and upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr private-credit
+                  collateral on Morpho Blue with automated QQQx (Nasdaq-100) equity exposure. See the{" "}
                   <Link href="/docs/equity-carry" className="u-link text-ink">Equity-Carry Vault guide</Link>.
                 </span>
                 <span className="min-w-0 space-y-1">
@@ -474,10 +475,11 @@ export default function AddressesPage() {
               <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
                 <span className="text-[13.5px] font-medium text-ink">Equity-Carry Vault: frSPY (S&amp;P 500)</span>
                 <span className="text-[13px] leading-relaxed text-ink-muted">
-                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,729; permissionless Uniswap v4
-                  USDC → USDfr → sUSDfr deposit routing live 21 December 2026 with allowlistEnabled = false and
-                  PrimarySUSDfrMintRoute deactivated; upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr
-                  private-credit collateral on Morpho Blue with automated SPYx (S&amp;P 500) equity exposure. See the{" "}
+                  Open-access Ethereum ERC-7540 vault (deployed 20 December 2026, block 26,669,729; upgraded to audited
+                  Option 3 two-bucket KYC/non-KYC routing via FRV-ECV-OPTION3-01 on 28 December 2026, block 26,728,640,
+                  with PrimarySUSDfrMintRoute active for KYC deposits, Uniswap v4 DEX-only routing enforced for non-KYC
+                  deposits, and upgrade authority locked to 48h ForestRoadTimelock) pairing sUSDfr private-credit
+                  collateral on Morpho Blue with automated SPYx (S&amp;P 500) equity exposure. See the{" "}
                   <Link href="/docs/equity-carry" className="u-link text-ink">Equity-Carry Vault guide</Link>.
                 </span>
                 <span className="min-w-0 space-y-1">

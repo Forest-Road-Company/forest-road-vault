@@ -666,10 +666,11 @@ type FailureName = keyof typeof FAILURES;
 /**
  * The widest eth_getLogs block span the proxy forwards. The site's own reads are 9,000-block history
  * chunks, 1,000-block Morpho treasury chunks, and the redemption-queue watcher's catch-up from its
- * last poll, which a tab that slept for days can stretch; 100,000 blocks (about 14 days) covers all
- * of them. Tags are refused because "earliest" to "latest" has no bound at all.
+ * last poll; 10,000 blocks matches Alchemy PAYG's eth_getLogs block-range ceiling while covering
+ * ~33 hours of Ethereum mainnet history in one read. Tags are refused because "earliest" to
+ * "latest" has no bound at all.
  */
-export const RPC_PROXY_MAX_LOG_BLOCK_SPAN = 100_000n;
+export const RPC_PROXY_MAX_LOG_BLOCK_SPAN = 10_000n;
 
 const ENTRY_REFUSALS = {
   methodNotFound: {code: -32601, message: "Method not available through this proxy"},
@@ -684,7 +685,7 @@ const ENTRY_REFUSALS = {
   logsRange: {
     code: -32602,
     message:
-      "eth_getLogs through this proxy needs numeric fromBlock and toBlock at most 100,000 blocks apart, or a blockHash",
+      "eth_getLogs through this proxy needs numeric fromBlock and toBlock at most 10,000 blocks apart, or a blockHash",
   },
   logsTopics: {
     code: -32602,

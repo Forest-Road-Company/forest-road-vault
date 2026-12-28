@@ -9,7 +9,7 @@ import {rpcProxyEntryRefusal} from "@/lib/rpcProxy.server";
 /**
  * viem's real contract-event watcher, through Wagmi, against a stub node that applies the RPC proxy's
  * own per-entry rules. The node's tip jumps 200,000 blocks, as after a laptop slept for weeks, so the
- * watcher's catch-up eth_getLogs is wider than the proxy's 100,000-block limit and is refused.
+ * watcher's catch-up eth_getLogs is wider than the proxy's 10,000-block limit and is refused.
  */
 
 const QUEUE = "0x00000000000000000000000000000000000000a1";
@@ -91,8 +91,8 @@ describe("the queue watcher after a long sleep (review N1)", () => {
   it("restarts from the current block once its catch-up read is refused, and reads logs again", async () => {
     const node = stubNode("refusal");
     mount(node);
-    // The catch-up after the jump is refused: wider than 100,000 blocks.
-    await vi.waitFor(() => expect(logReads(node).some((call) => call.refused && call.span! > 100_000n)).toBe(true), {timeout: 3_000});
+    // The catch-up after the jump is refused: wider than 10,000 blocks.
+    await vi.waitFor(() => expect(logReads(node).some((call) => call.refused && call.span! > 10_000n)).toBe(true), {timeout: 3_000});
     // After the restart, the watcher reads narrow ranges from the new tip, and they are answered.
     await vi.waitFor(() => expect(logReads(node).some((call) => !call.refused)).toBe(true), {timeout: 3_000});
     const restarts = warnings().filter((line) => line.startsWith("test.queue_watcher_restart"));
