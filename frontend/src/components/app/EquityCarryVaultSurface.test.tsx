@@ -1146,4 +1146,1100 @@ describe("EquityCarryVaultSurface (Investor UX, Safety & Operator Controls)", ()
     expect(screen.getByText(/Exceeds remaining vault capacity \(cap \$25,000,000\.00\)/i)).toBeTruthy();
     expect(screen.getByRole("button", {name: /^Deposit USDC$/i})).toBeDisabled();
   });
+
+  it("renders the Instant Liquidity Pool, quotes live Instant Exit & Discount Buy, executes approve+swapExactIn, and surfaces circuit breakers", async () => {
+    const HOOK_ADDR: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+    const DISCOUNT_ROUTER: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+
+    const snapWithHook = {
+      ...makeApiSnapshot("50000000000"),
+      totalSupply: (1_100n * 10n ** 18n).toString(),
+      blockTimestamp: "1766957000",
+      userShareBalance: (500n * 10n ** 18n).toString(),
+      userShareDiscountAllowance: "0",
+      userUsdcBalance: "50000000000",
+      userUsdcDiscountAllowance: "0",
+      discountHook: {
+        hookAddress: HOOK_ADDR,
+        routerAddress: DISCOUNT_ROUTER,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000",
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "50000000000",
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "25000000000",
+        sharesAvailable: (200n * 10n ** 18n).toString(),
+      },
+    };
+
+    let quoteCircuitBroken = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        const parsed = new URL(url, "https://forestroadvault.com");
+        const side = parsed.searchParams.get("side");
+        const amountIn = parsed.searchParams.get("amountIn") ?? "0";
+        if (quoteCircuitBroken) {
+          return new Response(
+            JSON.stringify({
+              side,
+              amountIn,
+              executable: false,
+              amountOut: "0",
+              minAmountOutDefault: "0",
+              navPerShareWad: null,
+              impliedPriceWad: null,
+              errorCode: "DiscountHook_PrimaryFeedStale",
+              reason: "Chainlink 24/5 equity feed is currently closed or updating; instant swaps resume once live pricing updates.",
+              blockTimestamp: "1766957000",
+              quotedAtIso: "2026-12-28T21:30:00.000Z",
+            }),
+            {status: 200},
+          );
+        }
+        if (side === "sell") {
+          return new Response(
+            JSON.stringify({
+              side: "sell",
+              amountIn,
+              executable: true,
+              amountOut: "94717571",
+              minAmountOutDefault: "94243983",
+              navPerShareWad: "997027063000000000",
+              impliedPriceWad: "947175710000000000",
+              errorCode: null,
+              reason: null,
+              blockTimestamp: "1766957000",
+              quotedAtIso: "2026-12-28T21:30:00.000Z",
+            }),
+            {status: 200},
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            side: "buy",
+            amountIn,
+            executable: true,
+            amountOut: (101_522_842_639_593_908_629n).toString(),
+            minAmountOutDefault: (101_015_228_426_395_939_086n).toString(),
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "985000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957000",
+            quotedAtIso: "2026-12-28T21:30:00.000Z",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify(snapWithHook), {status: 200});
+    }) as typeof fetch;
+
+    mocks.writeContract.mockResolvedValue(ORIG_HASH);
+    mocks.waitForTransactionReceipt.mockResolvedValue({status: "success", transactionHash: ORIG_HASH});
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+
+    // Panel renders live USDC buffer & dynamic pricing rules
+    const panel = await screen.findByTestId("ecv-discount-hook-panel");
+    expect(panel.textContent).toContain("$25,000.00");
+    expect(panel.textContent).toContain("0.950x NAV");
+    expect(panel.textContent).toContain("0.985x NAV");
+
+    // Enter 100 frQQQ to Instant Exit -> debounced quote renders $94.72 USDC & approves + executes swapExactIn
+    const amountInput = screen.getByTestId("ecv-discount-amount-input");
+    fireEvent.change(amountInput, {target: {value: "100"}});
+
+    const quoteOut = await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    expect(quoteOut.textContent).toContain("$94.72 USDC");
+
+    const swapBtn = screen.getByTestId("ecv-discount-swap-btn");
+    expect(swapBtn.textContent).toMatch(/Approve & Instant Exit frQQQ/i);
+    expect(swapBtn).not.toBeDisabled();
+    fireEvent.click(swapBtn);
+
+    await waitFor(() => expect(mocks.writeContract).toHaveBeenCalledTimes(2));
+    // Call 1: frQQQ.approve(discountRouter, 100e18)
+    expect(mocks.writeContract.mock.calls[0]?.[0]).toMatchObject({
+      address: VAULT_ADDR,
+      functionName: "approve",
+      args: [DISCOUNT_ROUTER, 100n * 10n ** 18n],
+    });
+    // Call 2: discountRouter.swapExactIn(hook, true, 100e18, 94_243_983, account, deadline)
+    expect(mocks.simulateContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: DISCOUNT_ROUTER,
+        functionName: "swapExactIn",
+      }),
+    );
+    const swapCall = mocks.writeContract.mock.calls[1]?.[0] as {
+      address: Address;
+      functionName: string;
+      args: [Address, boolean, bigint, bigint, Address, bigint];
+    };
+    expect(swapCall.address).toBe(DISCOUNT_ROUTER);
+    expect(swapCall.functionName).toBe("swapExactIn");
+    expect(swapCall.args[0]).toBe(HOOK_ADDR);
+    expect(swapCall.args[1]).toBe(true);
+    expect(swapCall.args[2]).toBe(100n * 10n ** 18n);
+    expect(swapCall.args[3]).toBe(94_243_983n);
+    expect(swapCall.args[4]).toBe(ACCOUNT_A);
+    expect(swapCall.args[5]).toBeGreaterThan(1_766_957_000n);
+
+    // Switch to Discount Buy, simulate circuit-breaker revert -> button disabled and reason shown
+    quoteCircuitBroken = true;
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+    const quoteBox = await screen.findByTestId("ecv-discount-quote-box", {}, {timeout: 3000});
+    await waitFor(() => expect(quoteBox.textContent).toMatch(/Chainlink 24\/5 equity feed/i));
+    expect(screen.getByTestId("ecv-discount-swap-btn")).toBeDisabled();
+  });
+
+  it("shows Unfunded status and disables swap CTA when pool has zero USDC and zero share inventory", async () => {
+    const unfundedSnap = {
+      ...makeApiSnapshot("50000000000"),
+      symbol: "frSPY",
+      discountHook: {
+        hookAddress: "0x95151bCc474A2d6E07e5864f71843a001F1ae888" as Address,
+        routerAddress: "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae" as Address,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000",
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "50000000000",
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "0",
+        sharesAvailable: "0",
+      },
+    };
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify(unfundedSnap), {status: 200})) as typeof fetch;
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_FRSPY_ADDR} />);
+    const panel = await screen.findByTestId("ecv-discount-hook-panel");
+    expect(panel.textContent).toContain("Unfunded");
+    const btn = screen.getByTestId("ecv-discount-swap-btn");
+    expect(btn.textContent).toMatch(/Pool Unfunded/i);
+    expect(btn).toBeDisabled();
+  });
+
+  it("merges fresh discount-quote pool telemetry to unblock zero-inventory Discount Buy (H-1), prevents stale post-swap quotes (H-2), and guards approve-to-swap TOCTOU & sanctioned wallets (H-3)", async () => {
+    const HOOK_ADDR: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+    const DISCOUNT_ROUTER: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+
+    // Start like live mainnet today: $25,000 USDC buffer, 0 sharesAvailable
+    const initialSnap = {
+      ...makeApiSnapshot("50000000000"),
+      totalSupply: (1_100n * 10n ** 18n).toString(),
+      blockTimestamp: "1766957000",
+      userShareBalance: (500n * 10n ** 18n).toString(),
+      userShareDiscountAllowance: "0",
+      userUsdcBalance: "50000000000",
+      userUsdcDiscountAllowance: "0",
+      userJurisdictionBlocked: false,
+      discountHook: {
+        hookAddress: HOOK_ADDR,
+        routerAddress: DISCOUNT_ROUTER,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000",
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "50000000000",
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "25000000000",
+        sharesAvailable: "0",
+      },
+    };
+
+    let quoteCallCount = 0;
+    let postApproveDrop = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        quoteCallCount += 1;
+        const parsed = new URL(url, "https://forestroadvault.com");
+        const side = parsed.searchParams.get("side");
+        const amountIn = parsed.searchParams.get("amountIn") ?? "0";
+        if (postApproveDrop) {
+          // Simulates >0.50% adverse price move during approval confirmation (H-3)
+          return new Response(
+            JSON.stringify({
+              side,
+              amountIn,
+              executable: true,
+              amountOut: (99n * 10n ** 18n).toString(),
+              minAmountOutDefault: (98_505_000_000_000_000_000n).toString(),
+              navPerShareWad: "1020000000000000000",
+              impliedPriceWad: "1010101010101010101",
+              errorCode: null,
+              reason: null,
+              blockTimestamp: "1766957040",
+              quotedAtIso: "2026-12-28T21:30:40.000Z",
+              authorized: true,
+              paused: false,
+              resaleEnabled: true,
+              sellDiscountBps: 500,
+              resaleSpreadBps: -150,
+              usdcAvailable: "24800000000",
+              sharesAvailable: (200n * 10n ** 18n).toString(),
+              remainingDailyOutflowUsdc: "49800000000",
+              maxSingleSwapUsdc: "50000000000",
+            }),
+            {status: 200},
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            side,
+            amountIn,
+            executable: true,
+            amountOut: (101_522_842_639_593_908_629n).toString(),
+            minAmountOutDefault: (101_015_228_426_395_939_086n).toString(),
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "985000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957020",
+            quotedAtIso: "2026-12-28T21:30:20.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "24800000000",
+            sharesAvailable: (200n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "49800000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify(initialSnap), {status: 200});
+    }) as typeof fetch;
+
+    let resolveApprove!: (hash: Hex) => void;
+    mocks.writeContract.mockImplementation(
+      () =>
+        new Promise<Hex>((resolve) => {
+          resolveApprove = resolve;
+        }),
+    );
+    mocks.waitForTransactionReceipt.mockResolvedValue({status: "success", transactionHash: ORIG_HASH});
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    expect(screen.getByTestId("ecv-discount-shares-available").textContent).toContain("0 frQQQ");
+
+    // H-1: Switch to Discount Buy (initially 0 inventory); entering 100 USDC fetches fresh quote with 200 sharesAvailable
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    expect(screen.getByTestId("ecv-discount-swap-btn")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    expect(screen.getByTestId("ecv-discount-shares-available").textContent).toContain("200 frQQQ");
+    expect(screen.getByTestId("ecv-discount-swap-btn")).not.toBeDisabled();
+
+    // H-3: Start Approve & Buy -> controls MUST disable during in-flight approval, and post-approval adverse price move aborts cleanly before swapExactIn!
+    postApproveDrop = true;
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-mode-sell")).toBeDisabled());
+    expect(screen.getByTestId("ecv-discount-amount-input")).toBeDisabled();
+
+    await act(async () => {
+      resolveApprove(ORIG_HASH);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    await screen.findByText(/moved outside your 0\.50% slippage protection/i);
+    // Only approve was sent; swapExactIn was aborted cleanly without loosening slippage!
+    expect(mocks.writeContract).toHaveBeenCalledTimes(1);
+    expect(quoteCallCount).toBe(2);
+
+    // H-2: Toggling Sell -> Buy and re-entering "100" triggers a fresh quote instead of reusing stale cached quote
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-sell"));
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+    expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toMatch(/Quoting On-Chain/i);
+    await waitFor(() => expect(quoteCallCount).toBe(3), {timeout: 3000});
+
+    // H-3: Sanctioned wallet blocked prior to approve
+    cleanup();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({...initialSnap, userJurisdictionBlocked: true}), {status: 200}),
+    ) as typeof fetch;
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    const restrictedBtn = screen.getByTestId("ecv-discount-swap-btn");
+    expect(restrictedBtn.textContent).toMatch(/Wallet Restricted/i);
+    expect(restrictedBtn).toBeDisabled();
+  });
+
+  it("enforces allowlist & depositsPaused Buy gates, recovers from post-approval re-quote failure & invalid-input round-trips, rejects stale telemetry, surfaces local status, and caps MAX to pool liquidity", async () => {
+    const HOOK_ADDR: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+    const DISCOUNT_ROUTER: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+
+    const baseSnap = {
+      ...makeApiSnapshot("50000000000"),
+      totalSupply: (50_000n * 10n ** 18n).toString(),
+      navPerShareWad: (10n ** 18n).toString(),
+      blockTimestamp: "1766957100",
+      allowlistEnabled: true,
+      userAllowlisted: false,
+      depositsPaused: false,
+      userShareBalance: (50_000n * 10n ** 18n).toString(),
+      userShareDiscountAllowance: "0",
+      userUsdcBalance: "50000000000",
+      userUsdcDiscountAllowance: "0",
+      discountHook: {
+        hookAddress: HOOK_ADDR,
+        routerAddress: DISCOUNT_ROUTER,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000",
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "10000000000", // $10,000 remaining daily cap < $25,000 USDC buffer
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "25000000000",
+        sharesAvailable: (500n * 10n ** 18n).toString(),
+      },
+    };
+
+    const quoteUrls: string[] = [];
+    let nextQuoteShouldFail = false;
+    let quoteBlockTs = "1766957050"; // Stale (< 1766957100) initially to test monotonic guard (M-10)
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        quoteUrls.push(url);
+        if (nextQuoteShouldFail) {
+          nextQuoteShouldFail = false;
+          return new Response(JSON.stringify({error: "quote_failed"}), {status: 502});
+        }
+        const parsed = new URL(url, "https://forestroadvault.com");
+        const side = parsed.searchParams.get("side") ?? "sell";
+        const amountIn = parsed.searchParams.get("amountIn") ?? "0";
+        return new Response(
+          JSON.stringify({
+            side,
+            amountIn,
+            executable: true,
+            amountOut: side === "sell" ? "95000000" : (101_522_842_639_593_908_629n).toString(),
+            minAmountOutDefault: side === "sell" ? "94525000" : (101_015_228_426_395_939_086n).toString(),
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: side === "sell" ? "950000000000000000" : "985000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: quoteBlockTs,
+            quotedAtIso: "2026-12-28T21:35:00.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            // Would drop usdcAvailable to $1,000 if stale blockTimestamp were wrongly accepted
+            usdcAvailable: "1000000000",
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "1000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify(baseSnap), {status: 200});
+    }) as typeof fetch;
+
+    mocks.writeContract.mockResolvedValue(ORIG_HASH);
+    mocks.waitForTransactionReceipt.mockResolvedValue({status: "success", transactionHash: ORIG_HASH});
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+
+    // 1. Withdraw quick-link reports min(usdcAvailable, remainingDailyOutflowUsdc) = $10,000.00 (not $25,000.00)
+    expect(screen.getByText(/Use the Instant Liquidity Pool below/i).parentElement?.textContent).toContain("$10,000.00");
+
+    // 2. High #3: Non-allowlisted user blocked on Discount Buy prior to approve, while Instant Exit stays allowed
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toMatch(/Wallet Not Allowlisted/i);
+    expect(screen.getByTestId("ecv-discount-swap-btn")).toBeDisabled();
+    expect(screen.getByText(/restricts new share acquisitions to allowlisted wallets/i)).toBeTruthy();
+
+    // 3. Clicking Withdraw quick-link switches mode back to Instant Exit ("sell")
+    fireEvent.click(screen.getByText(/Use the Instant Liquidity Pool below/i));
+    expect(screen.getByTestId("ecv-discount-mode-sell").getAttribute("aria-pressed")).toBe("true");
+
+    // 4. Smart pool-capped MAX caps 50,000 frQQQ down to ~$10,500 shares for $10k remaining daily cap and quotes immediately
+    fireEvent.click(screen.getByLabelText(/Max shares instant exit/i));
+    const maxInputVal = Number((screen.getByTestId("ecv-discount-amount-input") as HTMLInputElement).value);
+    expect(maxInputVal).toBeGreaterThan(10_000);
+    expect(maxInputVal).toBeLessThan(11_000);
+    expect(screen.getByText(/Capped to estimated pool USDC buffer/i)).toBeTruthy();
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    // Medium #10: Stale quote (blockTimestamp 1766957050 < 1766957100) MUST NOT overwrite $25,000.00 buffer to $1,000.00!
+    expect(screen.getByTestId("ecv-discount-usdc-available").textContent).toContain("$25,000.00");
+
+    // 5. Medium #8: Invalid-to-valid input round-trip ("100" -> "100a" -> "100") never flashes stale quote & re-quotes
+    quoteBlockTs = "1766957120";
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+    await waitFor(() => expect(quoteUrls.length).toBe(2), {timeout: 3000});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100a"}});
+    expect(screen.queryByTestId("ecv-discount-quote-box")).toBeNull();
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+    expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toMatch(/Quoting On-Chain/i);
+    await waitFor(() => expect(quoteUrls.length).toBe(3), {timeout: 3000});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+
+    // 6. High #4: Post-approval re-quote failure clears cache & triggers immediate ?fresh=1 retry
+    nextQuoteShouldFail = true;
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await waitFor(() => expect(mocks.writeContract).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(quoteUrls.some((u) => u.includes("fresh=1"))).toBe(true), {timeout: 3000});
+    expect(screen.getByTestId("ecv-discount-local-status").textContent).toMatch(/Refreshing quote/i);
+    // Auto-triggered fresh re-quote succeeds so user can retry cleanly without stale cache
+    await waitFor(() => expect(quoteUrls.filter((u) => u.includes("fresh=1")).length).toBeGreaterThanOrEqual(2), {
+      timeout: 3000,
+    });
+
+    // 7. Medium #9: Swap simulation revert shows inline local status inside panel and refreshes quote
+    const freshCountBeforeRevert = quoteUrls.filter((u) => u.includes("fresh=1")).length;
+    mocks.simulateContract.mockRejectedValueOnce(new Error("Simulated swap revert"));
+    // Refresh snapshot with sufficient allowance so swap goes straight to simulateContract
+    baseSnap.userShareDiscountAllowance = (50_000n * 10n ** 18n).toString();
+    cleanup();
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "100"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    const localErr = await screen.findByTestId("ecv-discount-local-status", {}, {timeout: 3000});
+    expect(localErr.textContent).toMatch(/Simulated swap revert/i);
+    await waitFor(() => expect(quoteUrls.filter((u) => u.includes("fresh=1")).length).toBeGreaterThan(freshCountBeforeRevert), {
+      timeout: 3000,
+    });
+
+    // 8. Medium #11: depositsPaused blocks Discount Buy and skips unnecessary discount-quote RPC calls
+    cleanup();
+    const callsBeforePaused = quoteUrls.length;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) quoteUrls.push(url);
+      return new Response(
+        JSON.stringify({...baseSnap, allowlistEnabled: false, depositsPaused: true}),
+        {status: 200},
+      );
+    }) as typeof fetch;
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toMatch(/Discount Buys Paused/i);
+    expect(screen.getByTestId("ecv-discount-swap-btn")).toBeDisabled();
+    expect(screen.getByTestId("ecv-discount-amount-input")).toBeDisabled();
+    expect(quoteUrls.length).toBe(callsBeforePaused);
+  });
+
+  it("guards unmount during post-approval refresh, floors small minOut, hides Withdraw quick-link during unwind/dust, avoids ?fresh=1 on wallet reject, and uncapped Buy MAX ignores maxSingleSwapUsdc", async () => {
+    const HOOK_ADDR: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+    const DISCOUNT_ROUTER: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+
+    const makeHookSnap = (overrides?: Record<string, unknown>) => ({
+      ...makeApiSnapshot("50000000000"),
+      totalSupply: (100_000n * 10n ** 18n).toString(),
+      navPerShareWad: (10n ** 18n).toString(),
+      blockTimestamp: "1766957100",
+      redeemStatus: 0,
+      creditHealthy: true,
+      cowOrderActive: false,
+      cowPendingCleanup: false,
+      allowlistEnabled: false,
+      userAllowlisted: true,
+      depositsPaused: false,
+      userShareBalance: (100n * 10n ** 18n).toString(),
+      userShareDiscountAllowance: "0",
+      userUsdcBalance: "80000000000", // $80,000 USDC
+      userUsdcDiscountAllowance: "80000000000",
+      discountHook: {
+        hookAddress: HOOK_ADDR,
+        routerAddress: DISCOUNT_ROUTER,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000", // $50,000 cap applies to Exit ONLY, not Buy
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "50000000000",
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "25000000000",
+        sharesAvailable: (70_000n * 10n ** 18n).toString(), // ~$68,950 worth > $50,000 maxSingleSwapUsdc
+      },
+      ...overrides,
+    });
+
+    // 1. Medium #4: If post-approval refresh() returns discountHook: null (unmounting panel), handleDiscountSwap MUST NOT re-quote or call swapExactIn
+    let stateFetchCount = 0;
+    let freshQuoteCalls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        if (url.includes("fresh=1")) freshQuoteCalls += 1;
+        return new Response(
+          JSON.stringify({
+            side: "sell",
+            amountIn: (10n * 10n ** 18n).toString(),
+            executable: true,
+            amountOut: "5010", // $0.00501 -> displays $0.0050 est and $0.0049 floored min (Low #9)
+            minAmountOutDefault: "4984",
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "950000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957110",
+            quotedAtIso: "2026-12-28T21:35:10.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (70_000n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      stateFetchCount += 1;
+      // 1st state load returns hook; 2nd (post-approval refresh) returns discountHook: null to unmount panel
+      return new Response(JSON.stringify(makeHookSnap(stateFetchCount >= 2 ? {discountHook: null} : {})), {status: 200});
+    }) as typeof fetch;
+
+    mocks.writeContract.mockResolvedValue(ORIG_HASH);
+    mocks.waitForTransactionReceipt.mockResolvedValue({status: "success", transactionHash: ORIG_HASH});
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    const panel = await screen.findByTestId("ecv-discount-hook-panel");
+    // Low #10: footnote includes both mgmt and above-HWM perf fee haircuts
+    expect(panel.textContent).toContain("0.15% mgmt + 5.00% above-HWM perf");
+
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    const quoteBox = await screen.findByTestId("ecv-discount-quote-box", {}, {timeout: 3000});
+    await waitFor(() => expect(quoteBox.textContent).toContain("$0.0050 USDC"));
+    // Low #9: Minimum Received floors cleanly to $0.0049 USDC (never <$0.01 or rounded up to $0.0050)
+    expect(quoteBox.textContent).toContain("$0.0049 USDC");
+
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await waitFor(() => expect(screen.queryByTestId("ecv-discount-hook-panel")).toBeNull());
+    // Wait a tick to ensure no orphaned post-unmount swapExactIn or simulateContract fired
+    // (parallel post-approval quote is aborted cleanly as soon as refresh returns discountHook: null)
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mocks.writeContract).toHaveBeenCalledTimes(1); // approve only, ZERO orphaned swapExactIn!
+    expect(mocks.simulateContract).not.toHaveBeenCalled();
+
+    // 2. Low #7 (Buy MAX ignores maxSingleSwapUsdc), Low #6 (Withdraw quick-link clears Buy localStatus), Opt #3 (wallet reject skips ?fresh=1)
+    cleanup();
+    freshQuoteCalls = 0;
+    const stableSnap = makeHookSnap();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        if (url.includes("fresh=1")) freshQuoteCalls += 1;
+        const parsed = new URL(url, "https://forestroadvault.com");
+        return new Response(
+          JSON.stringify({
+            side: parsed.searchParams.get("side") ?? "buy",
+            amountIn: parsed.searchParams.get("amountIn") ?? "0",
+            executable: true,
+            amountOut: (68_000n * 10n ** 18n).toString(),
+            minAmountOutDefault: (67_660n * 10n ** 18n).toString(),
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "985000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957120",
+            quotedAtIso: "2026-12-28T21:35:20.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (70_000n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify(stableSnap), {status: 200});
+    }) as typeof fetch;
+
+    mocks.writeContract.mockReset().mockRejectedValueOnce(new Error("User rejected the request."));
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    fireEvent.click(screen.getByLabelText(/Max USDC discount buy/i));
+    const buyMaxVal = Number((screen.getByTestId("ecv-discount-amount-input") as HTMLInputElement).value);
+    // Low #7: 70,000 shares * $0.985 * 0.9975 ≈ $68,777 > $50,000 maxSingleSwapUsdc!
+    expect(buyMaxVal).toBeGreaterThan(68_000);
+    expect(buyMaxVal).toBeLessThan(69_500);
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+
+    // Opt #3: User clicking Reject in wallet shows local error WITHOUT wasting a ?fresh=1 RPC call
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    const rejNotice = await screen.findByTestId("ecv-discount-local-status", {}, {timeout: 3000});
+    expect(rejNotice.textContent).toMatch(/Request cancelled in your wallet/i);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(freshQuoteCalls).toBe(0);
+
+    // Low #6: Clicking Withdraw quick-link switches Buy -> Sell AND clears stale Buy localStatus
+    fireEvent.click(screen.getByText(/Use the Instant Liquidity Pool below/i));
+    expect(screen.getByTestId("ecv-discount-mode-sell").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("ecv-discount-local-status")).toBeNull();
+
+    // 3. Low #8 & FE-E2: Withdraw quick-link hides during quarterly unwind, navUnavailable, or cowOrderStatus="unknown"
+    cleanup();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(makeHookSnap({redeemStatus: 1})), {status: 200}),
+    ) as typeof fetch;
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    expect(screen.queryByText(/Use the Instant Liquidity Pool below/i)).toBeNull();
+
+    cleanup();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(makeHookSnap({navUnavailable: true, activeNavUsdc: null, navPerShareWad: null})), {
+        status: 200,
+      }),
+    ) as typeof fetch;
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    expect(screen.queryByText(/Use the Instant Liquidity Pool below/i)).toBeNull();
+
+    cleanup();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify(makeHookSnap({cowOrderStatus: "unknown"})), {status: 200}),
+    ) as typeof fetch;
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    expect(screen.queryByText(/Use the Instant Liquidity Pool below/i)).toBeNull();
+  });
+
+  it("enforces R3 FE fixes: stale quote re-quotes before approve (FE-M2), post-reject floor consistency (FE-M1), floored Buy minOut (FE-L1), sub-cent dust consistency (FE-L2), and non-discount Buy copy (FE-L3)", async () => {
+    const HOOK_ADDR: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+    const DISCOUNT_ROUTER: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+
+    const makeR3Snap = (hookOverrides?: Record<string, unknown>, snapOverrides?: Record<string, unknown>) => ({
+      ...makeApiSnapshot("50000000000"),
+      totalSupply: (100_000n * 10n ** 18n).toString(),
+      navPerShareWad: (10n ** 18n).toString(),
+      blockTimestamp: "1766957100",
+      userShareBalance: (100n * 10n ** 18n).toString(),
+      userShareDiscountAllowance: "0",
+      userUsdcBalance: "50000000000",
+      userUsdcDiscountAllowance: "50000000000",
+      discountHook: {
+        hookAddress: HOOK_ADDR,
+        routerAddress: DISCOUNT_ROUTER,
+        authorized: true,
+        sellDiscountBps: 500,
+        resaleSpreadBps: -150,
+        resaleEnabled: true,
+        paused: false,
+        maxPrimaryFeedAge: "90000",
+        mgmtFeeHaircutBps: 15,
+        vaultPerfFeeBps: 500,
+        dailyUsdcOutflowCap: "50000000000",
+        maxSingleSwapUsdc: "50000000000",
+        currentWindowOutflowUsdc: "0",
+        remainingDailyOutflowUsdc: "50000000000",
+        totalUsdcOutflowLifetime: "0",
+        totalUsdcResaleInflowLifetime: "0",
+        usdcAvailable: "25000000000",
+        sharesAvailable: (500n * 10n ** 18n).toString(),
+        ...hookOverrides,
+      },
+      ...snapOverrides,
+    });
+
+    // 1. FE-M2: When displayed quote is >60s stale and needsApproval=true, re-quoting BEFORE approve aborts with ZERO gas spent
+    let nowMs = 1_767_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    let requoteBroken = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        if (requoteBroken) {
+          return new Response(
+            JSON.stringify({
+              side: "sell",
+              amountIn: (10n * 10n ** 18n).toString(),
+              executable: false,
+              amountOut: "0",
+              minAmountOutDefault: "0",
+              navPerShareWad: null,
+              impliedPriceWad: null,
+              errorCode: "DiscountHook_Paused",
+              reason: "Instant Liquidity Pool is currently paused.",
+              blockTimestamp: "1766957160",
+              quotedAtIso: "2026-12-28T21:36:00.000Z",
+              authorized: true,
+              paused: true,
+              resaleEnabled: true,
+              sellDiscountBps: 500,
+              resaleSpreadBps: -150,
+              usdcAvailable: "25000000000",
+              sharesAvailable: (500n * 10n ** 18n).toString(),
+              remainingDailyOutflowUsdc: "50000000000",
+              maxSingleSwapUsdc: "50000000000",
+            }),
+            {status: 200},
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            side: "sell",
+            amountIn: (10n * 10n ** 18n).toString(),
+            executable: true,
+            amountOut: "100000000", // $100.00
+            minAmountOutDefault: "99500000", // $99.50
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "950000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957110",
+            quotedAtIso: "2026-12-28T21:35:10.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify(makeR3Snap()), {status: 200});
+    }) as typeof fetch;
+
+    mocks.writeContract.mockReset().mockResolvedValue(ORIG_HASH);
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+
+    // Advance clock >60s so quote is stale, then mark pool paused -> clicking Approve & Exit MUST NOT call approve!
+    nowMs += 65_000;
+    requoteBroken = true;
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await screen.findByText(/Instant Liquidity Pool is currently paused/i);
+    expect(mocks.writeContract).not.toHaveBeenCalled();
+
+    // 2. FE-M1: Stale-quote minor drift ($100 -> $99.60) + wallet Reject restores exact 0.50% floor ($99.10) matching retry minAmountOut 1:1
+    cleanup();
+    let quoteStep = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        quoteStep += 1;
+        const out = quoteStep === 1 ? "100000000" : "99600000"; // $100.00 -> $99.60 (-40 bps, within 50 bps)
+        const minOut = quoteStep === 1 ? "99500000" : "99102000";
+        return new Response(
+          JSON.stringify({
+            side: "sell",
+            amountIn: (10n * 10n ** 18n).toString(),
+            executable: true,
+            amountOut: out,
+            minAmountOutDefault: minOut,
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "950000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: String(1766957110 + quoteStep * 12),
+            quotedAtIso: "2026-12-28T21:35:10.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(
+        JSON.stringify(makeR3Snap({}, {userShareDiscountAllowance: (100n * 10n ** 18n).toString()})),
+        {status: 200},
+      );
+    }) as typeof fetch;
+
+    mocks.writeContract
+      .mockReset()
+      .mockRejectedValueOnce(new Error("User rejected the request."))
+      .mockResolvedValueOnce(ORIG_HASH);
+    mocks.waitForTransactionReceipt.mockResolvedValue({status: "success", transactionHash: ORIG_HASH});
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+
+    // Make quote stale -> click Swap -> fresh quote is $99.60, wallet rejects -> UI must show $99.10 (NOT $99.50)
+    nowMs += 65_000;
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await screen.findByTestId("ecv-discount-local-status", {}, {timeout: 3000});
+    expect(screen.getByTestId("ecv-discount-quote-box").textContent).toContain("$99.10 USDC");
+    // Retry click within 60s sends exact 99_102_000n matching displayed $99.10 USDC
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await waitFor(() => expect(mocks.writeContract).toHaveBeenCalledTimes(2));
+    const retryCall = mocks.writeContract.mock.calls[1]?.[0] as {args: [Address, boolean, bigint, bigint, Address, bigint]};
+    expect(retryCall.args[3]).toBe(99_102_000n);
+    nowSpy.mockRestore();
+
+    // 3. FE-L1 (floored Buy shares minOut), FE-L2 (sub-cent dust telemetry consistency), FE-L3 (resaleSpreadBps >= 0 Instant Buy copy)
+    cleanup();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        return new Response(
+          JSON.stringify({
+            side: "buy",
+            amountIn: "10000000",
+            executable: true,
+            amountOut: "10101775387024269515", // 10.101775...
+            minAmountOutDefault: "10051266510089148167", // 10.051266... -> MUST floor to 10.0512 (NOT 10.0513!)
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "1000000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957120",
+            quotedAtIso: "2026-12-28T21:35:20.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: 0, // Par NAV (>= 0) -> must display "Instant Buy", NOT "Discount Buy"
+            usdcAvailable: "1000", // $0.001 dust -> must show "<$0.01" in BOTH pill and buffer card
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "1000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(
+        JSON.stringify(
+          makeR3Snap({
+            resaleSpreadBps: 0,
+            usdcAvailable: "1000",
+            remainingDailyOutflowUsdc: "1000",
+          }),
+        ),
+        {status: 200},
+      );
+    }) as typeof fetch;
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    const r3Panel = await screen.findByTestId("ecv-discount-hook-panel");
+    // FE-L2: sub-cent dust shows <$0.01 consistently in both pill and telemetry strip
+    expect(screen.getByTestId("ecv-discount-usdc-available").textContent).toContain("<$0.01");
+    // FE-L3: par NAV uses "Instant Buy", not "Discount Buy"
+    expect(screen.getByTestId("ecv-discount-mode-buy").textContent).toContain("Instant Buy");
+    expect(r3Panel.textContent).not.toContain("Discount Buy Inventory");
+
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    const buyQuoteBox = screen.getByTestId("ecv-discount-quote-box");
+    // FE-L1: 10.051266... floors strictly downward to 10.0512 (never rounds up to 10.0513)
+    expect(buyQuoteBox.textContent).toContain("10.0512 frQQQ");
+    expect(buyQuoteBox.textContent).not.toContain("10.0513 frQQQ");
+    expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toContain("Buy frQQQ from Pool");
+
+    // 4. FE-M3: structurallyHalted toggling false -> true -> false clears pre-halt quote & immediately reloads ?fresh=1
+    cleanup();
+    let haltPaused = false;
+    let haltFreshCalls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        if (url.includes("fresh=1")) haltFreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            side: "sell",
+            amountIn: (10n * 10n ** 18n).toString(),
+            executable: true,
+            amountOut: haltFreshCalls > 0 ? "96000000" : "95000000",
+            minAmountOutDefault: haltFreshCalls > 0 ? "95520000" : "94525000",
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "950000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: String(1766957120 + haltFreshCalls * 12),
+            quotedAtIso: "2026-12-28T21:35:20.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(
+        JSON.stringify(
+          makeR3Snap(
+            {paused: haltPaused},
+            {blockTimestamp: haltPaused ? "1766957130" : "1766957140"},
+          ),
+        ),
+        {status: 200},
+      );
+    }) as typeof fetch;
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    expect(screen.getByTestId("ecv-discount-quote-out").textContent).toContain("$95.00");
+
+    // Open Vault Details to access the Refresh On-Chain State button
+    fireEvent.click(screen.getByRole("button", {name: /Vault details, live risk parameters/i}));
+
+    // Refresh into paused state (structurallyHalted = true)
+    haltPaused = true;
+    fireEvent.click(screen.getByRole("button", {name: /Refresh On-Chain State/i}));
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-swap-btn").textContent).toMatch(/Instant Pool Paused/i));
+
+    // Refresh back to unpaused (structurallyHalted = false) -> MUST trigger fresh quote ($96.00), never resurrect $95.00
+    haltPaused = false;
+    fireEvent.click(screen.getByRole("button", {name: /Refresh On-Chain State/i}));
+    await waitFor(() => expect(haltFreshCalls).toBeGreaterThanOrEqual(1), {timeout: 3000});
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-quote-out").textContent).toContain("$96.00"));
+
+    // 5. FE-E1: Pending Discount Buy retains busy label & aria-busy across vault tab round-trip (frQQQ -> frSPY -> frQQQ)
+    cleanup();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/equity-carry/discount-quote")) {
+        return new Response(
+          JSON.stringify({
+            side: "buy",
+            amountIn: "10000000",
+            executable: true,
+            amountOut: (10n * 10n ** 18n).toString(),
+            minAmountOutDefault: (9_950_000_000_000_000_000n).toString(),
+            navPerShareWad: "1000000000000000000",
+            impliedPriceWad: "985000000000000000",
+            errorCode: null,
+            reason: null,
+            blockTimestamp: "1766957120",
+            quotedAtIso: "2026-12-28T21:35:20.000Z",
+            authorized: true,
+            paused: false,
+            resaleEnabled: true,
+            sellDiscountBps: 500,
+            resaleSpreadBps: -150,
+            usdcAvailable: "25000000000",
+            sharesAvailable: (500n * 10n ** 18n).toString(),
+            remainingDailyOutflowUsdc: "50000000000",
+            maxSingleSwapUsdc: "50000000000",
+          }),
+          {status: 200},
+        );
+      }
+      const isFrspy = url.toLowerCase().includes(VAULT_FRSPY_ADDR.toLowerCase());
+      return new Response(
+        JSON.stringify(
+          makeR3Snap(
+            {},
+            {
+              vaultAddress: isFrspy ? VAULT_FRSPY_ADDR : VAULT_ADDR,
+              symbol: isFrspy ? "frSPY" : "frQQQ",
+            },
+          ),
+        ),
+        {status: 200},
+      );
+    }) as typeof fetch;
+
+    let resolvePendingBuy!: (hash: Hex) => void;
+    mocks.writeContract.mockReset().mockImplementation(
+      () =>
+        new Promise<Hex>((resolve) => {
+          resolvePendingBuy = resolve;
+        }),
+    );
+
+    render(<EquityCarryVaultSurface vaultAddress={VAULT_ADDR} vaults={BOTH_VAULTS} />);
+    await screen.findByTestId("ecv-discount-hook-panel");
+    fireEvent.click(screen.getByTestId("ecv-discount-mode-buy"));
+    fireEvent.change(screen.getByTestId("ecv-discount-amount-input"), {target: {value: "10"}});
+    await screen.findByTestId("ecv-discount-quote-out", {}, {timeout: 3000});
+    fireEvent.click(screen.getByTestId("ecv-discount-swap-btn"));
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-swap-btn").getAttribute("aria-busy")).toBe("true"));
+
+    // Switch tab frQQQ -> frSPY -> frQQQ while Buy tx is still in-flight (panel remounts with default side="sell")
+    fireEvent.click(screen.getByRole("tab", {name: /frSPY/i}));
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-mode-sell").textContent).toContain("frSPY"));
+    fireEvent.click(screen.getByRole("tab", {name: /frQQQ/i}));
+    await waitFor(() => expect(screen.getByTestId("ecv-discount-mode-sell").textContent).toContain("frQQQ"));
+    const restoredBtn = screen.getByTestId("ecv-discount-swap-btn");
+    expect(restoredBtn.getAttribute("aria-busy")).toBe("true");
+    expect(restoredBtn.textContent).toContain("Buy frQQQ at Discount...");
+    expect(restoredBtn).toBeDisabled();
+
+    // Cleanly settle the pending write so no dangling promise remains
+    await act(async () => {
+      resolvePendingBuy(ORIG_HASH);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  });
 });

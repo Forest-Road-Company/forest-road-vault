@@ -5,6 +5,7 @@ import {formatUnits, type Address, type Hex} from "viem";
 import {useAccount, usePublicClient, useSwitchChain, useWalletClient} from "wagmi";
 import {EXPECTED_CHAIN} from "@/lib/chain";
 import {
+  EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
   EQUITY_CARRY_VAULT_ABI,
   ERC20_APPROVE_ABI,
   buildDexSettleDepositSafeBatch,
@@ -21,6 +22,11 @@ import {
   type EquityCarryVaultOption,
 } from "@/lib/equityCarryVault";
 import {ConnectControl} from "./ConnectControl";
+import {
+  EquityCarryInstantLiquidityPanel,
+  type DiscountHookSnapshot,
+  type DiscountHookTelemetryPatch,
+} from "./EquityCarryInstantLiquidityPanel";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 const subscribeNoop = () => () => {};
@@ -46,6 +52,27 @@ interface ClaimScanMeta {
   redScannedFrom: bigint;
   redScannedToExclusive: bigint;
   redHasOlderEpochs: boolean;
+}
+
+interface ApiDiscountHookPayload {
+  hookAddress: Address;
+  routerAddress: Address;
+  authorized: boolean;
+  sellDiscountBps: number;
+  resaleSpreadBps: number;
+  resaleEnabled: boolean;
+  paused: boolean;
+  maxPrimaryFeedAge: string;
+  mgmtFeeHaircutBps: number;
+  vaultPerfFeeBps: number;
+  dailyUsdcOutflowCap: string;
+  maxSingleSwapUsdc: string;
+  currentWindowOutflowUsdc: string;
+  remainingDailyOutflowUsdc: string;
+  totalUsdcOutflowLifetime: string;
+  totalUsdcResaleInflowLifetime: string;
+  usdcAvailable: string;
+  sharesAvailable: string;
 }
 
 interface LiveVaultSnapshot {
@@ -116,8 +143,12 @@ interface LiveVaultSnapshot {
   bestTargetQuoteOut: bigint;
   userUsdcBalance: bigint;
   userUsdcAllowance: bigint;
+  userUsdcDiscountAllowance: bigint;
   userShareBalance: bigint;
+  userShareDiscountAllowance: bigint;
+  discountHook: DiscountHookSnapshot | null;
   userAllowlisted: boolean;
+  userJurisdictionBlocked: boolean;
   userDepositEligible: boolean;
   userHasOperator: boolean;
   userPendingDeposit: bigint;
@@ -195,8 +226,12 @@ interface ApiSnapshotPayload {
   bestTargetQuoteOut: string;
   userUsdcBalance: string;
   userUsdcAllowance: string;
+  userUsdcDiscountAllowance?: string;
   userShareBalance: string;
+  userShareDiscountAllowance?: string;
+  discountHook?: ApiDiscountHookPayload | null;
   userAllowlisted: boolean;
+  userJurisdictionBlocked?: boolean;
   userDepositEligible?: boolean;
   userHasOperator: boolean;
   userPendingDeposit: string;
@@ -420,8 +455,33 @@ function parseSnapshot(p: ApiSnapshotPayload, fallbackVaultAddress: Address): Li
     bestTargetQuoteOut: BigInt(p.bestTargetQuoteOut),
     userUsdcBalance: BigInt(p.userUsdcBalance),
     userUsdcAllowance: BigInt(p.userUsdcAllowance),
+    userUsdcDiscountAllowance: p.userUsdcDiscountAllowance ? BigInt(p.userUsdcDiscountAllowance) : 0n,
     userShareBalance: BigInt(p.userShareBalance),
+    userShareDiscountAllowance: p.userShareDiscountAllowance ? BigInt(p.userShareDiscountAllowance) : 0n,
+    discountHook: p.discountHook
+      ? {
+          hookAddress: p.discountHook.hookAddress,
+          routerAddress: p.discountHook.routerAddress,
+          authorized: Boolean(p.discountHook.authorized),
+          sellDiscountBps: Number(p.discountHook.sellDiscountBps),
+          resaleSpreadBps: Number(p.discountHook.resaleSpreadBps),
+          resaleEnabled: Boolean(p.discountHook.resaleEnabled),
+          paused: Boolean(p.discountHook.paused),
+          maxPrimaryFeedAge: BigInt(p.discountHook.maxPrimaryFeedAge),
+          mgmtFeeHaircutBps: Number(p.discountHook.mgmtFeeHaircutBps),
+          vaultPerfFeeBps: Number(p.discountHook.vaultPerfFeeBps),
+          dailyUsdcOutflowCap: BigInt(p.discountHook.dailyUsdcOutflowCap),
+          maxSingleSwapUsdc: BigInt(p.discountHook.maxSingleSwapUsdc),
+          currentWindowOutflowUsdc: BigInt(p.discountHook.currentWindowOutflowUsdc),
+          remainingDailyOutflowUsdc: BigInt(p.discountHook.remainingDailyOutflowUsdc),
+          totalUsdcOutflowLifetime: BigInt(p.discountHook.totalUsdcOutflowLifetime),
+          totalUsdcResaleInflowLifetime: BigInt(p.discountHook.totalUsdcResaleInflowLifetime),
+          usdcAvailable: BigInt(p.discountHook.usdcAvailable),
+          sharesAvailable: BigInt(p.discountHook.sharesAvailable),
+        }
+      : null,
     userAllowlisted: p.userAllowlisted,
+    userJurisdictionBlocked: p.userJurisdictionBlocked === true,
     userDepositEligible: p.userDepositEligible === true,
     userHasOperator: p.userHasOperator,
     userPendingDeposit: BigInt(p.userPendingDeposit),
@@ -543,6 +603,16 @@ export function EquityCarryVaultSurface({
   }>({vault: activeVaultAddress, loading: false, error: null, data: null});
   const [depositInput, setDepositInput] = useState("1000");
   const [redeemInput, setRedeemInput] = useState("");
+  const [discountSideSignal, setDiscountSideSignal] = useState<{seq: number; side: "sell" | "buy"} | undefined>(
+    undefined,
+  );
+  // Sibling vault-scoped Discount Hook telemetry slice so 12s leaky-bucket decay never clones `snapState.data`
+  // or invalidates vault-level `useMemo` calculations (`FE-O1`).
+  const [discountHookOverride, setDiscountHookOverride] = useState<{
+    vault: Address;
+    blockTs: bigint;
+    data: DiscountHookSnapshot;
+  } | null>(null);
   const [trancheUsdcInput, setTrancheUsdcInput] = useState("25000");
   const [slippageBpsInput, setSlippageBpsInput] = useState("100");
 
@@ -552,6 +622,7 @@ export function EquityCarryVaultSurface({
   if (snapState.vault !== activeVaultAddress) {
     setBusyOps((prev) => prev.filter((op) => op.kind === "tx"));
     setSnapState({account, vault: activeVaultAddress, userDataPending: Boolean(account), data: null});
+    setDiscountHookOverride(null);
     setLiveQuote({vault: activeVaultAddress, loading: false, error: null, data: null});
     setRedeemInput("");
     setStatus(null);
@@ -570,8 +641,11 @@ export function EquityCarryVaultSurface({
             ...snapState.data,
             userUsdcBalance: 0n,
             userUsdcAllowance: 0n,
+            userUsdcDiscountAllowance: 0n,
             userShareBalance: 0n,
+            userShareDiscountAllowance: 0n,
             userAllowlisted: false,
+            userJurisdictionBlocked: false,
             userDepositEligible: false,
             userHasOperator: false,
             userPendingDeposit: 0n,
@@ -610,6 +684,29 @@ export function EquityCarryVaultSurface({
   const exportAbortRef = useRef<AbortController | null>(null);
   const activeWritesRef = useRef(new Set<string>());
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const walletClientRef = useRef(walletClient);
+  const publicClientRef = useRef(publicClient);
+  const sendTxRef = useRef<
+    (
+      label: string,
+      run: () => Promise<Hex>,
+      preflight?: () => Promise<void>,
+      onStatus?: (status: {kind: "ok" | "error"; text: string} | null) => void,
+      onOutcome?: (outcome: "confirmed" | "rejected" | "failed") => void,
+      skipAutoRefresh?: boolean,
+    ) => Promise<boolean>
+  >(async () => false);
+  const refreshRef = useRef<(signal?: AbortSignal) => Promise<void>>(async () => undefined);
+  const activeDiscountHookRef = useRef<Address | null>(null);
+  const snapDiscountHookRef = useRef<{vault: Address; blockTs: bigint; data: DiscountHookSnapshot | null}>({
+    vault: activeVaultAddress,
+    blockTs: 0n,
+    data: null,
+  });
+  const discountHookWatermarkRef = useRef<{vault: Address; blockTs: bigint}>({
+    vault: activeVaultAddress,
+    blockTs: 0n,
+  });
 
   const writeLockKey = (v: Address, a: Address) => `${v.toLowerCase()}:${a.toLowerCase()}`;
   const pushBusyOp = useCallback(
@@ -788,6 +885,7 @@ export function EquityCarryVaultSurface({
       cowOrderValidTo: fresh.cowOrderValidTo,
       cowOrderFilledSell: fresh.cowOrderFilledSell,
       cowOrderTotalSell: fresh.cowOrderTotalSell,
+      discountHook: fresh.discountHook,
     };
   };
 
@@ -811,6 +909,27 @@ export function EquityCarryVaultSurface({
           reqVault !== activeVaultRef.current
         ) {
           return;
+        }
+        const freshTs = fresh.blockTimestamp ?? 0n;
+        const freshHook = fresh.discountHook;
+        activeDiscountHookRef.current = freshHook?.hookAddress ?? null;
+        snapDiscountHookRef.current = {vault: reqVault, blockTs: freshTs, data: freshHook};
+        if (!freshHook) {
+          discountHookWatermarkRef.current = {vault: reqVault, blockTs: freshTs};
+          setDiscountHookOverride(null);
+        } else {
+          const wm = discountHookWatermarkRef.current;
+          if (wm.vault !== reqVault || freshTs >= wm.blockTs) {
+            discountHookWatermarkRef.current = {vault: reqVault, blockTs: freshTs};
+          }
+          setDiscountHookOverride((prev) =>
+            prev &&
+            prev.vault === reqVault &&
+            prev.data.hookAddress.toLowerCase() === freshHook.hookAddress.toLowerCase() &&
+            prev.blockTs > freshTs
+              ? prev
+              : null,
+          );
         }
         setSnapState((prev) =>
           prev.account !== reqAccount || prev.vault !== reqVault
@@ -972,17 +1091,24 @@ export function EquityCarryVaultSurface({
     label: string,
     run: () => Promise<Hex>,
     preflight?: () => Promise<void>,
+    onStatus?: (status: {kind: "ok" | "error"; text: string} | null) => void,
+    onOutcome?: (outcome: "confirmed" | "rejected" | "failed") => void,
+    skipAutoRefresh = false,
   ): Promise<boolean> => {
+    const reportStatus = onStatus ?? setStatus;
     if (!publicClient || !account) {
-      setStatus({kind: "error", text: "Connect an eligible wallet first."});
+      reportStatus({kind: "error", text: "Connect an eligible wallet first."});
+      onOutcome?.("rejected");
       return false;
     }
     if (!walletClient) {
-      setStatus({kind: "error", text: "Wallet signer is still initializing; retry in a moment."});
+      reportStatus({kind: "error", text: "Wallet signer is still initializing; retry in a moment."});
+      onOutcome?.("rejected");
       return false;
     }
     if (wrongChain || (activeChainIdRef.current !== undefined && activeChainIdRef.current !== EXPECTED_CHAIN.id)) {
-      setStatus({kind: "error", text: `Switch your wallet to ${EXPECTED_CHAIN.name} first.`});
+      reportStatus({kind: "error", text: `Switch your wallet to ${EXPECTED_CHAIN.name} first.`});
+      onOutcome?.("rejected");
       return false;
     }
     const txAccount = account;
@@ -994,14 +1120,14 @@ export function EquityCarryVaultSurface({
       txSession === accountSessionRef.current;
     let broadcastHash: Hex | null = null;
     let receiptReceived = false;
+    let replacementReason: "cancelled" | "replaced" | "repriced" | null = null;
     const opId = pushBusyOp(txVault, txAccount, "tx", label);
     try {
-      setStatus(null);
+      reportStatus(null);
       if (preflight) {
         await preflight();
         if (!isSameSession()) return false;
       }
-      let replacementReason: "cancelled" | "replaced" | "repriced" | null = null;
       const hash = await run();
       broadcastHash = hash;
       // CRV-ECV-FC2-06: distinguish repriced speed-ups from wallet cancellations and unrelated same-nonce replacements
@@ -1027,10 +1153,17 @@ export function EquityCarryVaultSurface({
       if (!isSameSession()) {
         return false;
       }
-      setStatus({kind: "ok", text: `${label} confirmed (${finalHash.slice(0, 10)}...${finalHash.slice(-6)})`});
-      await refresh();
+      onOutcome?.("confirmed");
+      reportStatus({kind: "ok", text: `${label} confirmed (${finalHash.slice(0, 10)}...${finalHash.slice(-6)})`});
+      if (!skipAutoRefresh) {
+        await refresh();
+      }
       return isSameSession();
     } catch (err) {
+      const rawErr = err instanceof Error ? err.message : String(err);
+      const userRejected =
+        replacementReason === "cancelled" || /User rejected|user denied|rejected the request/i.test(rawErr);
+      onOutcome?.(userRejected ? "rejected" : "failed");
       if (isSameSession()) {
         // CRV-ECV-FC3-07: if a tx was already broadcast and only the receipt read timed out or failed,
         // tell the user explicitly so they check Etherscan instead of double-submitting.
@@ -1038,13 +1171,144 @@ export function EquityCarryVaultSurface({
           broadcastHash && !receiptReceived
             ? `Transaction broadcast (${broadcastHash.slice(0, 10)}...${broadcastHash.slice(-6)}), but confirmation read failed (${decodeEquityCarryError(err)}). Verify on Etherscan before retrying.`
             : decodeEquityCarryError(err);
-        setStatus({kind: "error", text: `${label}: ${detail}`});
+        reportStatus({kind: "error", text: `${label}: ${detail}`});
       }
       return false;
     } finally {
       clearBusyOp(opId);
     }
   };
+
+  useIsomorphicLayoutEffect(() => {
+    walletClientRef.current = walletClient;
+    publicClientRef.current = publicClient;
+    sendTxRef.current = sendTx;
+    refreshRef.current = refresh;
+    activeDiscountHookRef.current = snap?.discountHook?.hookAddress ?? null;
+    snapDiscountHookRef.current = {
+      vault: activeVaultAddress,
+      blockTs: snap?.blockTimestamp ?? 0n,
+      data: snap?.discountHook ?? null,
+    };
+  });
+
+  const stableSendTx = useCallback(
+    (
+      label: string,
+      run: () => Promise<Hex>,
+      preflight?: () => Promise<void>,
+      onStatus?: (status: {kind: "ok" | "error"; text: string} | null) => void,
+      onOutcome?: (outcome: "confirmed" | "rejected" | "failed") => void,
+      skipAutoRefresh?: boolean,
+    ) => sendTxRef.current(label, run, preflight, onStatus, onOutcome, skipAutoRefresh),
+    [],
+  );
+
+  const refreshForPanel = useCallback(() => refreshRef.current(), []);
+
+  const writeApproveForPanel = useCallback(
+    async (params: {account: Address; tokenAddress: Address; spender: Address; amount: bigint}): Promise<Hex> => {
+      const wc = walletClientRef.current;
+      if (!wc) throw new Error("Wallet signer is still initializing; retry in a moment.");
+      return wc.writeContract({
+        account: params.account,
+        chain: EXPECTED_CHAIN,
+        address: params.tokenAddress,
+        abi: ERC20_APPROVE_ABI,
+        functionName: "approve",
+        args: [params.spender, params.amount],
+      });
+    },
+    [],
+  );
+
+  const writeSwapExactInForPanel = useCallback(
+    async (params: {
+      account: Address;
+      routerAddress: Address;
+      hookAddress: Address;
+      isUserSell: boolean;
+      amountIn: bigint;
+      minAmountOut: bigint;
+      receiver: Address;
+      deadline: bigint;
+    }): Promise<Hex> => {
+      const wc = walletClientRef.current;
+      if (!wc) throw new Error("Wallet signer is still initializing; retry in a moment.");
+      return wc.writeContract({
+        account: params.account,
+        chain: EXPECTED_CHAIN,
+        address: params.routerAddress,
+        abi: EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+        functionName: "swapExactIn",
+        args: [
+          params.hookAddress,
+          params.isUserSell,
+          params.amountIn,
+          params.minAmountOut,
+          params.receiver,
+          params.deadline,
+        ],
+      });
+    },
+    [],
+  );
+
+  const simulateSwapExactInForPanel = useCallback(
+    async (params: {
+      account: Address;
+      routerAddress: Address;
+      hookAddress: Address;
+      isUserSell: boolean;
+      amountIn: bigint;
+      minAmountOut: bigint;
+      receiver: Address;
+      deadline: bigint;
+    }): Promise<void> => {
+      const pc = publicClientRef.current;
+      if (pc && typeof pc.simulateContract === "function") {
+        await pc.simulateContract({
+          account: params.account,
+          address: params.routerAddress,
+          abi: EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+          functionName: "swapExactIn",
+          args: [
+            params.hookAddress,
+            params.isUserSell,
+            params.amountIn,
+            params.minAmountOut,
+            params.receiver,
+            params.deadline,
+          ],
+        });
+      }
+    },
+    [],
+  );
+
+  const acquireWriteLockForPanel = useCallback((v: Address, a: Address): boolean => {
+    const key = writeLockKey(v, a);
+    if (activeWritesRef.current.has(key)) return false;
+    activeWritesRef.current.add(key);
+    return true;
+  }, []);
+
+  const releaseWriteLockForPanel = useCallback((v: Address, a: Address): void => {
+    activeWritesRef.current.delete(writeLockKey(v, a));
+  }, []);
+
+  const getSessionTokenForPanel = useCallback(() => accountSessionRef.current, []);
+
+  const isSameSessionForPanel = useCallback(
+    (v: Address, a: Address, sessionToken: number, expectedHook?: Address) =>
+      a === activeAccountRef.current &&
+      v === activeVaultRef.current &&
+      sessionToken === accountSessionRef.current &&
+      (expectedHook === undefined ||
+        (activeDiscountHookRef.current !== null &&
+          activeDiscountHookRef.current.toLowerCase() === expectedHook.toLowerCase())),
+    [],
+  );
 
   const isFirstDeposit = snap !== null && snap.totalSupply === 0n && snap.pendingBatchUsdc === 0n;
   const requiredMinDepositUsdc = snap
@@ -1652,6 +1916,103 @@ export function EquityCarryVaultSurface({
     parsedRedeemShares = 0n;
     redeemFormatError = decodeEquityCarryError(err);
   }
+
+  const discountHook =
+    snap?.discountHook
+      ? discountHookOverride &&
+        discountHookOverride.vault === activeVaultAddress &&
+        discountHookOverride.data.hookAddress.toLowerCase() === snap.discountHook.hookAddress.toLowerCase() &&
+        discountHookOverride.blockTs >= (snap.blockTimestamp ?? 0n)
+        ? discountHookOverride.data
+        : snap.discountHook
+      : null;
+
+  // Monotonic telemetry merge into sibling `discountHookOverride` state slice + strict 9-field equality short-circuit:
+  // stale quotes never overwrite newer state, and 12s leaky-bucket ticks never clone `snapState.data` or recompute vault memos.
+  const mergeDiscountHookTelemetry = useCallback(
+    (reqVault: Address, blockTs: bigint, patch: DiscountHookTelemetryPatch) => {
+      const wm = discountHookWatermarkRef.current;
+      if (wm.vault === reqVault && blockTs < wm.blockTs) {
+        return;
+      }
+      const baseRef = snapDiscountHookRef.current;
+      if (baseRef.vault !== reqVault || !baseRef.data || blockTs < baseRef.blockTs) {
+        return;
+      }
+      if (wm.vault !== reqVault || blockTs > wm.blockTs) {
+        discountHookWatermarkRef.current = {vault: reqVault, blockTs};
+      }
+      const baseData = baseRef.data;
+      const baseBlockTs = baseRef.blockTs;
+      setDiscountHookOverride((prev) => {
+        const cur =
+          prev &&
+          prev.vault === reqVault &&
+          prev.data.hookAddress.toLowerCase() === baseData.hookAddress.toLowerCase() &&
+          prev.blockTs >= baseBlockTs
+            ? prev.data
+            : baseData;
+        const authorized = patch.authorized ?? cur.authorized;
+        const paused = patch.paused ?? cur.paused;
+        const resaleEnabled = patch.resaleEnabled ?? cur.resaleEnabled;
+        const sellDiscountBps = patch.sellDiscountBps ?? cur.sellDiscountBps;
+        const resaleSpreadBps = patch.resaleSpreadBps ?? cur.resaleSpreadBps;
+        const usdcAvailable = patch.usdcAvailable ?? cur.usdcAvailable;
+        const sharesAvailable = patch.sharesAvailable ?? cur.sharesAvailable;
+        const remainingDailyOutflowUsdc = patch.remainingDailyOutflowUsdc ?? cur.remainingDailyOutflowUsdc;
+        const maxSingleSwapUsdc = patch.maxSingleSwapUsdc ?? cur.maxSingleSwapUsdc;
+
+        if (
+          authorized === cur.authorized &&
+          paused === cur.paused &&
+          resaleEnabled === cur.resaleEnabled &&
+          sellDiscountBps === cur.sellDiscountBps &&
+          resaleSpreadBps === cur.resaleSpreadBps &&
+          usdcAvailable === cur.usdcAvailable &&
+          sharesAvailable === cur.sharesAvailable &&
+          remainingDailyOutflowUsdc === cur.remainingDailyOutflowUsdc &&
+          maxSingleSwapUsdc === cur.maxSingleSwapUsdc
+        ) {
+          return prev;
+        }
+
+        return {
+          vault: reqVault,
+          blockTs,
+          data: {
+            ...cur,
+            authorized,
+            paused,
+            resaleEnabled,
+            sellDiscountBps,
+            resaleSpreadBps,
+            usdcAvailable,
+            sharesAvailable,
+            remainingDailyOutflowUsdc,
+            maxSingleSwapUsdc,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const instantExitAvailableUsdc =
+    snap &&
+    discountHook &&
+    discountHook.authorized &&
+    !discountHook.paused &&
+    snap.totalSupply > 0n &&
+    snap.redeemStatus === 0 &&
+    !snap.navUnavailable &&
+    !snap.cowOrderActive &&
+    !snap.cowPendingCleanup &&
+    snap.cowOrderStatus !== "unknown" &&
+    snap.creditHealthy
+      ? discountHook.usdcAvailable < discountHook.remainingDailyOutflowUsdc
+        ? discountHook.usdcAvailable
+        : discountHook.remainingDailyOutflowUsdc
+      : 0n;
 
   const belowMinWarning =
     snap && depositInputHasValue && parsedEnteredDepositUsdc > 0n && parsedEnteredDepositUsdc < requiredMinDepositUsdc
@@ -2943,6 +3304,24 @@ export function EquityCarryVaultSurface({
               Withdrawals settle quarterly with 30 days&apos; notice so private credit and equity positions unwind
               orderly. Claim your USDC once the quarter settles.
             </p>
+            {discountHook && instantExitAvailableUsdc >= 10_000n && (
+              <p className="mt-2 text-xs text-ink-muted">
+                Need immediate USDC?{" "}
+                <a
+                  href="#ecv-instant-liquidity"
+                  onClick={() => {
+                    if (!busy) {
+                      setDiscountSideSignal((prev) => ({seq: (prev?.seq ?? 0) + 1, side: "sell"}));
+                    }
+                  }}
+                  className="u-link font-medium text-accent hover:text-ink"
+                >
+                  Use the Instant Liquidity Pool below
+                </a>{" "}
+                (<span className="tnum">{fmtPctCleanBps(discountHook.sellDiscountBps)}%</span> discount ·{" "}
+                <span className="tnum">{fmtUsd(instantExitAvailableUsdc)}</span> available).
+              </p>
+            )}
 
             <div className="mt-5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3135,6 +3514,48 @@ export function EquityCarryVaultSurface({
           </section>
         </div>
 
+        {/* Instant Liquidity Pool (Uniswap v4 Discount Hook) */}
+        {snap && discountHook && (
+          <EquityCarryInstantLiquidityPanel
+            vaultAddress={activeVaultAddress}
+            multiVault={vaultOptions.length > 1}
+            displaySymbol={displaySymbol}
+            usdcAddr={snap.usdcAddr}
+            totalSupply={snap.totalSupply}
+            navPerShareWad={snap.navPerShareWad}
+            blockTimestamp={snap.blockTimestamp}
+            depositsPaused={snap.depositsPaused}
+            allowlistEnabled={snap.allowlistEnabled}
+            discountHook={discountHook}
+            account={account}
+            wrongChain={wrongChain}
+            userDataPending={userDataPending}
+            userShareBalance={snap.userShareBalance}
+            userUnclaimedShares={userUnclaimedShares}
+            userUsdcBalance={snap.userUsdcBalance}
+            userShareDiscountAllowance={snap.userShareDiscountAllowance}
+            userUsdcDiscountAllowance={snap.userUsdcDiscountAllowance}
+            userAllowlisted={snap.userAllowlisted}
+            userJurisdictionBlocked={snap.userJurisdictionBlocked}
+            busy={busy}
+            hasWalletSigner={Boolean(walletClient)}
+            sideOverrideSignal={discountSideSignal}
+            writeApprove={writeApproveForPanel}
+            writeSwapExactIn={writeSwapExactInForPanel}
+            simulateSwapExactIn={simulateSwapExactInForPanel}
+            sendTx={stableSendTx}
+            onRefreshVaultState={refreshForPanel}
+            pushBusyOp={pushBusyOp}
+            clearBusyOp={clearBusyOp}
+            acquireWriteLock={acquireWriteLockForPanel}
+            releaseWriteLock={releaseWriteLockForPanel}
+            getSessionToken={getSessionTokenForPanel}
+            isSameSession={isSameSessionForPanel}
+            onMergeHookTelemetry={mergeDiscountHookTelemetry}
+            onStatusMessage={setStatus}
+          />
+        )}
+
         {/* Collapsible Vault Details & Live Risk Telemetry (closed by default to keep page clean) */}
         <section className="panel bg-surface">
           <button
@@ -3212,6 +3633,12 @@ export function EquityCarryVaultSurface({
                 {snap && <ExplorerAddress label="EquityCarryOracle" address={snap.oracleAddr} />}
                 {snap && <ExplorerAddress label="BestExecutionRouter" address={snap.routerAddr} />}
                 {snap?.cowOrderEscrow && <ExplorerAddress label="CowOrderEscrow" address={snap.cowOrderEscrow} />}
+                {discountHook && (
+                  <ExplorerAddress label="Discount Hook (Uniswap v4)" address={discountHook.hookAddress} />
+                )}
+                {discountHook && (
+                  <ExplorerAddress label="EquityCarryDiscountRouter" address={discountHook.routerAddress} />
+                )}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-end border-t border-line pt-3">

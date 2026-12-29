@@ -12,6 +12,13 @@ import {
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
+/** Canonical Ethereum Mainnet ECV proxies & Track 1 Uniswap v4 Discount Hook stack (deployed 28 Dec 2026). */
+export const MAINNET_FRQQQ_VAULT_ADDRESS: Address = "0x2d77c32144B60Dc816aD8630211a7ed0646F116a";
+export const MAINNET_FRSPY_VAULT_ADDRESS: Address = "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c";
+export const MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS: Address = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae";
+export const MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS: Address = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888";
+export const MAINNET_FRSPY_DISCOUNT_HOOK_ADDRESS: Address = "0x95151bCc474A2d6E07e5864f71843a001F1ae888";
+
 /** ERC-7201 storage slots for `Layout.minDepositUsdc` (+11) and `Layout.minFirstDepositUsdc` (+12). */
 export const ECV_MIN_DEPOSIT_SLOT: Hex =
   "0xb07af83391b26b9c1bc5fa14fb7252d51d9ccbfb29d82ec09c54f76f261b4f0b";
@@ -22,6 +29,7 @@ export const ECV_FEE_CONFIG_SLOT: Hex =
 
 /** Least-privilege browser write/simulation signatures allowed through `/api/rpc` at depth === 0 only. */
 export const ECV_BROWSER_WRITE_SIGNATURES = [
+  "approve(address,uint256)",
   "requestDeposit(uint256,address)",
   "cancelDepositRequest()",
   "claimDeposit(uint256,address)",
@@ -29,6 +37,13 @@ export const ECV_BROWSER_WRITE_SIGNATURES = [
   "claimRedeem(uint256,address)",
   "deployTargetTranche(uint256,uint256,(uint256,uint256,uint256,bytes)[],bytes[])",
 ] as const;
+
+/** Least-privilege browser write/simulation signature on `EquityCarryDiscountRouter` at depth === 0 only. */
+export const ECV_DISCOUNT_ROUTER_WRITE_SIGNATURES = [
+  "swapExactIn(address,bool,uint256,uint256,address,uint256)",
+] as const;
+
+export const INT128_MAX = (1n << 127n) - 1n;
 
 export interface EquityCarryVaultConfig {
   readonly enabled: boolean;
@@ -43,6 +58,8 @@ export interface EquityCarryVaultOption {
   readonly underlyingTicker: string;
   readonly tagline: string;
   readonly address: Address;
+  readonly discountHookAddress?: Address | null;
+  readonly discountRouterAddress?: Address | null;
 }
 
 function parseStrictChecksumAddress(raw: string | undefined): Address | null {
@@ -59,16 +76,85 @@ function parseStrictChecksumAddress(raw: string | undefined): Address | null {
  */
 export function resolveEquityCarryVaults(
   env: Record<string, string | undefined> = {
+    NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
     NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: process.env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED,
     NEXT_PUBLIC_EQUITY_CARRY_VAULT_ADDRESS: process.env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ADDRESS,
     NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: process.env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS,
     NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS: process.env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS,
+    NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED: process.env.NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED,
+    NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS: process.env.NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS,
+    NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS:
+      process.env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS,
+    NEXT_PUBLIC_EQUITY_CARRY_FRSPY_DISCOUNT_HOOK_ADDRESS:
+      process.env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_DISCOUNT_HOOK_ADDRESS,
   },
+  chainId?: number,
 ): EquityCarryVaultOption[] {
   const flag = (env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED ?? "").trim();
   if (flag !== "true") {
     return [];
   }
+  const rawEnvChainId = (env.NEXT_PUBLIC_CHAIN_ID ?? "").trim();
+  const parsedEnvChainId = /^\d+$/.test(rawEnvChainId) ? Number(rawEnvChainId) : undefined;
+  const effectiveChainId = chainId ?? parsedEnvChainId ?? 1;
+
+  // Fail closed on any non-empty kill-switch value outside explicit truthy tokens (`"" | "true" | "1" | "on"`).
+  const rawDiscountFlag = (env.NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED ?? "").trim().toLowerCase();
+  const discountDisabled =
+    rawDiscountFlag !== "" && rawDiscountFlag !== "true" && rawDiscountFlag !== "1" && rawDiscountFlag !== "on";
+  const routerOverrideRaw = env.NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS;
+  const hasRouterOverride = routerOverrideRaw !== undefined && routerOverrideRaw.trim() !== "";
+  const routerOverride = parseStrictChecksumAddress(routerOverrideRaw);
+  const frqqqHookOverrideRaw = env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS;
+  const hasFrqqqHookOverride = frqqqHookOverrideRaw !== undefined && frqqqHookOverrideRaw.trim() !== "";
+  const frqqqHookOverride = parseStrictChecksumAddress(frqqqHookOverrideRaw);
+  const frspyHookOverrideRaw = env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_DISCOUNT_HOOK_ADDRESS;
+  const hasFrspyHookOverride = frspyHookOverrideRaw !== undefined && frspyHookOverrideRaw.trim() !== "";
+  const frspyHookOverride = parseStrictChecksumAddress(frspyHookOverrideRaw);
+
+  const rawFrqqq =
+    env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS !== undefined && env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS !== ""
+      ? env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS
+      : env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ADDRESS;
+  const frqqqAddr = parseStrictChecksumAddress(rawFrqqq);
+  const frspyAddr = parseStrictChecksumAddress(env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS);
+  const configuredVaultLowerSet = new Set<string>(
+    [frqqqAddr, frspyAddr].filter((a): a is Address => a !== null).map((a) => a.toLowerCase()),
+  );
+
+  const resolveHookBinding = (
+    vaultAddr: Address,
+    canonicalVault: Address,
+    canonicalHook: Address,
+    hasHookOverride: boolean,
+    hookOverride: Address | null,
+  ): {discountHookAddress: Address | null; discountRouterAddress: Address | null} => {
+    if (discountDisabled) {
+      return {discountHookAddress: null, discountRouterAddress: null};
+    }
+    // Fail closed if an explicit non-empty override is malformed rather than silently falling back to defaults.
+    if ((hasHookOverride && !hookOverride) || (hasRouterOverride && !routerOverride)) {
+      return {discountHookAddress: null, discountRouterAddress: null};
+    }
+    const isCanonicalMainnet =
+      effectiveChainId === 1 && vaultAddr.toLowerCase() === canonicalVault.toLowerCase();
+    const hookAddr = hookOverride ?? (isCanonicalMainnet ? canonicalHook : null);
+    const routerAddr = routerOverride ?? (isCanonicalMainnet ? MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS : null);
+    if (!hookAddr || !routerAddr) {
+      return {discountHookAddress: null, discountRouterAddress: null};
+    }
+    const hookLower = hookAddr.toLowerCase();
+    const routerLower = routerAddr.toLowerCase();
+    if (
+      hookLower === routerLower ||
+      configuredVaultLowerSet.has(hookLower) ||
+      configuredVaultLowerSet.has(routerLower)
+    ) {
+      return {discountHookAddress: null, discountRouterAddress: null};
+    }
+    return {discountHookAddress: hookAddr, discountRouterAddress: routerAddr};
+  };
+
   const vaults: EquityCarryVaultOption[] = [];
   const seen = new Set<string>();
   const addVault = (opt: EquityCarryVaultOption) => {
@@ -78,12 +164,14 @@ export function resolveEquityCarryVaults(
     vaults.push(opt);
   };
 
-  const rawFrqqq =
-    env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS !== undefined && env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS !== ""
-      ? env.NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS
-      : env.NEXT_PUBLIC_EQUITY_CARRY_VAULT_ADDRESS;
-  const frqqqAddr = parseStrictChecksumAddress(rawFrqqq);
   if (frqqqAddr) {
+    const binding = resolveHookBinding(
+      frqqqAddr,
+      MAINNET_FRQQQ_VAULT_ADDRESS,
+      MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS,
+      hasFrqqqHookOverride,
+      frqqqHookOverride,
+    );
     addVault({
       id: "frQQQ",
       symbol: "frQQQ",
@@ -92,11 +180,19 @@ export function resolveEquityCarryVaults(
       underlyingTicker: "QQQ",
       tagline: "Own Nasdaq-100 upside while your cash earns institutional private-credit yield.",
       address: frqqqAddr,
+      discountHookAddress: binding.discountHookAddress,
+      discountRouterAddress: binding.discountRouterAddress,
     });
   }
 
-  const frspyAddr = parseStrictChecksumAddress(env.NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS);
   if (frspyAddr) {
+    const binding = resolveHookBinding(
+      frspyAddr,
+      MAINNET_FRSPY_VAULT_ADDRESS,
+      MAINNET_FRSPY_DISCOUNT_HOOK_ADDRESS,
+      hasFrspyHookOverride,
+      frspyHookOverride,
+    );
     addVault({
       id: "frSPY",
       symbol: "frSPY",
@@ -105,7 +201,26 @@ export function resolveEquityCarryVaults(
       underlyingTicker: "SPY",
       tagline: "Own S&P 500 upside while your cash earns institutional private-credit yield.",
       address: frspyAddr,
+      discountHookAddress: binding.discountHookAddress,
+      discountRouterAddress: binding.discountRouterAddress,
     });
+  }
+
+  // Each EquityCarryDiscountHook is immutably bound to one vault; fail closed if two vaults collide on the same hook.
+  if (vaults.length > 1) {
+    const hookCounts = new Map<string, number>();
+    for (const v of vaults) {
+      if (v.discountHookAddress) {
+        const key = v.discountHookAddress.toLowerCase();
+        hookCounts.set(key, (hookCounts.get(key) ?? 0) + 1);
+      }
+    }
+    for (let i = 0; i < vaults.length; i += 1) {
+      const v = vaults[i]!;
+      if (v.discountHookAddress && (hookCounts.get(v.discountHookAddress.toLowerCase()) ?? 0) > 1) {
+        vaults[i] = {...v, discountHookAddress: null, discountRouterAddress: null};
+      }
+    }
   }
 
   return vaults;
@@ -745,9 +860,12 @@ export const EQUITY_CARRY_VAULT_ABI = parseAbi([
   "function susdfr() view returns (address)",
   "function targetAsset() view returns (address)",
   "function compliance() view returns (address)",
+  "function morpho() view returns (address)",
+  "function morphoMarketId() view returns (bytes32)",
   "function oracle() view returns (address)",
   "function router() view returns (address)",
   "function cowOrderEscrow() view returns (address)",
+  "function feeConfig() view returns (uint16 managementFeeBps, uint16 performanceFeeBps, uint16 distributorFeeShareBps, uint64 lastFeeAccrualAt)",
   "function allowlistEnabled() view returns (bool)",
   "function isDepositorAllowed(address account) view returns (bool)",
   "function depositsPaused() view returns (bool)",
@@ -850,6 +968,87 @@ export const COMPLIANCE_REGISTRY_READ_ABI = parseAbi([
   "function isAllowed(address account) view returns (bool)",
   "function isJurisdictionBlocked(address account) view returns (bool)",
 ]);
+
+export const EQUITY_CARRY_DISCOUNT_HOOK_ABI = parseAbi([
+  "function config() view returns ((uint16 sellDiscountBps, int16 resaleSpreadBps, bool resaleEnabled, bool paused, uint64 maxPrimaryFeedAge, uint16 mgmtFeeHaircutBps, uint16 vaultPerfFeeBps, uint256 dailyUsdcOutflowCap, uint256 maxSingleSwapUsdc, uint256 currentWindowOutflowUsdc, uint256 remainingDailyOutflowUsdc, uint256 totalUsdcOutflowLifetime, uint256 totalUsdcResaleInflowLifetime))",
+  "function availableLiquidity() view returns (uint256 usdcAvailable, uint256 sharesAvailable)",
+  "function quoteSellShares(uint256 sharesIn) view returns (uint256 usdcOut, uint256 conservativeNavPerShareWad)",
+  "function quoteBuyShares(uint256 usdcIn) view returns (uint256 sharesOut, uint256 navPerShareWad)",
+  "function usdcIsCurrency0() view returns (bool)",
+  "error DiscountHook_Paused()",
+  "error DiscountHook_ResaleDisabled()",
+  "error DiscountHook_VaultEmpty()",
+  "error DiscountHook_ZeroNav()",
+  "error DiscountHook_ZeroAmount()",
+  "error DiscountHook_ZeroOutput()",
+  "error DiscountHook_AmountOverflow()",
+  "error DiscountHook_SanctionedAddress(address account)",
+  "error DiscountHook_CowOrderInFlight()",
+  "error DiscountHook_CreditExitUnhealthy()",
+  "error DiscountHook_MorphoLtvUnsafe(uint256 worstLtvBps, uint16 maxAllowedLtvBps)",
+  "error DiscountHook_RedeemEpochUnwinding()",
+  "error DiscountHook_ReservedSurplusPending(uint256 reservedUsdc, uint256 thresholdUsdc)",
+  "error DiscountHook_UnadoptedTargetSurplus(uint256 unadoptedUsdc, uint256 thresholdUsdc)",
+  "error DiscountHook_PrimaryFeedStale(uint256 updatedAt, uint256 currentTimestamp, uint64 maxAge)",
+  "error DiscountHook_PrimaryFeedInvalid()",
+  "error DiscountHook_InsufficientUsdcLiquidity(uint256 required, uint256 available)",
+  "error DiscountHook_InsufficientShareInventory(uint256 required, uint256 available)",
+  "error DiscountHook_ExceedsSingleSwapCap(uint256 amountUsdc, uint256 capUsdc)",
+  "error DiscountHook_ExceedsDailyOutflowCap(uint256 projectedOutflow, uint256 dailyCap)",
+  "error DiscountHook_HookNotKycAllowed()",
+  "error DiscountHook_VaultAllowlistNotReady(address account)",
+]);
+
+export const EQUITY_CARRY_DISCOUNT_ROUTER_ABI = parseAbi([
+  "function isHookAuthorized(address hook) view returns (bool)",
+  "function swapExactIn(address hook, bool isUserSell, uint256 amountIn, uint256 minAmountOut, address receiver, uint256 deadline) returns (uint256 amountOut)",
+  "error DiscountRouter_ZeroAddress()",
+  "error DiscountRouter_NotAContract(address target)",
+  "error DiscountRouter_UnauthorizedHook(address hook)",
+  "error DiscountRouter_InvalidReceiver(address receiver)",
+  "error DiscountRouter_Expired(uint256 deadline, uint256 currentTimestamp)",
+  "error DiscountRouter_ZeroAmount()",
+  "error DiscountRouter_AmountOverflow()",
+  "error DiscountRouter_OnlyPoolManager(address caller)",
+  "error DiscountRouter_UnauthorizedUnlock()",
+  "error DiscountRouter_ZeroOutput()",
+  "error DiscountRouter_UnexpectedInputDelta(uint256 settledIn, uint256 expectedIn)",
+  "error DiscountRouter_SlippageExceeded(uint256 actualOut, uint256 minOut)",
+  "error DiscountRouter_PoolManagerMismatch()",
+  "error DiscountRouter_SanctionedAddress(address account)",
+]);
+
+const ECV_AUX_ERROR_ABI = parseAbi([
+  "error WrappedError(address target, bytes4 selector, bytes reason, bytes details)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
+  "error SafeERC20FailedOperation(address token)",
+  "error Oracle_ZeroPrice()",
+  "error Oracle_IncompleteRound(address feed)",
+  "error PoolNotInitialized()",
+  "error CurrencyNotSettled()",
+  "error ERC20TransferFailed()",
+  "error HookCallFailed()",
+  "error ECV_TransferToVaultForbidden()",
+  "error ECV_VaultNotKycAllowed()",
+]);
+
+const ECV_COMBINED_ERROR_ABI = [
+  ...EQUITY_CARRY_VAULT_ABI,
+  ...EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+  ...EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+  ...ECV_AUX_ERROR_ABI,
+] as const;
+
+/** Computes a strict positive slippage floor for Track 1 Discount Hook swaps (default 50 bps = 0.50%). */
+export function computeDiscountSwapMinOut(quotedOut: bigint, slippageBps = 50): bigint {
+  if (quotedOut <= 0n) return 0n;
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps >= 10_000) {
+    throw new Error("Slippage tolerance must be an integer between 0 and 9,999 bps.");
+  }
+  const minOut = (quotedOut * BigInt(10_000 - slippageBps)) / 10_000n;
+  return minOut > 0n ? minOut : 1n;
+}
 
 export interface SafeBatchTransaction {
   readonly to: Address;
@@ -1001,22 +1200,40 @@ export function buildDexTrancheSafeBatch(params: {
   };
 }
 
+const USD_SHORT_FMT = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const SHARE_SHORT_FMT = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 4,
+});
+
 function fmtUsdcShort(raw: bigint): string {
+  if (raw > 0n && raw < 5_000n) return "<$0.01";
   const num = Number(formatUnits(raw, 6));
   if (!Number.isFinite(num)) return "$0.00";
-  return num.toLocaleString("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return USD_SHORT_FMT.format(num);
+}
+
+function fmtSharesShort(raw: bigint): string {
+  if (raw === 0n) return "0";
+  if (raw < 100_000_000_000_000n) return "<0.0001";
+  const num = Number(formatUnits(raw, 18));
+  if (!Number.isFinite(num) || num > 1_000_000_000) return ">1,000,000,000";
+  return SHARE_SHORT_FMT.format(num);
 }
 
 function extractHexErrorData(err: unknown, depth = 0): Hex | null {
-  if (!err || typeof err !== "object" || depth > 5) return null;
+  if (!err || typeof err !== "object" || depth > 6) return null;
   const rec = err as Record<string, unknown>;
   if (typeof rec.data === "string" && /^0x[0-9a-fA-F]{8,}$/.test(rec.data)) {
     return rec.data as Hex;
+  }
+  if (typeof rec.raw === "string" && /^0x[0-9a-fA-F]{8,}$/.test(rec.raw)) {
+    return rec.raw as Hex;
   }
   if (rec.data && typeof rec.data === "object") {
     const nested = extractHexErrorData(rec.data, depth + 1);
@@ -1028,67 +1245,209 @@ function extractHexErrorData(err: unknown, depth = 0): Hex | null {
   return null;
 }
 
+function decodeEquityCarryHexError(hexData: Hex, depth = 0): {errorName: string; message: string} | null {
+  if (depth > 5) return null;
+  try {
+    const decoded = decodeErrorResult({abi: ECV_COMBINED_ERROR_ABI, data: hexData});
+    const errorName = decoded.errorName;
+    if (errorName === "WrappedError") {
+      const args = decoded.args as readonly [Address, Hex, Hex, Hex];
+      const reasonHex = args[2];
+      if (typeof reasonHex === "string" && /^0x[0-9a-fA-F]{8,}$/.test(reasonHex)) {
+        const inner = decodeEquityCarryHexError(reasonHex as Hex, depth + 1);
+        if (inner) return inner;
+      }
+      const detailsHex = args[3];
+      if (typeof detailsHex === "string" && /^0x[0-9a-fA-F]{8,}$/.test(detailsHex)) {
+        const innerDetails = decodeEquityCarryHexError(detailsHex as Hex, depth + 1);
+        if (innerDetails) return innerDetails;
+      }
+      return {
+        errorName,
+        message: "Instant swap reverted inside the Uniswap v4 pool; verify balance, pool liquidity, or eligibility and retry.",
+      };
+    }
+    switch (errorName) {
+      case "ECV_DepositBelowMinimum": {
+        const [amount, minimum] = decoded.args as readonly [bigint, bigint];
+        return {
+          errorName,
+          message: `Deposit amount (${fmtUsdcShort(amount)}) is below the current minimum (${fmtUsdcShort(minimum)} USDC).`,
+        };
+      }
+      case "ECV_NotAllowlisted":
+        return {errorName, message: "This wallet is not yet allowlisted for this vault."};
+      case "ECV_SanctionedAddress":
+      case "DiscountHook_SanctionedAddress":
+      case "DiscountRouter_SanctionedAddress":
+        return {errorName, message: "This wallet is restricted by compliance controls."};
+      case "ECV_DepositsPaused":
+        return {errorName, message: "New deposits are temporarily paused."};
+      case "ECV_TvlCapExceeded": {
+        const [, cap] = decoded.args as readonly [bigint, bigint];
+        return {errorName, message: `This deposit would exceed the vault capacity cap (${fmtUsdcShort(cap)}).`};
+      }
+      case "ECV_CreditExitUnhealthy":
+        return {errorName, message: "Deposits are temporarily paused while credit liquidity stabilizes."};
+      case "DiscountHook_CreditExitUnhealthy":
+        return {errorName, message: "Instant swaps are temporarily paused while credit liquidity stabilizes."};
+      case "ECV_RedeemNoticeCutoffPassed":
+        return {errorName, message: "The 30-day notice window for the current quarterly withdrawal has closed."};
+      case "ECV_RedeemEpochUnwinding":
+      case "DiscountHook_RedeemEpochUnwinding":
+        return {
+          errorName,
+          message: "A quarterly withdrawal unwind is currently in progress; try again once it completes.",
+        };
+      case "ECV_NothingPending":
+        return {errorName, message: "There is no pending deposit to cancel."};
+      case "ECV_ZeroAmount":
+      case "DiscountHook_ZeroAmount":
+      case "DiscountRouter_ZeroAmount":
+        return {errorName, message: "Amount must be greater than zero."};
+      case "ECV_EpochNotSettled":
+        return {errorName, message: "This deposit batch has not settled yet."};
+      case "ECV_AlreadyClaimed":
+        return {errorName, message: "Shares for this batch have already been claimed."};
+      case "ECV_RedeemEpochNotClaimable":
+        return {errorName, message: "This quarterly withdrawal has not finalized yet."};
+      case "ECV_MaxOpenLtvExceeded":
+        return {errorName, message: "Borrowing is paused because vault LTV is at or above the safety ceiling."};
+      case "ECV_BorrowRateTooHigh":
+        return {errorName, message: "New borrowing is paused because the live borrow rate exceeds the vault safety cap."};
+      case "ECV_SlippageExceeded":
+      case "Router_SlippageExceeded":
+      case "DiscountRouter_SlippageExceeded":
+        return {errorName, message: "Live execution price moved outside your slippage protection; please re-quote."};
+      case "ECV_BatchSizeMismatch":
+        return {
+          errorName,
+          message: "The pending deposit batch changed while preparing this transaction; refresh and retry.",
+        };
+      case "ECV_TransferToVaultForbidden":
+        return {errorName, message: "Cannot transfer vault shares directly to the vault contract address."};
+      case "ECV_VaultNotKycAllowed":
+        return {errorName, message: "Vault compliance onboarding is still pending."};
+      case "Router_NoAvailableRoute":
+        return {errorName, message: "No active on-chain execution route returned a valid quote."};
+      case "Oracle_StaleFeed":
+      case "Oracle_ZeroPrice":
+      case "Oracle_IncompleteRound":
+        return {errorName, message: "Market price feeds are temporarily updating; please retry in a moment."};
+      case "DiscountHook_PrimaryFeedStale":
+      case "DiscountHook_PrimaryFeedInvalid":
+        return {
+          errorName,
+          message: "Chainlink 24/5 equity feed is currently closed or updating; instant swaps resume once live pricing updates.",
+        };
+      case "Oracle_FeedDivergence":
+        return {errorName, message: "Primary and secondary price feeds temporarily diverged; execution is paused for safety."};
+      case "DiscountHook_Paused":
+        return {errorName, message: "The instant liquidity pool is currently paused by risk controls."};
+      case "DiscountHook_ResaleDisabled":
+        return {errorName, message: "Discount buys are currently disabled on this pool."};
+      case "DiscountHook_VaultEmpty":
+        return {errorName, message: "This vault has no active supply yet; instant swaps open once the vault is seeded."};
+      case "DiscountHook_ZeroNav":
+        return {errorName, message: "Vault net asset value is currently zero or unavailable; instant swaps are halted."};
+      case "DiscountHook_ZeroOutput":
+      case "DiscountRouter_ZeroOutput":
+        return {errorName, message: "Amount is too small to produce a non-zero output."};
+      case "DiscountHook_AmountOverflow":
+      case "DiscountRouter_AmountOverflow":
+        return {errorName, message: "Amount exceeds the maximum supported swap size."};
+      case "DiscountHook_CowOrderInFlight":
+        return {errorName, message: "Instant swaps pause briefly while an automated vault equity order is filling."};
+      case "DiscountHook_MorphoLtvUnsafe":
+        return {errorName, message: "Instant swaps are temporarily paused while vault leverage rebalances."};
+      case "DiscountHook_ReservedSurplusPending":
+        return {
+          errorName,
+          message: "Instant swaps are temporarily paused while pending vault reserves settle.",
+        };
+      case "DiscountHook_UnadoptedTargetSurplus":
+        return {
+          errorName,
+          message: "Discount buys are temporarily paused while a vault surplus sweep completes; instant exits remain open.",
+        };
+      case "DiscountHook_InsufficientUsdcLiquidity": {
+        const [required, available] = decoded.args as readonly [bigint, bigint];
+        return {
+          errorName,
+          message: `Requested exit (${fmtUsdcShort(required)}) exceeds the pool's available USDC buffer (${fmtUsdcShort(available)}).`,
+        };
+      }
+      case "DiscountHook_InsufficientShareInventory": {
+        const [required, available] = decoded.args as readonly [bigint, bigint];
+        return {
+          errorName,
+          message: `Requested purchase (${fmtSharesShort(required)} shares) exceeds pool inventory (${fmtSharesShort(available)} shares available).`,
+        };
+      }
+      case "DiscountHook_ExceedsSingleSwapCap": {
+        const [amountUsdc, capUsdc] = decoded.args as readonly [bigint, bigint];
+        return {
+          errorName,
+          message: `Swap size (${fmtUsdcShort(amountUsdc)}) exceeds the single-swap cap (${fmtUsdcShort(capUsdc)}).`,
+        };
+      }
+      case "DiscountHook_ExceedsDailyOutflowCap": {
+        const [, dailyCap] = decoded.args as readonly [bigint, bigint];
+        return {
+          errorName,
+          message: `This exit would exceed the pool's rolling 24-hour USDC outflow cap (${fmtUsdcShort(dailyCap)}).`,
+        };
+      }
+      case "DiscountHook_VaultAllowlistNotReady":
+      case "DiscountHook_HookNotKycAllowed":
+        return {
+          errorName,
+          message: "Vault allowlist permissions for the instant liquidity pool are updating; please try again shortly.",
+        };
+      case "DiscountRouter_Expired":
+        return {errorName, message: "Swap quote deadline expired before confirmation; please retry."};
+      case "DiscountRouter_UnauthorizedHook":
+        return {errorName, message: "This instant liquidity pool is not currently authorized on the router."};
+      case "DiscountRouter_InvalidReceiver":
+        return {errorName, message: "Recipient address cannot be a contract blackhole or zero address."};
+      case "DiscountRouter_UnexpectedInputDelta":
+      case "CurrencyNotSettled":
+      case "HookCallFailed":
+        return {errorName, message: "Instant swap settlement could not complete on-chain; please re-quote and retry."};
+      case "PoolNotInitialized":
+        return {errorName, message: "This instant liquidity pool has not been initialized yet."};
+      case "ERC20InsufficientBalance":
+        return {errorName, message: "Insufficient token balance in your wallet for this transaction."};
+      case "ERC20InsufficientAllowance":
+        return {errorName, message: "Token approval is below the requested amount; approve and retry."};
+      case "SafeERC20FailedOperation":
+      case "ERC20TransferFailed":
+        return {errorName, message: "Token transfer failed; verify your wallet balance, approval, and compliance status."};
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decodes strictly known typed Solidity custom errors from revert hex bytes (including recursive
+ * Uniswap v4 `PoolManager` `WrappedError` unwrapping) without ever reflecting raw RPC/fetch error
+ * strings (safe to call in server-side API routes).
+ */
+export function decodeEquityCarryCustomError(err: unknown): {errorName: string; message: string} | null {
+  const hexData = extractHexErrorData(err);
+  if (!hexData) return null;
+  return decodeEquityCarryHexError(hexData, 0);
+}
+
 export function decodeEquityCarryError(err: unknown): string {
   if (!err) return "Transaction failed.";
 
   // Decode typed custom Solidity errors when viem/RPC supplies revert data.
-  const hexData = extractHexErrorData(err);
-  if (hexData) {
-    try {
-      const decoded = decodeErrorResult({abi: EQUITY_CARRY_VAULT_ABI, data: hexData});
-      switch (decoded.errorName) {
-        case "ECV_DepositBelowMinimum": {
-          const [amount, minimum] = decoded.args as readonly [bigint, bigint];
-          return `Deposit amount (${fmtUsdcShort(amount)}) is below the current minimum (${fmtUsdcShort(minimum)} USDC).`;
-        }
-        case "ECV_NotAllowlisted":
-          return "This wallet is not yet allowlisted for deposits into this vault.";
-        case "ECV_SanctionedAddress":
-          return "This wallet is restricted by compliance controls.";
-        case "ECV_DepositsPaused":
-          return "New deposits are temporarily paused.";
-        case "ECV_TvlCapExceeded": {
-          const [, cap] = decoded.args as readonly [bigint, bigint];
-          return `This deposit would exceed the vault capacity cap (${fmtUsdcShort(cap)}).`;
-        }
-        case "ECV_CreditExitUnhealthy":
-          return "Deposits are temporarily paused while credit liquidity stabilizes.";
-        case "ECV_RedeemNoticeCutoffPassed":
-          return "The 30-day notice window for the current quarterly withdrawal has closed.";
-        case "ECV_RedeemEpochUnwinding":
-          return "A quarterly withdrawal unwind is currently in progress; try again once it completes.";
-        case "ECV_NothingPending":
-          return "There is no pending deposit to cancel.";
-        case "ECV_ZeroAmount":
-          return "Amount must be greater than zero.";
-        case "ECV_EpochNotSettled":
-          return "This deposit batch has not settled yet.";
-        case "ECV_AlreadyClaimed":
-          return "Shares for this batch have already been claimed.";
-        case "ECV_RedeemEpochNotClaimable":
-          return "This quarterly withdrawal has not finalized yet.";
-        case "ECV_MaxOpenLtvExceeded":
-          return "Borrowing is paused because vault LTV is at or above the safety ceiling.";
-        case "ECV_BorrowRateTooHigh":
-          return "New borrowing is paused because the live borrow rate exceeds the vault safety cap.";
-        case "ECV_SlippageExceeded":
-        case "Router_SlippageExceeded":
-          return "Live execution price moved outside the vault slippage collar; please re-quote.";
-        case "ECV_BatchSizeMismatch":
-          return "The pending deposit batch changed while preparing this transaction; refresh and retry.";
-        case "Router_NoAvailableRoute":
-          return "No active on-chain execution route returned a valid quote.";
-        case "Oracle_StaleFeed":
-          return "Market price feeds are temporarily updating; please try again shortly.";
-        case "Oracle_FeedDivergence":
-          return "Primary and secondary price feeds temporarily diverged; execution is paused for safety.";
-        default:
-          break;
-      }
-    } catch {
-      // Fall through to string matching below.
-    }
-  }
+  const custom = decodeEquityCarryCustomError(err);
+  if (custom) return custom.message;
 
   const raw = err instanceof Error ? err.message : String(err);
   if (/User rejected|user denied|rejected the request/i.test(raw)) {
@@ -1103,9 +1462,22 @@ export function decodeEquityCarryError(err: unknown): string {
   if (/transfer amount exceeds balance|ERC20InsufficientBalance/i.test(raw)) {
     return "Insufficient token balance in your wallet for this transaction.";
   }
+  if (/transfer amount exceeds allowance|ERC20InsufficientAllowance/i.test(raw)) {
+    return "Token approval is below the requested amount; approve and retry.";
+  }
   if (/insufficient funds for gas|insufficient funds for intrinsic/i.test(raw)) {
     return "Insufficient ETH in your wallet to cover Ethereum network gas fees.";
   }
-  const firstLine = raw.split("\n")[0] ?? raw;
-  return firstLine.slice(0, 260);
+  const shortMsg =
+    err && typeof err === "object" && typeof (err as {shortMessage?: unknown}).shortMessage === "string"
+      ? (err as {shortMessage: string}).shortMessage.trim()
+      : "";
+  const source = shortMsg.length > 0 ? shortMsg : raw;
+  const lines = source
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const firstLine = lines[0] ?? source;
+  const display = firstLine.endsWith(":") && lines[1] ? `${firstLine} ${lines[1]}` : firstLine;
+  return display.slice(0, 260);
 }

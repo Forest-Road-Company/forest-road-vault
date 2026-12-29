@@ -1,20 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
 import {describe, expect, it} from "vitest";
-import {decodeFunctionData, encodeErrorResult, isAddress, toFunctionSelector} from "viem";
+import {decodeFunctionData, encodeErrorResult, getAddress, isAddress, parseAbi, toFunctionSelector} from "viem";
 import {
   BEST_EXECUTION_ROUTER_ABI,
   COW_ORDER_ESCROW_READ_ABI,
+  EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+  EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
   EQUITY_CARRY_ORACLE_ABI,
   EQUITY_CARRY_VAULT_ABI,
+  MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS,
+  MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS,
+  MAINNET_FRQQQ_VAULT_ADDRESS,
+  MAINNET_FRSPY_DISCOUNT_HOOK_ADDRESS,
+  MAINNET_FRSPY_VAULT_ADDRESS,
   MORPHO_BLUE_READ_ABI,
   buildDexSettleDepositSafeBatch,
   buildDexTrancheSafeBatch,
+  computeDiscountSwapMinOut,
   computeExactSusdfrFloor,
   computeExactTargetFloor,
   computeExpectedSettlementBorrow,
   computeNetEquityCarryApy,
   computePortfolioBreakdown,
+  decodeEquityCarryCustomError,
   decodeEquityCarryError,
   evaluateEquityDeploymentState,
   evaluateLiveEquityQuote,
@@ -555,11 +564,27 @@ describe("equityCarryVault production helper", () => {
         artifact: "CowOrderEscrow.sol/CowOrderEscrow.json",
         abi: COW_ORDER_ESCROW_READ_ABI,
       },
+      {
+        label: "EquityCarryDiscountHook",
+        artifact: "EquityCarryDiscountHook.sol/EquityCarryDiscountHook.json",
+        abi: EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+      },
+      {
+        label: "EquityCarryDiscountRouter",
+        artifact: "EquityCarryDiscountRouter.sol/EquityCarryDiscountRouter.json",
+        abi: EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+      },
     ];
 
     // Non-vacuous check even on frontend-only runners without `contracts/out/`
     const cowFnNames = COW_ORDER_ESCROW_READ_ABI.filter((i) => i.type === "function").map((i) => i.name);
     expect(cowFnNames).toEqual(expect.arrayContaining(["isOrderActive", "activeOrder", "activeFilledSellAmount"]));
+    const hookFnNames = EQUITY_CARRY_DISCOUNT_HOOK_ABI.filter((i) => i.type === "function").map((i) => i.name);
+    expect(hookFnNames).toEqual(
+      expect.arrayContaining(["config", "availableLiquidity", "quoteSellShares", "quoteBuyShares"]),
+    );
+    const routerFnNames = EQUITY_CARRY_DISCOUNT_ROUTER_ABI.filter((i) => i.type === "function").map((i) => i.name);
+    expect(routerFnNames).toEqual(expect.arrayContaining(["isHookAuthorized", "swapExactIn"]));
 
     const hasOutDir = fs.existsSync(outDir);
     if (!hasOutDir && process.env.REQUIRE_COMPILED_ARTIFACTS === "1") {
@@ -572,20 +597,30 @@ describe("equityCarryVault production helper", () => {
       expect(fs.existsSync(fullPath), `${label}: missing compiled Foundry artifact ${fullPath}`).toBe(true);
       const compiled = JSON.parse(fs.readFileSync(fullPath, "utf8")) as {abi: AbiEntry[]};
       const compiledFnMap = new Map<string, AbiEntry>();
+      const compiledErrSet = new Set<string>();
       for (const item of compiled.abi) {
         if (item.type === "function") {
           const sel = toFunctionSelector(item as unknown as Parameters<typeof toFunctionSelector>[0]);
           compiledFnMap.set(sel, item);
+        } else if (item.type === "error") {
+          const sel = toFunctionSelector(item as unknown as Parameters<typeof toFunctionSelector>[0]);
+          compiledErrSet.add(sel);
         }
       }
       for (const item of abi) {
-        if (item.type !== "function") continue;
-        const sel = toFunctionSelector(item as unknown as Parameters<typeof toFunctionSelector>[0]);
-        const match = compiledFnMap.get(sel);
-        expect(match, `${label}: selector ${sel} (${item.name}) missing from compiled ABI`).toBeDefined();
-        const expectedShapes = (match?.outputs ?? []).map(serializeParamShape);
-        const actualShapes = (item.outputs ?? []).map(serializeParamShape);
-        expect(actualShapes, `${label}.${item.name}: return output types mismatch`).toEqual(expectedShapes);
+        if (item.type === "function") {
+          const sel = toFunctionSelector(item as unknown as Parameters<typeof toFunctionSelector>[0]);
+          const match = compiledFnMap.get(sel);
+          expect(match, `${label}: selector ${sel} (${item.name}) missing from compiled ABI`).toBeDefined();
+          const expectedShapes = (match?.outputs ?? []).map(serializeParamShape);
+          const actualShapes = (item.outputs ?? []).map(serializeParamShape);
+          expect(actualShapes, `${label}.${item.name}: return output types mismatch`).toEqual(expectedShapes);
+        } else if (item.type === "error") {
+          const sel = toFunctionSelector(item as unknown as Parameters<typeof toFunctionSelector>[0]);
+          expect(compiledErrSet.has(sel), `${label}: error selector ${sel} (${item.name}) missing from compiled ABI`).toBe(
+            true,
+          );
+        }
       }
     }
   });
@@ -808,9 +843,10 @@ describe("equityCarryVault production helper", () => {
     ];
     for (const file of filesToCheck) {
       const text = fs.readFileSync(file, "utf8");
-      const matches = text.match(/0x[0-9a-fA-F]{40}/g) ?? [];
+      const matches = text.match(/\b0x[0-9a-fA-F]{40}\b/g) ?? [];
       for (const addr of matches) {
-        expect(isAddress(addr, {strict: true}), `${path.basename(file)} contains non-EIP-55 address ${addr}`).toBe(true);
+        expect(isAddress(addr, {strict: true}), `${path.basename(file)} contains invalid address ${addr}`).toBe(true);
+        expect(getAddress(addr), `${path.basename(file)} contains non-EIP-55 address ${addr}`).toBe(addr);
       }
     }
 
@@ -826,13 +862,31 @@ describe("equityCarryVault production helper", () => {
           oracle: string;
           router: string;
           cowOrderEscrow: string;
+          discountHook?: string;
+          discountRouter?: string;
         };
       }>;
+      option3Upgrade?: {
+        deployments?: Array<{contractName: string; address: string}>;
+      };
+      track1DiscountHook?: {
+        router: {address: string};
+        hooks: {
+          frQQQ: {address: string};
+          frSPY: {address: string};
+        };
+      };
     };
     const addressesPageText = fs.readFileSync(filesToCheck[0]!, "utf8");
     const guideText = fs.readFileSync(filesToCheck[1]!, "utf8");
     const auditRecordText = fs.readFileSync(filesToCheck[2]!, "utf8");
     expect((manifest.vaults ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(manifest.track1DiscountHook?.router.address).toBe(MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS);
+    expect(manifest.track1DiscountHook?.hooks.frQQQ.address).toBe(MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS);
+    expect(manifest.track1DiscountHook?.hooks.frSPY.address).toBe(MAINNET_FRSPY_DISCOUNT_HOOK_ADDRESS);
+    for (const dep of manifest.option3Upgrade?.deployments ?? []) {
+      expect(getAddress(dep.address), `manifest option3Upgrade.${dep.contractName} non-EIP-55`).toBe(dep.address);
+    }
     for (const entry of manifest.vaults ?? []) {
       const checks: Array<[string, string]> = [
         ["targetAsset", entry.targetAsset],
@@ -841,9 +895,12 @@ describe("equityCarryVault production helper", () => {
         ["oracle", entry.contracts.oracle],
         ["router", entry.contracts.router],
         ["cowOrderEscrow", entry.contracts.cowOrderEscrow],
+        ...(entry.contracts.discountHook ? ([["discountHook", entry.contracts.discountHook]] as Array<[string, string]>) : []),
+        ...(entry.contracts.discountRouter ? ([["discountRouter", entry.contracts.discountRouter]] as Array<[string, string]>) : []),
       ];
       for (const [field, expected] of checks) {
         expect(isAddress(expected, {strict: true}), `manifest ${entry.symbol}.${field} invalid EIP-55`).toBe(true);
+        expect(getAddress(expected), `manifest ${entry.symbol}.${field} non-EIP-55`).toBe(expected);
         expect(addressesPageText, `addresses/page.tsx missing canonical ${entry.symbol}.${field} (${expected})`).toContain(
           expected,
         );
@@ -858,5 +915,234 @@ describe("equityCarryVault production helper", () => {
         }
       }
     }
+  });
+
+  it("binds canonical Track 1 Discount Hook & Router for mainnet proxies, honors kill-switch and overrides, and decodes Hook/Router custom errors", () => {
+    const mainnetVaults = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS: MAINNET_FRSPY_VAULT_ADDRESS,
+    });
+    expect(mainnetVaults).toHaveLength(2);
+    expect(mainnetVaults[0]?.discountHookAddress).toBe(MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS);
+    expect(mainnetVaults[0]?.discountRouterAddress).toBe(MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS);
+    expect(mainnetVaults[1]?.discountHookAddress).toBe(MAINNET_FRSPY_DISCOUNT_HOOK_ADDRESS);
+    expect(mainnetVaults[1]?.discountRouterAddress).toBe(MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS);
+
+    // Kill-switch disables discount bindings (case-insensitive / "0" / "off") without disabling vaults
+    for (const offVal of ["false", "FALSE", "0", "off"]) {
+      const disabledHookVaults = resolveEquityCarryVaults({
+        NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+        NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+        NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED: offVal,
+      });
+      expect(disabledHookVaults).toHaveLength(1);
+      expect(disabledHookVaults[0]?.discountHookAddress).toBeNull();
+      expect(disabledHookVaults[0]?.discountRouterAddress).toBeNull();
+    }
+
+    // Malformed non-empty hook or router override fails closed (null) instead of silently falling back to mainnet constants
+    const badHookOverride = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS: MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS.toLowerCase(),
+    });
+    expect(badHookOverride[0]?.discountHookAddress).toBeNull();
+    expect(badHookOverride[0]?.discountRouterAddress).toBeNull();
+
+    const badRouterOverride = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS: "not-an-address",
+    });
+    expect(badRouterOverride[0]?.discountHookAddress).toBeNull();
+    expect(badRouterOverride[0]?.discountRouterAddress).toBeNull();
+
+    // Non-canonical custom vault never inherits mainnet hook/router unless explicit strict EIP-55 overrides are provided
+    const customNoHook = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: VALID_VAULT,
+    });
+    expect(customNoHook[0]?.discountHookAddress).toBeNull();
+    expect(customNoHook[0]?.discountRouterAddress).toBeNull();
+
+    // Slippage floor helper
+    expect(computeDiscountSwapMinOut(100_000_000n)).toBe(99_500_000n);
+    expect(computeDiscountSwapMinOut(1n, 50)).toBe(1n);
+    expect(computeDiscountSwapMinOut(0n, 50)).toBe(0n);
+    expect(() => computeDiscountSwapMinOut(100n, 10_000)).toThrow();
+
+    // Typed custom error decoding from both .data and viem ContractFunctionRevertedError .raw
+    const liqErrHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+      errorName: "DiscountHook_InsufficientUsdcLiquidity",
+      args: [30_000_000_000n, 25_000_000_000n],
+    });
+    const decodedFromRaw = decodeEquityCarryCustomError({cause: {raw: liqErrHex}});
+    expect(decodedFromRaw?.errorName).toBe("DiscountHook_InsufficientUsdcLiquidity");
+    expect(decodedFromRaw?.message).toContain("$30,000.00");
+    expect(decodedFromRaw?.message).toContain("$25,000.00");
+
+    const slipErrHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+      errorName: "DiscountRouter_SlippageExceeded",
+      args: [94_000_000n, 94_500_000n],
+    });
+    expect(decodeEquityCarryError({data: slipErrHex})).toMatch(/slippage protection/i);
+
+    // Distinct scope-accurate custom error messages (M-1 regression)
+    const reservedSurplusHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+      errorName: "DiscountHook_ReservedSurplusPending",
+      args: [500_000_000n, 100_000_000n],
+    });
+    expect(decodeEquityCarryCustomError({data: reservedSurplusHex})?.message).toMatch(/Instant swaps are temporarily paused/i);
+    expect(decodeEquityCarryCustomError({data: reservedSurplusHex})?.message).not.toMatch(/instant exits remain open/i);
+
+    const zeroNavHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+      errorName: "DiscountHook_ZeroNav",
+    });
+    expect(decodeEquityCarryCustomError({data: zeroNavHex})?.message).toMatch(/net asset value is currently zero/i);
+
+    const vaultCreditHex = encodeErrorResult({
+      abi: EQUITY_CARRY_VAULT_ABI,
+      errorName: "ECV_CreditExitUnhealthy",
+    });
+    expect(decodeEquityCarryCustomError({data: vaultCreditHex})?.message).toMatch(/Deposits are temporarily paused/i);
+
+    const oracleStaleHex = encodeErrorResult({
+      abi: EQUITY_CARRY_VAULT_ABI,
+      errorName: "Oracle_StaleFeed",
+      args: [MAINNET_FRQQQ_VAULT_ADDRESS, 100n, 200n],
+    });
+    expect(decodeEquityCarryCustomError({data: oracleStaleHex})?.message).toMatch(/Market price feeds are temporarily updating/i);
+
+    // Server-safe decodeEquityCarryCustomError never reflects raw non-hex URL messages
+    expect(decodeEquityCarryCustomError(new Error("https://rpc.example.invalid/v2/secret"))).toBeNull();
+
+    // Non-mainnet chains (e.g. Sepolia 11155111) NEVER auto-bind canonical mainnet hook/router defaults
+    const sepoliaVaults = resolveEquityCarryVaults(
+      {
+        NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+        NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      },
+      11155111,
+    );
+    expect(sepoliaVaults).toHaveLength(1);
+    expect(sepoliaVaults[0]?.discountHookAddress).toBeNull();
+    expect(sepoliaVaults[0]?.discountRouterAddress).toBeNull();
+
+    // Fail-closed kill-switch on any non-empty value outside "" | "true" | "1" | "on"
+    for (const badSwitch of ["disabled", "no", "flase", "FALSE", "off"]) {
+      const blocked = resolveEquityCarryVaults({
+        NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+        NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+        NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED: badSwitch,
+      });
+      expect(blocked[0]?.discountHookAddress).toBeNull();
+      expect(blocked[0]?.discountRouterAddress).toBeNull();
+    }
+
+    // Address collision guard: hook === router or router === vault fails closed to null
+    const collidedHookRouter = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS: MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS: MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS,
+    });
+    expect(collidedHookRouter[0]?.discountHookAddress).toBeNull();
+    expect(collidedHookRouter[0]?.discountRouterAddress).toBeNull();
+
+    const collidedRouterVault = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+    });
+    expect(collidedRouterVault[0]?.discountHookAddress).toBeNull();
+    expect(collidedRouterVault[0]?.discountRouterAddress).toBeNull();
+
+    // Uniswap v4 WrappedError recursive unwrapping (Hook revert and Vault revert inside PoolManager)
+    const wrappedAbi = parseAbi(["error WrappedError(address target, bytes4 selector, bytes reason, bytes details)"]);
+    const wrappedHookErrHex = encodeErrorResult({
+      abi: wrappedAbi,
+      errorName: "WrappedError",
+      args: [MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS, "0x575e24b4", liqErrHex, "0x"],
+    });
+    const unwrappedHook = decodeEquityCarryCustomError({cause: {raw: wrappedHookErrHex}});
+    expect(unwrappedHook?.errorName).toBe("DiscountHook_InsufficientUsdcLiquidity");
+    expect(unwrappedHook?.message).toContain("$30,000.00");
+
+    const notAllowlistedHex = encodeErrorResult({
+      abi: EQUITY_CARRY_VAULT_ABI,
+      errorName: "ECV_NotAllowlisted",
+      args: [MAINNET_FRQQQ_VAULT_ADDRESS],
+    });
+    const wrappedAllowlistHex = encodeErrorResult({
+      abi: wrappedAbi,
+      errorName: "WrappedError",
+      args: [MAINNET_FRQQQ_VAULT_ADDRESS, "0xa9059cbb", notAllowlistedHex, "0x"],
+    });
+    expect(decodeEquityCarryCustomError({data: wrappedAllowlistHex})?.errorName).toBe("ECV_NotAllowlisted");
+    expect(decodeEquityCarryError({data: wrappedAllowlistHex})).toMatch(/allowlisted/i);
+
+    // UnexpectedInputDelta, ShareInventory, and standard ERC20 balance/allowance error decoding
+    const unexpectedDeltaHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_ROUTER_ABI,
+      errorName: "DiscountRouter_UnexpectedInputDelta",
+      args: [99n, 100n],
+    });
+    expect(decodeEquityCarryCustomError({data: unexpectedDeltaHex})?.errorName).toBe(
+      "DiscountRouter_UnexpectedInputDelta",
+    );
+    expect(decodeEquityCarryError({data: unexpectedDeltaHex})).toMatch(/settlement could not complete/i);
+
+    const shareInvHex = encodeErrorResult({
+      abi: EQUITY_CARRY_DISCOUNT_HOOK_ABI,
+      errorName: "DiscountHook_InsufficientShareInventory",
+      args: [500n * 10n ** 18n, 125n * 10n ** 18n],
+    });
+    expect(decodeEquityCarryCustomError({data: shareInvHex})?.message).toContain("125");
+
+    const erc20Abi = parseAbi([
+      "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+      "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
+    ]);
+    const balHex = encodeErrorResult({
+      abi: erc20Abi,
+      errorName: "ERC20InsufficientBalance",
+      args: [MAINNET_FRQQQ_VAULT_ADDRESS, 1n, 2n],
+    });
+    expect(decodeEquityCarryCustomError({data: balHex})?.message).toMatch(/Insufficient token balance/i);
+    const allowHex = encodeErrorResult({
+      abi: erc20Abi,
+      errorName: "ERC20InsufficientAllowance",
+      args: [MAINNET_ECV_DISCOUNT_ROUTER_ADDRESS, 1n, 2n],
+    });
+    expect(decodeEquityCarryCustomError({data: allowHex})?.message).toMatch(/approval is below the requested amount/i);
+
+    // Mainnet USDC string revert ("ERC20: transfer amount exceeds allowance") & multi-line viem shortMessage (B-4)
+    expect(
+      decodeEquityCarryError(
+        new Error('The contract function "swapExactIn" reverted with the following reason:\nERC20: transfer amount exceeds allowance'),
+      ),
+    ).toMatch(/approval is below the requested amount/i);
+    expect(
+      decodeEquityCarryError(
+        new Error('The contract function "swapExactIn" reverted with the following reason:\nCustom pool condition'),
+      ),
+    ).toContain("Custom pool condition");
+
+    // Duplicate discountHookAddress across frQQQ and frSPY fails closed to null on both vaults
+    const dupHookVaults = resolveEquityCarryVaults({
+      NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: MAINNET_FRQQQ_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRSPY_ADDRESS: MAINNET_FRSPY_VAULT_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS: MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS,
+      NEXT_PUBLIC_EQUITY_CARRY_FRSPY_DISCOUNT_HOOK_ADDRESS: MAINNET_FRQQQ_DISCOUNT_HOOK_ADDRESS,
+    });
+    expect(dupHookVaults).toHaveLength(2);
+    expect(dupHookVaults[0]?.discountHookAddress).toBeNull();
+    expect(dupHookVaults[1]?.discountHookAddress).toBeNull();
   });
 });

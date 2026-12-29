@@ -1839,5 +1839,188 @@ describe("safe read micro-caching", () => {
         {chainId: 1, env: enabledEnv},
       )?.code,
     ).toBe(-32602);
+
+    // 6. vault.approve(discountRouter, amount) allowed at depth 0, refused inside Multicall3
+    const discountRouter = "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae" as const;
+    const frqqqHook = "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888" as const;
+    const approveData = encodeFunctionData({
+      abi: parseAbi(["function approve(address spender, uint256 amount) returns (bool)"]),
+      functionName: "approve",
+      args: [discountRouter, 100n * 10n ** 18n],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: ecvFrqqq, data: approveData}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+    const nestedApprove = encodeFunctionData({
+      abi: parseAbi(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable"]),
+      functionName: "aggregate3",
+      args: [[{target: ecvFrqqq, allowFailure: false, callData: approveData}]],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [{to: "0xcA11bde05977b3631167028862be2a173976CA11", data: nestedApprove}, "latest"],
+        },
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // 7. EquityCarryDiscountRouter.swapExactIn allowed strictly at depth 0 with allowlisted hook & canonical 196-byte ABI
+    const discountRouterAbi = parseAbi([
+      "function swapExactIn(address hook, bool isUserSell, uint256 amountIn, uint256 minAmountOut, address receiver, uint256 deadline) returns (uint256)",
+      "function setHookAuthorized(address hook, bool authorized)",
+    ]);
+    const validSwap = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "swapExactIn",
+      args: [frqqqHook, true, 100n * 10n ** 18n, 94_000_000n, "0x010B23B2f2A5F6bC4ce0c68A5f65c248c1129831", 1_900_000_000n],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: validSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_estimateGas", params: [{to: discountRouter, data: validSwap}]},
+        {chainId: 1, env: enabledEnv},
+      ),
+    ).toBeNull();
+
+    // Kill-switch refuses discount router calls
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: validSwap}, "latest"]},
+        {chainId: 1, env: {...enabledEnv, NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_HOOK_ENABLED: "false"}},
+      )?.code,
+    ).toBe(-32602);
+
+    // Arbitrary unallowlisted hook address is refused
+    const badHookSwap = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "swapExactIn",
+      args: [
+        "0x000000000000000000000000000000000000dEaD",
+        true,
+        100n * 10n ** 18n,
+        94_000_000n,
+        "0x010B23B2f2A5F6bC4ce0c68A5f65c248c1129831",
+        1_900_000_000n,
+      ],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: badHookSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // Non-canonical bool (0x02) or trailing bytes refused
+    const badBoolSwap = `${validSwap.slice(0, 74)}${"00".repeat(31)}02${validSwap.slice(138)}`;
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: badBoolSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: `${validSwap}00`}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // Zero receiver, zero amountIn, or amountIn > INT128_MAX refused (L-1 defense-in-depth)
+    const zeroReceiverSwap = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "swapExactIn",
+      args: [frqqqHook, true, 100n * 10n ** 18n, 94_000_000n, "0x0000000000000000000000000000000000000000", 1_900_000_000n],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: zeroReceiverSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+    const zeroAmountSwap = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "swapExactIn",
+      args: [frqqqHook, true, 0n, 0n, "0x010B23B2f2A5F6bC4ce0c68A5f65c248c1129831", 1_900_000_000n],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: zeroAmountSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+    const overflowAmountSwap = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "swapExactIn",
+      args: [frqqqHook, true, 1n << 127n, 1n, "0x010B23B2f2A5F6bC4ce0c68A5f65c248c1129831", 1_900_000_000n],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: overflowAmountSwap}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // Unauthorized admin selector on discount router refused
+    const adminSwapCall = encodeFunctionData({
+      abi: discountRouterAbi,
+      functionName: "setHookAuthorized",
+      args: [frqqqHook, false],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: adminSwapCall}, "latest"]},
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // Non-mainnet chain (Sepolia 11155111) NEVER auto-allowlists canonical mainnet DiscountRouter
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: validSwap}, "latest"]},
+        {chainId: 11155111, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
+
+    // Reserved non-vault target (e.g. Multicall3) configured as ECV vault never allowlists its DiscountRouter override
+    expect(
+      rpcProxyEntryRefusal(
+        {method: "eth_call", params: [{to: discountRouter, data: validSwap}, "latest"]},
+        {
+          chainId: 1,
+          env: {
+            NEXT_PUBLIC_EQUITY_CARRY_VAULT_ENABLED: "true",
+            NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_ADDRESS: "0xcA11bde05977b3631167028862be2a173976CA11",
+            NEXT_PUBLIC_EQUITY_CARRY_FRQQQ_DISCOUNT_HOOK_ADDRESS: frqqqHook,
+            NEXT_PUBLIC_EQUITY_CARRY_DISCOUNT_ROUTER_ADDRESS: discountRouter,
+          },
+        },
+      )?.code,
+    ).toBe(-32602);
+
+    // Nested swapExactIn inside Multicall3.aggregate3 refused (depth > 0)
+    const nestedSwap = encodeFunctionData({
+      abi: parseAbi(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable"]),
+      functionName: "aggregate3",
+      args: [[{target: discountRouter, allowFailure: false, callData: validSwap}]],
+    });
+    expect(
+      rpcProxyEntryRefusal(
+        {
+          method: "eth_call",
+          params: [{to: "0xcA11bde05977b3631167028862be2a173976CA11", data: nestedSwap}, "latest"],
+        },
+        {chainId: 1, env: enabledEnv},
+      )?.code,
+    ).toBe(-32602);
   });
 });

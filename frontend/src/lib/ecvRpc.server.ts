@@ -27,12 +27,18 @@ const RPC_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB
 const COW_MAX_RESPONSE_BYTES = 32 * 1024; // 32 KiB
 const MAX_VERIFIED_UPSTREAMS = 64;
 const PRIMARY_COOLDOWN_MS = 30_000;
+const CHAIN_MISMATCH_TTL_MS = 60_000;
 const COW_CACHE_TTL_MS = 8_000;
 const COW_CACHE_MAX_ENTRIES = 64;
+const DISCOUNT_QUOTE_CACHE_TTL_MS = 3_500;
+const DISCOUNT_QUOTE_CACHE_MAX_ENTRIES = 64;
+const STATE_CACHE_TTL_MS = 4_000;
+const STATE_CACHE_MAX_ENTRIES = 16;
 const STORAGE_CACHE_TTL_MS = 60_000;
 const STORAGE_CACHE_MAX_ENTRIES = 32;
 
 const verifiedUpstreams = new Set<string>();
+const chainMismatchUntil = new Map<string, number>();
 const pendingChainVerifications = new Map<string, Promise<boolean>>();
 const primaryCooldownUntil = new Map<string, number>();
 
@@ -45,21 +51,205 @@ export interface CowQuoteResult {
 export interface CachedVaultStorageConfig {
   readonly minDepositUsdc: bigint;
   readonly minFirstDepositUsdc: bigint;
-  readonly managementFeeBps: number;
-  readonly performanceFeeBps: number;
+}
+
+interface MonotonicCacheEntry {
+  readonly expiresAt: number;
+  readonly blockNumber: bigint | null;
+  readonly body: Record<string, unknown>;
 }
 
 const cowQuoteCache = new Map<string, {expiresAt: number; result: CowQuoteResult}>();
 const cowQuoteInFlight = new Map<string, Promise<CowQuoteResult>>();
-const vaultStorageCache = new Map<string, {expiresAt: number; value: CachedVaultStorageConfig}>();
+const discountQuoteCache = new Map<string, MonotonicCacheEntry>();
+const discountQuoteInFlight = new Map<string, Promise<{status: 200 | 502; body: Record<string, unknown>}>>();
+const ecvStateCache = new Map<string, MonotonicCacheEntry>();
+const ecvStateInFlight = new Map<
+  string,
+  Promise<{status: 200 | 502; blockNumber?: bigint; body: Record<string, unknown>}>
+>();
+const vaultStorageCache = new Map<
+  string,
+  {expiresAt: number; blockNumber: bigint | null; value: CachedVaultStorageConfig}
+>();
 
 export function resetEcvRpcStateForTests(): void {
   verifiedUpstreams.clear();
+  chainMismatchUntil.clear();
   pendingChainVerifications.clear();
   primaryCooldownUntil.clear();
   cowQuoteCache.clear();
   cowQuoteInFlight.clear();
+  discountQuoteCache.clear();
+  discountQuoteInFlight.clear();
+  ecvStateCache.clear();
+  ecvStateInFlight.clear();
   vaultStorageCache.clear();
+}
+
+/**
+ * Returns true when an error wrapped inside viem `multicall({allowFailure: true})` came from an outer
+ * HTTP/RPC/timeout transport failure rather than a deterministic Solidity subcall revert.
+ */
+export function isOuterRpcTransportError(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== "object" || depth > 5) return false;
+  const name = (err as {name?: unknown}).name;
+  if (
+    name === "HttpRequestError" ||
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    name === "RpcRequestError" ||
+    name === "LimitExceededRpcError" ||
+    name === "InternalRpcError" ||
+    name === "ResourceUnavailableRpcError"
+  ) {
+    return true;
+  }
+  const cause = (err as {cause?: unknown}).cause;
+  return cause && cause !== err ? isOuterRpcTransportError(cause, depth + 1) : false;
+}
+
+/**
+ * Rethrows outer RPC transport failures that viem `multicall({allowFailure: true})` otherwise
+ * swallows into per-entry `{status: "failure"}` results, allowing `withEcvRpcFailover` to trip
+ * primary cooldown and retry the fallback RPC while keeping deterministic Solidity reverts local.
+ */
+export function rethrowIfMulticallTransportFailure(
+  results: readonly {status: "success" | "failure"; error?: unknown}[],
+): void {
+  const transportFailure = results.find((r) => r.status === "failure" && isOuterRpcTransportError(r.error));
+  if (transportFailure) {
+    throw transportFailure.error;
+  }
+}
+
+function parseCachedBlockNumber(body: Record<string, unknown>, explicitBlock?: bigint): bigint | null {
+  if (explicitBlock !== undefined) return explicitBlock;
+  const raw = body.blockNumber;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) {
+    return BigInt(raw);
+  }
+  return null;
+}
+
+async function withMonotonicLruResponseCache<
+  T extends {status: 200 | 502; blockNumber?: bigint; body: Record<string, unknown>},
+>(params: {
+  readonly cache: Map<string, MonotonicCacheEntry>;
+  readonly inFlight: Map<string, Promise<T>>;
+  readonly ttlMs: number;
+  readonly maxEntries: number;
+  readonly cacheKey: string;
+  readonly bypassCache: boolean;
+  readonly signal?: AbortSignal;
+  readonly compute: () => Promise<T>;
+}): Promise<{status: 200 | 502; body: Record<string, unknown>}> {
+  if (params.signal?.aborted) {
+    const abortErr = new Error("request_aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+
+  const now = Date.now();
+  if (!params.bypassCache) {
+    const cached = params.cache.get(params.cacheKey);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        params.cache.delete(params.cacheKey);
+        params.cache.set(params.cacheKey, cached);
+        return {status: 200, body: cached.body};
+      }
+      params.cache.delete(params.cacheKey);
+    }
+
+    const existing = params.inFlight.get(params.cacheKey);
+    if (existing) {
+      const res = await raceWithSignal(existing, params.signal);
+      return {status: res.status, body: res.body};
+    }
+  }
+
+  const created = params
+    .compute()
+    .then((res) => {
+      if (res.status === 200) {
+        const writeNow = Date.now();
+        const existingEntry = params.cache.get(params.cacheKey);
+        const existingBlock = existingEntry && existingEntry.expiresAt > writeNow ? existingEntry.blockNumber : null;
+        const incomingBlock = parseCachedBlockNumber(res.body, res.blockNumber);
+        const isStaleOverwrite =
+          existingBlock !== null && incomingBlock !== null && incomingBlock < existingBlock;
+        if (!isStaleOverwrite) {
+          // Delete before capacity check so warm-key updates never evict unrelated entries and move to MRU tail.
+          params.cache.delete(params.cacheKey);
+          if (params.cache.size >= params.maxEntries) {
+            for (const [k, v] of params.cache) {
+              if (v.expiresAt <= writeNow) params.cache.delete(k);
+            }
+            if (params.cache.size >= params.maxEntries) {
+              const oldestKey = params.cache.keys().next().value;
+              if (oldestKey !== undefined) params.cache.delete(oldestKey);
+            }
+          }
+          params.cache.set(params.cacheKey, {
+            expiresAt: writeNow + params.ttlMs,
+            blockNumber: incomingBlock,
+            body: res.body,
+          });
+        }
+      }
+      return res;
+    })
+    .finally(() => {
+      if (params.inFlight.get(params.cacheKey) === created) {
+        params.inFlight.delete(params.cacheKey);
+      }
+    });
+  created.catch(() => undefined);
+
+  if (!params.bypassCache) {
+    params.inFlight.set(params.cacheKey, created);
+  }
+  const settled = await raceWithSignal(created, params.signal);
+  return {status: settled.status, body: settled.body};
+}
+
+/**
+ * Bounded 3.5s LRU micro-cache + signal-isolated in-flight deduplication for `/api/equity-carry/discount-quote`.
+ * Pass `bypassCache: true` (`?fresh=1`) on explicit user refresh or post-approval pre-swap re-quotes.
+ */
+export async function withCachedDiscountQuote(params: {
+  readonly cacheKey: string;
+  readonly bypassCache: boolean;
+  readonly signal?: AbortSignal;
+  readonly compute: () => Promise<{status: 200 | 502; body: Record<string, unknown>}>;
+}): Promise<{status: 200 | 502; body: Record<string, unknown>}> {
+  return withMonotonicLruResponseCache({
+    cache: discountQuoteCache,
+    inFlight: discountQuoteInFlight,
+    ttlMs: DISCOUNT_QUOTE_CACHE_TTL_MS,
+    maxEntries: DISCOUNT_QUOTE_CACHE_MAX_ENTRIES,
+    ...params,
+  });
+}
+
+/**
+ * Bounded 4s LRU micro-cache + signal-isolated in-flight deduplication for unauthenticated default
+ * `/api/equity-carry/state` snapshots (`account === null` with default quote inputs).
+ */
+export async function withCachedEcvState(params: {
+  readonly cacheKey: string;
+  readonly bypassCache: boolean;
+  readonly signal?: AbortSignal;
+  readonly compute: () => Promise<{status: 200 | 502; blockNumber?: bigint; body: Record<string, unknown>}>;
+}): Promise<{status: 200 | 502; body: Record<string, unknown>}> {
+  return withMonotonicLruResponseCache({
+    cache: ecvStateCache,
+    inFlight: ecvStateInFlight,
+    ttlMs: STATE_CACHE_TTL_MS,
+    maxEntries: STATE_CACHE_MAX_ENTRIES,
+    ...params,
+  });
 }
 
 export function getCachedVaultStorageConfig(vaultAddress: Address): CachedVaultStorageConfig | null {
@@ -73,9 +263,24 @@ export function getCachedVaultStorageConfig(vaultAddress: Address): CachedVaultS
   return entry.value;
 }
 
-export function setCachedVaultStorageConfig(vaultAddress: Address, value: CachedVaultStorageConfig): void {
+export function setCachedVaultStorageConfig(
+  vaultAddress: Address,
+  value: CachedVaultStorageConfig,
+  blockNumber?: bigint,
+): void {
   const now = Date.now();
   const key = `${EXPECTED_CHAIN.id}:${vaultAddress.toLowerCase()}`;
+  const existing = vaultStorageCache.get(key);
+  if (
+    existing &&
+    existing.expiresAt > now &&
+    existing.blockNumber !== null &&
+    blockNumber !== undefined &&
+    blockNumber < existing.blockNumber
+  ) {
+    return;
+  }
+  vaultStorageCache.delete(key);
   if (vaultStorageCache.size >= STORAGE_CACHE_MAX_ENTRIES) {
     for (const [k, v] of vaultStorageCache) {
       if (v.expiresAt <= now) vaultStorageCache.delete(k);
@@ -85,7 +290,7 @@ export function setCachedVaultStorageConfig(vaultAddress: Address, value: Cached
       if (oldest !== undefined) vaultStorageCache.delete(oldest);
     }
   }
-  vaultStorageCache.set(key, {expiresAt: now + STORAGE_CACHE_TTL_MS, value});
+  vaultStorageCache.set(key, {expiresAt: now + STORAGE_CACHE_TTL_MS, blockNumber: blockNumber ?? null, value});
 }
 
 /**
@@ -288,13 +493,33 @@ async function ensureUpstreamChainVerified(
 ): Promise<boolean> {
   const key = `${EXPECTED_CHAIN.id}:${rpcUrl}`;
   if (verifiedUpstreams.has(key)) return true;
+  const mismatchExpiry = chainMismatchUntil.get(key);
+  if (mismatchExpiry !== undefined) {
+    if (Date.now() < mismatchExpiry) return false;
+    chainMismatchUntil.delete(key);
+  }
 
   let check = pendingChainVerifications.get(key);
   if (!check) {
     const probeClient = makeEcvClient(rpcUrl, Math.min(probeTimeoutMs, 5_000));
     const created = (async () => {
       const actualChainId = await probeClient.getChainId();
-      if (actualChainId !== EXPECTED_CHAIN.id) return false;
+      if (actualChainId !== EXPECTED_CHAIN.id) {
+        const now = Date.now();
+        chainMismatchUntil.delete(key);
+        if (chainMismatchUntil.size >= MAX_VERIFIED_UPSTREAMS) {
+          for (const [k, exp] of chainMismatchUntil) {
+            if (exp <= now) chainMismatchUntil.delete(k);
+          }
+          if (chainMismatchUntil.size >= MAX_VERIFIED_UPSTREAMS) {
+            const oldest = chainMismatchUntil.keys().next().value;
+            if (oldest !== undefined) chainMismatchUntil.delete(oldest);
+          }
+        }
+        chainMismatchUntil.set(key, now + CHAIN_MISMATCH_TTL_MS);
+        return false;
+      }
+      chainMismatchUntil.delete(key);
       if (verifiedUpstreams.size >= MAX_VERIFIED_UPSTREAMS) {
         verifiedUpstreams.clear();
       }
@@ -330,7 +555,7 @@ export async function withEcvRpcFailover<T>(params: {
   readonly timeoutMs: number;
   readonly totalBudgetMs?: number;
   readonly signal?: AbortSignal;
-  readonly run: (client: PublicClient) => Promise<T>;
+  readonly run: (client: PublicClient, attemptSignal: AbortSignal) => Promise<T>;
 }): Promise<T> {
   const candidates = resolveValidatedRpcCandidates();
   if (candidates.length === 0) {
@@ -372,7 +597,7 @@ export async function withEcvRpcFailover<T>(params: {
       if (!ok) {
         throw new EcvChainMismatchError();
       }
-      const runPromise = params.run(client);
+      const runPromise = params.run(client, attemptSignal);
       // Avoid unhandled rejection if attemptSignal aborts before runPromise settles
       runPromise.catch(() => undefined);
       const value = await raceWithSignal(runPromise, attemptSignal);
@@ -384,14 +609,21 @@ export async function withEcvRpcFailover<T>(params: {
       lastErr = err;
       // Only caller disconnect short-circuits failover; per-attempt budget timeouts trigger cooldown & fallback
       if (params.signal?.aborted) throw err;
+      // Align with `/api/rpc`: primary chain mismatch fails closed immediately rather than masking misconfiguration.
+      if (err instanceof EcvChainMismatchError && (candidate.role === "primary" || i + 1 >= candidates.length)) {
+        throw err;
+      }
       if (candidate.role === "primary" && hasFallback) {
         primaryCooldownUntil.set(primaryCooldownKey, Date.now() + PRIMARY_COOLDOWN_MS);
       }
-      if (err instanceof EcvChainMismatchError && i + 1 >= candidates.length) {
-        throw err;
-      }
     } finally {
       clearTimeout(attemptTimer);
+      // Cancel any orphaned background subcalls (e.g., `storageReadsPromise` or sibling multicalls) on attempt exit.
+      if (!attemptController.signal.aborted) {
+        const endedErr = new Error("rpc_attempt_ended");
+        endedErr.name = "AbortError";
+        attemptController.abort(endedErr);
+      }
     }
   }
   throw lastErr ?? new Error("rpc_failed");
@@ -535,6 +767,7 @@ export async function fetchCowMainnetQuote(params: {
 
         const result: CowQuoteResult = {buyAmount, feeAmount, error: null};
         const writeNow = Date.now();
+        cowQuoteCache.delete(cacheKey);
         if (cowQuoteCache.size >= COW_CACHE_MAX_ENTRIES) {
           for (const [k, v] of cowQuoteCache) {
             if (v.expiresAt <= writeNow) cowQuoteCache.delete(k);

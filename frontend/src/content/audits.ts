@@ -90,22 +90,50 @@ export const AUDITS: AuditReport[] = [
   {
     slug: "2026-12-20-equity-carry-vault-reviews",
     file: "audits/2026-12-20-equity-carry-vault-reviews.md",
-    title: "Equity-Carry Vaults (frQQQ & frSPY): contracts, Uniswap v4 route, CoW escrow, KMS signer & keeper reviews (16–21 December 2026)",
+    title: "Equity-Carry Vaults (frQQQ & frSPY): contracts, Uniswap v4 route, Option 3, Discount Hook, CoW escrow, KMS signer & keeper reviews (16–28 December 2026)",
     eyebrow: "Product & keeper reviews",
-    date: "2026-12-21",
-    dateLabel: "21 December 2026",
+    date: "2026-12-28",
+    dateLabel: "28 December 2026",
     external: false,
     baseline:
-      "Deployed Ethereum Mainnet frQQQ (0x2d77...116a, block 26,669,715) and frSPY (0xFa45...465c, block 26,669,729) from release 3cb93cd2 (frozen ce020143), PR #210 (b4fe7302 / da0437a4 / b2d6cc92), PR #211 (dfebf29c), PR #217 (a62f2efe), and Option 2 Uniswap v4 route PR #218 / #219 (74880769 / 62d930b6 / 06a17484)",
+      "Deployed Ethereum Mainnet frQQQ (0x2d77...116a) and frSPY (0xFa45...465c) upgraded to Option 3 V2 implementation 0xcFEC...5971 (FRV-ECV-OPTION3-01, block 26,728,640, commit 37fe20f5 / f89ac938), plus Option 2 Uniswap v4 routes (74880769 / 62d930b6 / 06a17484), Track 1 Uniswap v4 Discount Hooks (frQQQ 0xD5ce...2888 seeded with $25,000 USDC at block 26,731,477, frSPY 0x9515...e888 deployed unfunded) & EquityCarryDiscountRouter (0x37C4...22ae, blocks 26,729,753-26,729,757, PR #231 498b5377 / PR #235 a45cb229), and live keeper releases PR #210/#211/#217 (a62f2efe)",
     scope:
-      "EquityCarryVault (ERC-7540 UUPS proxy), EquityCarryVaultCoreLib, EquityCarryVaultCowLib, EquityCarryOracle, BestExecutionRouter, DexUSDfrStakeSUSDfrRoute + UniswapV4DexSwapAdapter (Option 2 permissionless Uniswap v4 deposit routing), CowOrderEscrow, AWS KMS policy signers (keeper-signer/ ECV lanes), off-chain equity-carry-keeper/ (24/7 slippage-gated auto-settle, adaptive equity slicing, ComposableCoW TWAP, LTV defense), and /equity-carry frontend. Excludes third-party protocol/issuer risk (QQQx/SPYx, CoW solvers, Morpho Blue, Uniswap v4, Chainlink, Pyth) and COW_DELEVERAGE_ENABLED (kept false in production).",
+      "EquityCarryVault (ERC-7540 UUPS proxy & Option 3 V2 linked libraries: EquityCarryVaultLogic, EquityCarryVaultUnwindLib, EquityCarryVaultCowLib, EquityCarryVaultMath, EquityCarryVaultBucketLib, EquityCarryVaultRedeemLib), EquityCarryOracle, BestExecutionRouter, DexUSDfrStakeSUSDfrRoute + UniswapV4DexSwapAdapter (Option 2 permissionless Uniswap v4 deposit routing), EquityCarryDiscountHook & EquityCarryDiscountRouter (Track 1 Uniswap v4 instant exit / discount resale), CowOrderEscrow, AWS KMS policy signers (keeper-signer/ ECV lanes), off-chain equity-carry-keeper/ (24/7 slippage-gated auto-settle, adaptive equity slicing, ComposableCoW TWAP, LTV defense), and /equity-carry frontend. Excludes third-party protocol/issuer risk (QQQx/SPYx, CoW solvers, Morpho Blue, Uniswap v4, Chainlink, Pyth) and COW_DELEVERAGE_ENABLED (kept false in production).",
     method:
-      "Multi-round adversarial review combining Corrovera Crucible Fix-Checks #1–#5 (AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY: 206–214 Foundry tests, 229,376 invariant calls / 0 reverts, pinned mainnet CoW fork pass, 77/77 EIP-170 checks, 85/85 storage layouts), two independent adversarial freeze reviews (427bbce4 & ce020143), PR #210 Independent Review R1 (18603e9f) and Fix-Check #1 (b4fe7302: 217/217 signer tests, 15/15 new behavioral mutants killed, 91/91 keeper tests), PR #211 gas-cap verification (dfebf29c: 3/3 behavioral gas-cap mutants killed, 93/93 keeper tests), PR #217 CoW TWAP verification (a62f2efe: 94/94 keeper tests + live mainnet 1.005730 QQQx TWAP fill), Corrovera Crucible Option 2 R1 (3a9df2b0) and Fix-Check #1 GO (74880769: 8/8 Forge tests, real-production Uniswap v4 3-state pinned mainnet fork at block 26,677,975 with 0 wei primary USDfr mint, CI-pinned Slither 0.11.5, 20/20 assurance controls, 4/4 Etherscan verified), finalized block 26,669,824 24/24 bytecode & timelock-exclusivity checks, and live mainnet non-KYC Uniswap v4 fork + block 26,679,446 open-deposit verification. Explicit limits: independent PR #210 offline live-fork replay was BLOCKED_TECHNICAL (verified via live mainnet eth_simulateV1 + Batch #1 execution); automated and independent engineering reviews complement and do not replace an external third-party human security firm audit.",
+      "Multi-round adversarial review combining Corrovera Crucible Fix-Checks #1–#5 (AUTOMATED_AND_EXECUTION_BENCHMARK_ONLY_NO_HUMAN_STUDY: 206–214 Foundry tests, 229,376 invariant calls / 0 reverts, pinned mainnet CoW fork pass, 77/77 EIP-170 checks, 85/85 storage layouts), two independent adversarial freeze reviews (427bbce4 & ce020143), PR #210/#211/#217 keeper & signer Fix-Checks (217/217 signer tests, 18 behavioral mutants killed, 94/94 keeper tests), Corrovera Crucible Option 2 Fix-Check #1 GO (74880769: 8/8 Forge tests, block 26,677,975 pinned mainnet fork, 4/4 Etherscan verified), Corrovera Crucible Option 3 Fix-Check #4 GO (afa35a70 / 37fe20f5: 7/7 Etherscan verified, live FRV-ECV-OPTION3-01 atomic upgrade at block 26,728,640), and Track 1 Discount Hook Corrovera Crucible Fix-Check #1 (498b5377: 310/310 offline Foundry tests, 11/11 Halmos cvc5 lemmas, 107,409 Medusa calls / 0 failures, 98,304 mainnet-fork invariant calls, 9-round blind red-team UPHELD) + Chainlink-Only Independent Diff-Check (a45cb229: 26 hook tests + 2 PoCs, 3/3 fork tests, live 3/3 Etherscan verification and 1:1 V4Quoter parity on $25,000 USDC frQQQ seed at block 26,731,481). Automated and independent engineering reviews complement and do not replace an external third-party human security firm audit.",
     archive:
-      "audit-reports/corrovera-frv-ecv-cow-twap-final-freeze-ce020143-2026-12-17-independent-review/, corrovera-frv-ecv-autosettle-pr210-fixcheck1-b4fe7302-2026-12-20-independent-review/ & corrovera-crucible-frv-ecv-option2-option3-fc1-bc2986bb-2026-12-21/",
+      "audit-reports/corrovera-frv-ecv-cow-twap-final-freeze-ce020143-2026-12-17-independent-review/, corrovera-frv-ecv-autosettle-pr210-fixcheck1-b4fe7302-2026-12-20-independent-review/, corrovera-crucible-frv-ecv-option2-option3-fc1-bc2986bb-2026-12-21/, corrovera-crucible-frv-ecv-discount-hook-fixcheck1-498b5377-2026-12-22/ & corrovera-frv-ecv-discount-hook-chainlink-only-a45cb229-2026-12-23-independent-review/",
     summary:
-      "0 Critical / 0 High / 0 Medium open across live smart contracts (3cb93cd2), Option 2 Uniswap v4 deposit routes (Corrovera Crucible Fix-Check #1 GO on 74880769: 0C/0H/0M/0L/2I, 3/3 R1 findings closed, deployed & verified 4/4 on Etherscan, public deposits live 21 Dec), AWS KMS policy signers (GO, 217/217 + 18 behavioral mutants killed), and auto-settling keepers (a62f2efe, 94/94). PR #210 R1 surfaced 1 Medium (K-01) and 9 Low (zero fund loss) and Option 2 R1 surfaced 2 Medium and 1 Low (CRV-ECV-O2-01..03); all Medium and actionable Low findings were remediated and verified closed before mainnet activation, Low availability-only finding S-01/S-02 was accepted in writing by Forest Road prior to granting OPERATOR_ROLE, and two Low contract freeze notes remain documented transparently.",
+      "0 Critical / 0 High / 0 Medium code defects open across live Option 3 V2 smart contracts (0xcFEC...5971, Corrovera Crucible Fix-Check #4 GO, activated 28 Dec at block 26,728,640), Option 2 Uniswap v4 deposit routes (Fix-Check #1 GO, 4/4 verified), Track 1 Uniswap v4 Discount Hooks & Router (Fix-Check #1 CONDITIONAL GO + Chainlink-Only Diff-Check CONDITIONAL GO: 0C/0H/0M code defects, 9/9 Audit #1 code/CI/doc findings closed, deployed & verified 3/3 on 28 Dec, frQQQ seeded with $25,000 USDC), AWS KMS policy signers (GO, 217/217 + 18 behavioral mutants killed), and auto-settling keepers (a62f2efe, 94/94). Owner-accepted residual items (CRV-ECV-HOOK-03 Option B direct PoolManager exit scope, CRV-ECV-HOOK-FC1-04 donation-sweep availability guard, DC-01 25h Chainlink 24/5 weekend/holiday freshness with OperationsSafe guardian pause, and S-01/S-02 keeper availability) are documented transparently.",
     findings: [
+      {
+        id: "CRV-ECV-HOOK-01-10",
+        severity: "High",
+        title: "Track 1 Discount Hook Audit #1 findings (CI ERC-7201/Slither baselines, midpoint divergence symmetry, leaky-bucket cap-reduction cliff, vault allowlist readiness, destination guards, and deployment hygiene)",
+        disposition: "Remediated",
+        note: "Closed 9/9 code, CI, and doc findings (CRV-ECV-HOOK-01, 02, 04, 05, 06, 07, 08, 09, 10) in PR #231 (498b5377) and verified CLOSED in Corrovera Crucible Fix-Check #1 (310/310 offline Foundry tests, 11/11 Halmos cvc5 lemmas proved, 107,409 Medusa calls / 0 failures, Slither 0.11.5 exit 0). CRV-ECV-HOOK-FC1-01 (router targetAsset receiver guard & ETH rejection) closed in PR #235 (a45cb229).",
+      },
+      {
+        id: "CRV-ECV-HOOK-03",
+        severity: "Medium",
+        title: "Permissionless direct Uniswap v4 PoolManager.swap() exits screen sender/tx.origin but cannot bind PoolManager.take() USDC recipient (router checks recipient; share resales remain gated by vault._update)",
+        disposition: "Accepted",
+        note: "Owner-accepted residual risk (Option B, FRV-HOOK-DIRECT-POOL-EXITS-01) recorded in Corrovera Crucible Fix-Check #1 prior to mainnet deploy; official frontend routes exclusively through allowlisted EquityCarryDiscountRouter which screens caller and receiver.",
+      },
+      {
+        id: "CRV-ECV-HOOK-FC1-04",
+        severity: "Medium",
+        title: "Unsolicited direct QQQx/SPYx transfer to the vault above max($100, 50 bps NAV) pauses Hook Discount Buys until TreasurySafe calls sweepUntrackedDonation()",
+        disposition: "Accepted",
+        note: "Availability-only protection (zero fund loss; Instant Exits, vault redemptions, and TreasurySafe withdrawals remain 100% unaffected, and donor forfeits the donated tokens to TreasurySafe). Accepted prior to funded activation with resale enabled at 0.985x NAV.",
+      },
+      {
+        id: "CRV-ECV-HOOK-DC-01",
+        severity: "Low",
+        title: "Chainlink-only 25h freshness guard can quote the frozen prior close across weekend or single-day market closures unless paused",
+        disposition: "Accepted",
+        note: "Identified in PR #235 Chainlink-Only Independent Diff-Check (a45cb229; zero fund-theft path). Owner accepted Option 2 prior to mainnet funding, relying on the 25h on-chain staleness bound, OperationsSafe guardian pause authority, and upcoming 24/7 QQQx market pricing.",
+      },
       {
         id: "CRV-ECV-O2-01",
         severity: "Medium",

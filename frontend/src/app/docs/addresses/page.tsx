@@ -45,6 +45,8 @@ const LIVE_MAINNET_INTEGRATIONS = {
   ecvFrQqqUsdfrStakeRoute: "0x4b9f92Cb4EF9cFc451cB9428acAE90aB9b04eD1d",
   ecvFrQqqUsdfrV4Adapter: "0xE743A393b475F4BC345b43D920517288FFEeB3b9",
   ecvFrQqqEscrow: "0x1583Fbd5687f7Ddf4A460175e28Edb48efCD214F",
+  ecvFrQqqDiscountHook: "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888",
+  ecvDiscountRouter: "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae",
   ecvFrSpyProxy: "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c",
   ecvFrSpyImpl: "0xcFECf12C9cF3213Adbda21bC6ab5eF3e78E15971",
   ecvFrSpyTarget: "0x90A2a4c76b5D8c0bc892A69EA28Aa775a8f2dD48",
@@ -53,6 +55,7 @@ const LIVE_MAINNET_INTEGRATIONS = {
   ecvFrSpyUsdfrStakeRoute: "0xEFEd3d3C4F68D17EDD6361feBd4Eb1Fb1Ad238e6",
   ecvFrSpyUsdfrV4Adapter: "0x6a4263349c24A8d340082f46D9fA6c6CD3a1Bb3C",
   ecvFrSpyEscrow: "0x0ae4a12d7688827ed97A1d2cFC8d1f6942766acD",
+  ecvFrSpyDiscountHook: "0x95151bCc474A2d6E07e5864f71843a001F1ae888",
 } as const;
 
 const CROSS_CHAIN_DEPLOYMENTS: readonly {
@@ -470,6 +473,10 @@ export default function AddressesPage() {
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqUsdfrV4Adapter} />
                   <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">CowOrderEscrow</span>
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqEscrow} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryDiscountHook (Uniswap v4 · 0.950x Exit / 0.985x Buy)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrQqqDiscountHook} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryDiscountRouter (Shared)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvDiscountRouter} />
                 </span>
               </li>
               <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">
@@ -499,6 +506,10 @@ export default function AddressesPage() {
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyUsdfrV4Adapter} />
                   <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">CowOrderEscrow</span>
                   <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyEscrow} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryDiscountHook (Uniswap v4 · Deployed, Unfunded)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvFrSpyDiscountHook} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">EquityCarryDiscountRouter (Shared)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.ecvDiscountRouter} />
                 </span>
               </li>
             </ul>
