@@ -107,6 +107,36 @@ export const POINTS_VENUES: readonly {key: string; label: string; address: Addre
     address: "0x3e8119c9f9Dce49B6098210a188C51B034867b0F",
     note: "Cross-chain redemption router holding Solana sUSDfr shares awaiting Ethereum queue admission or settlement; not a ranked participant.",
   },
+  {
+    key: "ecv-frqqq",
+    label: "frQQQ Equity-Carry Vault",
+    address: "0x2d77c32144B60Dc816aD8630211a7ed0646F116a",
+    note: "sUSDfr held inside the frQQQ Equity-Carry Vault. Individual frQQQ holders are credited with Equity Carry points in the table.",
+  },
+  {
+    key: "ecv-frspy",
+    label: "frSPY Equity-Carry Vault",
+    address: "0xFa45Fe8b5461e62EcBA976732C1Fa0de5308465c",
+    note: "sUSDfr held inside the frSPY Equity-Carry Vault. Individual frSPY holders are credited with Equity Carry points in the table.",
+  },
+  {
+    key: "ecv-frqqq-discount-hook",
+    label: "frQQQ Discount Hook",
+    address: "0xD5cefA8ac1EC3E52c001D6E8AE4b7370c7442888",
+    note: "Pooled liquidity hook for instant frQQQ exits; excluded from individual participant rankings.",
+  },
+  {
+    key: "ecv-frspy-discount-hook",
+    label: "frSPY Discount Hook",
+    address: "0x95151bCc474A2d6E07e5864f71843a001F1ae888",
+    note: "Pooled liquidity hook for instant frSPY exits; excluded from individual participant rankings.",
+  },
+  {
+    key: "ecv-discount-router",
+    label: "Equity-Carry Discount Router",
+    address: "0x37C4459636a9AaF4Fa82c44Aa01F661dD09A22ae",
+    note: "Router for instant Equity-Carry Vault exits; excluded from individual participant rankings.",
+  },
 ]);
 
 /**

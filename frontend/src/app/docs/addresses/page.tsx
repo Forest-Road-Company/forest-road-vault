@@ -35,6 +35,7 @@ const LIVE_MAINNET_INTEGRATIONS = {
   pendleSyUsdfr: "0xef10D4eD86E12B57f1fA178D3AB7BFd5cC2F97DF",
   bscOftLockbox: "0x9022D706D15273865DbF3deAa34d0DdC465524aB",
   conservativeExitImpairmentSource: "0x43854EE26D293D9f5E4B01045ED4C2013964e8CC",
+  susdfrExitValueOracleV2: "0x346Ce36998b03BFf59242D9e34998a7c582c09eE",
   yieldNetworkVaultV5: "0xc995C1FC955db5C8c4DD47730B9540A859A4DEd5",
   yieldNetworkVaultMathV5: "0x891cEabBba99068a56c4214E0aeD3499D60e49C1",
   ecvFrQqqProxy: "0x2d77c32144B60Dc816aD8630211a7ed0646F116a",
@@ -405,8 +406,10 @@ export default function AddressesPage() {
                   </span>
                   <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Morpho Blue</span>
                   <AddressLink address={MORPHO_MARKET.address} />
-                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Exit-value oracle</span>
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">Exit-value oracle (V1, active market)</span>
                   <AddressLink address={MORPHO_MARKET.params.oracle} />
+                  <span className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-ink-faint">SUSDfrExitValueOracleV2 (Deployed &amp; verified, staged)</span>
+                  <AddressLink address={LIVE_MAINNET_INTEGRATIONS.susdfrExitValueOracleV2} />
                 </span>
               </li>
               <li className="grid gap-1.5 border-b border-line/60 py-4 md:grid-cols-[13rem_1fr_minmax(0,24rem)] md:gap-6">

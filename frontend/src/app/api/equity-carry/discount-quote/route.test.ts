@@ -368,7 +368,7 @@ describe("GET /api/equity-carry/discount-quote", () => {
     // 4. Outer RPC transport error with secret URL triggers failover to fallback RPC and never leaks URL on total failure
     process.env.RPC_PROXY_FALLBACK_URL = "https://fallback-rpc.example.invalid";
     mocks.readContract
-      .mockRejectedValueOnce(new Error("https://eth-mainnet.rpc.example.invalid/v2/SUPER_SECRET_KEY 503"))
+      .mockRejectedValueOnce(new Error("https://primary-rpc.example.invalid/v2/SUPER_SECRET_KEY 503"))
       .mockResolvedValueOnce(
         encodeAggregate3Quote({
           quote: {ok: true, side: "sell", amountOut: 9_471_757n, navPerShareWad: 997_027_063_000_000_000n},
@@ -383,7 +383,7 @@ describe("GET /api/equity-carry/discount-quote", () => {
     expect(await rFailover.json()).toMatchObject({executable: true, amountOut: "9471757"});
 
     mocks.readContract
-      .mockRejectedValueOnce(new Error("https://eth-mainnet.rpc.example.invalid/v2/SUPER_SECRET_KEY 503"))
+      .mockRejectedValueOnce(new Error("https://primary-rpc.example.invalid/v2/SUPER_SECRET_KEY 503"))
       .mockRejectedValueOnce(new Error("https://fallback-rpc.example.invalid/v2/SECOND_SECRET 503"));
     const rAllDown = await GET(
       new Request(

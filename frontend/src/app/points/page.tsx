@@ -5,6 +5,7 @@ import { PointsDashboard } from "@/components/app/PointsDashboard";
 import { PointsLeaderboard } from "@/components/app/PointsLeaderboard";
 import { PointsHeroStage, PointsMaturityLab, PointsRuleExperiments } from "@/components/site/PointsVisuals";
 import { IS_MAINNET } from "@/config/contracts";
+import { isEcvPointsEnabled } from "@/lib/ecvPoints.server";
 import { ynVaultAddress } from "@/lib/yieldNetworkVault";
 import { isYnPointsEnabled } from "@/lib/ynPointsFlag.server";
 
@@ -29,6 +30,7 @@ export default function PointsPage() {
     IS_MAINNET &&
     Boolean(ynVaultAddress()) &&
     isYnPointsEnabled();
+  const ecvEnabled = isEcvPointsEnabled();
   return (
     <div className="points-experience">
       <section className="points-main-hero" data-viewport-replay="">
@@ -55,7 +57,7 @@ export default function PointsPage() {
           <div className="points-section-head points-section-head--center">
             <p>Live wallet read</p><h2 className="display">Connect to inspect your ledger.</h2><span>The read is public and transaction-free. Connecting neither starts nor resets accrual.</span>
           </div>
-          <PointsDashboard ynPointsEnabled={ynEnabled} />
+          <PointsDashboard ynPointsEnabled={ynEnabled} ecvPointsEnabled={ecvEnabled} />
         </div>
       </section>
 
@@ -83,7 +85,7 @@ export default function PointsPage() {
       <section id="leaderboard" className="points-ledger-dark scroll-mt-24" data-viewport-replay="">
         <div className="mx-auto max-w-6xl px-5 py-20 md:py-28">
           <div className="points-ledger-dark__head">
-            <div className="min-w-0"><p className="scene-kicker"><i /> Reconciled protocol standings</p><h2 className="display mt-6 text-[clamp(2rem,7vw,4.5rem)] text-white">Leaderboard.</h2><p>{!IS_MAINNET ? "Wallets ranked by PointsModule points plus enabled Forest Road pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : ynEnabled ? "Wallets ranked by PointsModule points plus enabled Forest Road Pendle, Morpho, and Yield Network pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : "Wallets ranked by PointsModule points plus enabled Forest Road Pendle and Morpho pass-through calculations. Protocol wallets and pooled venue contracts are shown separately."}</p></div>
+            <div className="min-w-0"><p className="scene-kicker"><i /> Reconciled protocol standings</p><h2 className="display mt-6 text-[clamp(2rem,7vw,4.5rem)] text-white">Leaderboard.</h2><p>{!IS_MAINNET ? "Wallets ranked by PointsModule points plus enabled Forest Road pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : ynEnabled && ecvEnabled ? "Wallets ranked by PointsModule points plus enabled Forest Road Pendle, Morpho, Yield Network, and Equity-Carry Vault (frQQQ & frSPY) pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : ecvEnabled ? "Wallets ranked by PointsModule points plus enabled Forest Road Pendle, Morpho, and Equity-Carry Vault (frQQQ & frSPY) pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : ynEnabled ? "Wallets ranked by PointsModule points plus enabled Forest Road Pendle, Morpho, and Yield Network pass-through calculations. Protocol wallets and pooled venue contracts are shown separately." : "Wallets ranked by PointsModule points plus enabled Forest Road Pendle and Morpho pass-through calculations. Protocol wallets and pooled venue contracts are shown separately."}</p></div>
             <span><i /> Live Ethereum ledger</span>
           </div>
           {!IS_MAINNET ? <p className="points-ledger-dark__network-note">This staging build operates on Sepolia; the ranking below is the read-only live Ethereum board from points.forestroadvault.com.</p> : null}

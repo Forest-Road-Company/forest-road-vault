@@ -1,6 +1,6 @@
 # Live Deployment Status
 
-**Updated 21 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
+**Updated 29 December 2026.** Forest Road Vault V2 is live on Ethereum mainnet and lending to
 real borrowers. Bootstrap administration has been surrendered to timelocked governance. On **6
 December 2026 at 05:35:59 UTC** (block `26,569,101`,
 [`0xdd4b…00f3`](https://etherscan.io/tx/0xdd4bcfe4969c984d72182919285c9cd09788b84f65368db4e3b17184933600f3)),
@@ -53,7 +53,19 @@ equity fill of `1.005730 QQQx`), deployed and Etherscan-verified `4/4` permissio
 `0xEFEd…38e6`; Corrovera Crucible Fix-Check #1 **`GO`**, `0 C / 0 H / 0 M / 0 L`), deactivated
 primary mint Route `0`, and opened permissionless public deposits (`allowlistEnabled = false`) on
 both vaults at block `26,679,446` (zero primary `USDfr` minting; see the
-[Equity-Carry Vaults guide](/docs/equity-carry)).
+[Equity-Carry Vaults guide](/docs/equity-carry)). On **26–28 December 2026**, `FRV-ECV-EXEMPT-01`
+(block `26,712,842`) and **`FRV-ECV-OPTION3-01`** (block `26,728,640`,
+[`0xc46c…413c`](https://etherscan.io/tx/0xc46c5c5c9c26153861671d576d8a419a93f8370caaa899a274d8c8b001d2413c))
+executed atomically on mainnet, upgrading both `frQQQ` and `frSPY` to audited Option 3 two-bucket
+implementation `0xcFEC…5971` (reactivating primary Route `0` for KYC-allowlisted deposits while
+keeping non-KYC deposits strictly DEX-only via Uniswap v4 Route `2`), and the Track 1 Uniswap v4
+Instant Liquidity stack (`frQQQ` `EquityCarryDiscountHook` `0xD5ce…2888` seeded with `$25,000 USDC`
+at block `26,731,477`, `frSPY` Hook `0x9515…e888` deployed unfunded, and zero-custody shared
+`EquityCarryDiscountRouter` `0x37C4…22ae`) launched live and verified on Etherscan. On **29 December
+2026**, immutable **`SUSDfrExitValueOracleV2`** (`0x346C…09eE`, block `26,735,470`) and staged
+next-release upgrade implementations were deployed and verified on Etherscan and Sourcify ahead of
+timelocked governance and staged Morpho V2 market migration (live proxy implementations remain
+unchanged pending governance).
 All protocol, loan-book, collateral, queue, and Morpho figures below reflect a single pinned
 Ethereum mainnet snapshot at **block `26,627,169` (`07:57:59 UTC`, 14 December 2026)**:
 `11,280,282.11 USDfr` live minted supply, `11,309,565.40 USDfr` total recognized backing

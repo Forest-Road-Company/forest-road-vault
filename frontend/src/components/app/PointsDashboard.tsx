@@ -426,7 +426,228 @@ export function YnVaultPointsCard({wallet}: {wallet: `0x${string}`}) {
   );
 }
 
-export function PointsDashboard({ynPointsEnabled = false}: {ynPointsEnabled?: boolean} = {}) {
+type EcvPointsResponse =
+  | {ok: true; enabled: false}
+  | {
+      ok: true;
+      enabled: true;
+      asOfBlock: string;
+      totalPoints: string;
+      vaults: {
+        id: "frQQQ" | "frSPY";
+        symbol: "frQQQ" | "frSPY";
+        vaultAddress: `0x${string}`;
+        activeShares: string;
+        points: string;
+      }[];
+      excluded?: "protocol-exempt" | "jurisdiction-blocked" | "pooled-venue";
+    };
+
+class EcvCatchingUpError extends Error {
+  constructor(readonly retryMs: number) {
+    super("Equity-Carry Vault points catching up");
+  }
+}
+
+class EcvUnavailableError extends Error {
+  constructor() {
+    super("Equity-Carry Vault points unavailable");
+  }
+}
+
+/**
+ * sUSDfr held inside Forest Road Equity-Carry Vaults (`frQQQ` & `frSPY`) is custodied by
+ * protocol-exempt vault contracts so the vaults never accrue pooled points on-chain. The server
+ * replays ERC-20 `Transfer` logs through the same PointsModule share formula (1x -> 2x over 365
+ * days) and reconciles every active holder's live `balanceOf` and `totalSupply` before answering.
+ */
+export function EcvVaultPointsCard({wallet}: {wallet: `0x${string}`}) {
+  const {data, error, isError} = useQuery({
+    queryKey: ["ecv-vault-points", wallet],
+    queryFn: async ({signal}): Promise<EcvPointsResponse> => {
+      const response = await fetch(`/api/points/ecv?wallet=${wallet}`, {signal});
+      if (response.status === 503) {
+        throw new EcvCatchingUpError(parseRetryAfterMs(response));
+      }
+      if (!response.ok) throw new EcvUnavailableError();
+      const raw = (await response.json()) as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new EcvUnavailableError();
+      const body = raw as Record<string, unknown>;
+      if (body.ok !== true || typeof body.enabled !== "boolean") throw new EcvUnavailableError();
+      if (body.enabled) {
+        if (
+          body.excluded !== undefined &&
+          body.excluded !== "protocol-exempt" &&
+          body.excluded !== "jurisdiction-blocked" &&
+          body.excluded !== "pooled-venue"
+        ) {
+          throw new EcvUnavailableError();
+        }
+        if (
+          typeof body.asOfBlock !== "string" ||
+          !/^(0|[1-9][0-9]*)$/.test(body.asOfBlock) ||
+          typeof body.totalPoints !== "string" ||
+          !/^(0|[1-9][0-9]*)$/.test(body.totalPoints) ||
+          !Array.isArray(body.vaults) ||
+          body.vaults.length > 2
+        ) {
+          throw new EcvUnavailableError();
+        }
+        if (body.excluded && body.totalPoints !== "0") {
+          throw new EcvUnavailableError();
+        }
+        const seenIds = new Set<string>();
+        let vaultPointsSum = 0n;
+        for (const v of body.vaults) {
+          if (!v || typeof v !== "object" || Array.isArray(v)) throw new EcvUnavailableError();
+          const entry = v as Record<string, unknown>;
+          if (
+            (entry.id !== "frQQQ" && entry.id !== "frSPY") ||
+            seenIds.has(entry.id) ||
+            entry.symbol !== entry.id ||
+            typeof entry.vaultAddress !== "string" ||
+            !/^0x[0-9a-fA-F]{40}$/.test(entry.vaultAddress) ||
+            typeof entry.activeShares !== "string" ||
+            !/^(0|[1-9][0-9]*)$/.test(entry.activeShares) ||
+            typeof entry.points !== "string" ||
+            !/^(0|[1-9][0-9]*)$/.test(entry.points)
+          ) {
+            throw new EcvUnavailableError();
+          }
+          seenIds.add(entry.id);
+          vaultPointsSum += BigInt(entry.points);
+        }
+        if (!body.excluded && vaultPointsSum !== BigInt(body.totalPoints)) {
+          throw new EcvUnavailableError();
+        }
+      }
+      return body as EcvPointsResponse;
+    },
+    ...POINTS_API_POLL,
+    refetchOnWindowFocus: false,
+    retry: (failureCount, queryError) =>
+      failureCount < 1 &&
+      !(queryError instanceof EcvCatchingUpError) &&
+      !(queryError instanceof EcvUnavailableError),
+    refetchInterval: (query) => {
+      if (query.state.status === "error" && query.state.error instanceof EcvCatchingUpError) {
+        return query.state.error.retryMs;
+      }
+      return POINTS_API_POLL.refetchInterval;
+    },
+  });
+
+  if (data && !data.enabled) return null;
+  if (!isError && !data) return null;
+
+  return (
+    <div className="panel mt-5 p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h3 className="font-display text-[15px] font-semibold tracking-tight text-ink">
+          Equity-Carry Vaults (frQQQ &amp; frSPY)
+        </h3>
+        <span className="font-mono text-[11px] text-accent">{maturityRangeLabel(10_000)}</span>
+      </div>
+      {!data?.enabled ? (
+        <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+          {error instanceof EcvCatchingUpError
+            ? "Equity-Carry Vault points are catching up with the chain and will appear shortly. No zero balance has been assumed."
+            : "Equity-Carry Vault points are temporarily unavailable. No zero balance has been assumed."}
+        </p>
+      ) : (
+        <>
+          {isError ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-ink-faint" role="status">
+              {data.excluded
+                ? `The latest refresh failed; this status still stands as of block ${data.asOfBlock}.`
+                : `The latest refresh failed; this balance still stands as of block ${data.asOfBlock}.`}
+            </p>
+          ) : null}
+          {data.excluded === "protocol-exempt" ? (
+            <>
+              <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+                This address is a protocol address, so its Equity-Carry Vault shares do not accrue points.
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          ) : data.excluded === "jurisdiction-blocked" ? (
+            <>
+              <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+                This address is jurisdiction-blocked, so none of its Equity-Carry Vault shares earn points while that status stands.
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          ) : data.excluded === "pooled-venue" ? (
+            <>
+              <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
+                This address is a pooled liquidity or wrapper contract, so its Equity-Carry Vault balance is excluded from individual point attribution.
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="display mt-4 [overflow-wrap:anywhere] text-[clamp(1.5rem,7vw,2rem)] leading-none text-ink">
+                {fmtAmount(BigInt(data.totalPoints), 18, 4)}
+              </p>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                points computed from frQQQ &amp; frSPY vault events
+              </p>
+              <div className="mt-4 border-t border-line pt-3 font-mono text-[11px] leading-relaxed text-ink-faint">
+                {data.vaults.map((vault) => (
+                  <p key={vault.id}>
+                    {vault.symbol}:{" "}
+                    <span className="text-ink-muted">
+                      {fmtAmount(BigInt(vault.activeShares), 18, 4)} {vault.symbol}
+                    </span>{" "}
+                    ·{" "}
+                    <span className="text-ink-muted">
+                      {fmtAmount(BigInt(vault.points), 18, 4)} pts
+                    </span>
+                  </p>
+                ))}
+                <p>
+                  As of block <span className="text-ink-muted">{data.asOfBlock}</span>
+                </p>
+              </div>
+            </>
+          )}
+        </>
+      )}
+      <p className="mt-3 max-w-[80ch] text-[13px] leading-relaxed text-ink-faint">
+        sUSDfr held inside the frQQQ and frSPY Equity-Carry Vaults is custodied by protocol-exempt
+        vault contracts, so the on-chain ledger above does not accrue points to the vaults
+        themselves. This card shows the points your active frQQQ and frSPY shares earn under the
+        same 1×→2× formula as sUSDfr held directly in a wallet, computed by Forest Road from each
+        vault&apos;s ERC-20 transfer history and reconciled against live share balances and total
+        supply. Shares start accruing once claimed from a settled deposit epoch and stop accruing
+        once escrowed for epoch redemption, while previously accrued points remain; shares held
+        inside pooled venues (such as Discount Hooks or Pendle SY wrappers) are excluded here so
+        they are never double-counted. Shown separately from the on-chain total above and included
+        in the public leaderboard.
+      </p>
+    </div>
+  );
+}
+
+export function PointsDashboard({
+  ynPointsEnabled = false,
+  ecvPointsEnabled = false,
+}: {
+  ynPointsEnabled?: boolean;
+  ecvPointsEnabled?: boolean;
+} = {}) {
   const {address, isConnected, chainId} = useAccount();
   const points = CONTRACTS.PointsModule;
   const rightNetwork = chainId === EXPECTED_CHAIN.id;
@@ -635,6 +856,9 @@ export function PointsDashboard({ynPointsEnabled = false}: {ynPointsEnabled?: bo
           ) : null}
           {address && IS_MAINNET && ynPointsEnabled && ynVaultBuildEnabled() && ynVaultAddress() ? (
             <YnVaultPointsCard wallet={address} />
+          ) : null}
+          {address && IS_MAINNET && ecvPointsEnabled ? (
+            <EcvVaultPointsCard wallet={address} />
           ) : null}
           {address ? <PendlePointsCard wallet={address} /> : null}
 

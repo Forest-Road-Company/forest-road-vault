@@ -29,6 +29,7 @@ import {
 import {archiveRpcUrl} from "@/lib/transparencyHistory.server";
 import {ynVaultAddress} from "@/lib/yieldNetworkVault";
 import {isYnPointsEnabled} from "@/lib/ynPointsFlag.server";
+import {loadEcvVaultLeaderboard, type EcvLeaderboard} from "@/lib/ecvPoints.server";
 import {loadYnVaultLeaderboard, type YnLeaderboard} from "@/lib/ynPoints.server";
 
 /**
@@ -153,6 +154,7 @@ export type LeaderboardDeps = {
   now: () => number;
   morpho: (arrivedAt: number) => Promise<MorphoLeaderboard>;
   yn?: (arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint; hash?: Hex | null}) => Promise<YnLeaderboard>;
+  ecv?: (arrivedAt: number, targetBlock: {number: bigint; timestamp: bigint; hash?: Hex | null}) => Promise<EcvLeaderboard>;
   pendle: (signal?: AbortSignal) => Promise<PendleLeaderboardAnswer>;
   forestRoad: readonly Address[];
   venues: readonly LeaderboardVenue[];
@@ -162,12 +164,13 @@ export type LeaderboardDeps = {
 export type LeaderboardRow = {
   rank: number;
   wallet: Address;
-  /** Raw points, 1e18 to a point: the sum of on-chain, Pendle, Morpho, and Yield Network parts. */
+  /** Raw points, 1e18 to a point: the sum of on-chain, Pendle, Morpho, Yield Network, and Equity-Carry Vault parts. */
   points: string;
   onchain: string;
   pendle: string;
   morpho: string;
   yn: string;
+  ecv: string;
 };
 
 export type LeaderboardWire =
@@ -175,12 +178,13 @@ export type LeaderboardWire =
   | {
       ok: true;
       enabled: true;
-      /** The finalized block every on-chain, Morpho, and Yield Network figure is read at. */
+      /** The finalized block every on-chain, Morpho, Yield Network, and Equity-Carry Vault figure is read at. */
       asOfBlock: string;
       asOfTimestamp: string;
       pendle: {enabled: false} | {enabled: true; asOfBlock: string; asOfTimestamp: number};
       morpho: {enabled: boolean; withheld: number};
       yn: {enabled: boolean};
+      ecv: {enabled: boolean};
       /** Every ranked wallet, though `rows` carries at most LEADERBOARD_MAX_ROWS of them. */
       ranked: number;
       rankedPoints: string;
@@ -990,6 +994,8 @@ export function rankLeaderboard(input: {
   morpho: Map<string, bigint>;
   yn?: Map<string, bigint>;
   ynBlocked?: ReadonlySet<string>;
+  ecv?: Map<string, bigint>;
+  ecvBlocked?: ReadonlySet<string>;
   pendle: Map<string, bigint>;
   forestRoad: readonly Address[];
   venues: readonly LeaderboardVenue[];
@@ -1006,6 +1012,8 @@ export function rankLeaderboard(input: {
   const venuePoints = new Map<string, bigint>();
   const ynMap = input.yn ?? new Map<string, bigint>();
   const ynBlocked = input.ynBlocked ?? new Set<string>();
+  const ecvMap = input.ecv ?? new Map<string, bigint>();
+  const ecvBlocked = input.ecvBlocked ?? new Set<string>();
   const blockedCounted = new Set<string>();
   let ownWallets = 0;
   let ownPoints = 0n;
@@ -1015,21 +1023,23 @@ export function rankLeaderboard(input: {
     ...input.pendle.keys(),
     ...input.morpho.keys(),
     ...ynMap.keys(),
+    ...ecvMap.keys(),
   ]);
-  const rows: {wallet: string; points: bigint; onchain: bigint; pendle: bigint; morpho: bigint; yn: bigint}[] = [];
+  const rows: {wallet: string; points: bigint; onchain: bigint; pendle: bigint; morpho: bigint; yn: bigint; ecv: bigint}[] = [];
   for (const wallet of candidates) {
     const onchain = input.onchain.points.get(wallet) ?? 0n;
     const pendle = input.pendle.get(wallet) ?? 0n;
     const morpho = input.morpho.get(wallet) ?? 0n;
     const yn = ynMap.get(wallet) ?? 0n;
-    const points = onchain + pendle + morpho + yn;
+    const ecv = ecvMap.get(wallet) ?? 0n;
+    const points = onchain + pendle + morpho + yn + ecv;
     if (points === 0n) continue;
     const venue = venueOf.get(wallet);
     if (venue) {
       venuePoints.set(venue.key, (venuePoints.get(venue.key) ?? 0n) + points);
       continue;
     }
-    if (input.onchain.blocked.has(wallet) || ynBlocked.has(wallet)) {
+    if (input.onchain.blocked.has(wallet) || ynBlocked.has(wallet) || ecvBlocked.has(wallet)) {
       blockedCounted.add(wallet);
       continue;
     }
@@ -1042,9 +1052,12 @@ export function rankLeaderboard(input: {
       belowFloor += 1;
       continue;
     }
-    rows.push({wallet, points, onchain, pendle, morpho, yn});
+    rows.push({wallet, points, onchain, pendle, morpho, yn, ecv});
   }
   for (const wallet of ynBlocked) {
+    if (!venueOf.has(wallet)) blockedCounted.add(wallet);
+  }
+  for (const wallet of ecvBlocked) {
     if (!venueOf.has(wallet)) blockedCounted.add(wallet);
   }
   const jurisdictionBlocked = blockedCounted.size;
@@ -1063,6 +1076,7 @@ export function rankLeaderboard(input: {
       pendle: row.pendle.toString(),
       morpho: row.morpho.toString(),
       yn: row.yn.toString(),
+      ecv: row.ecv.toString(),
     });
   });
   return {
@@ -1141,17 +1155,22 @@ export function leaderboardVenues(
     });
   }
 
-  // Optional comma-separated pooled custody vaults excluded from individual user rankings
-  // (for example newly deployed wrapper vaults during a pre-exemption governance window).
-  const extraRaw = (env.POINTS_EXCLUDED_CUSTODY_VENUES ?? "").trim();
-  if (extraRaw) {
+  // Optional comma-separated pooled custody venues excluded from individual user rankings
+  // (for example newly deployed wrapper vaults or future Pendle SY-frQQQ wrappers).
+  const appendExtraVenues = (
+    raw: string | undefined,
+    envName: string,
+    keyPrefix: string,
+    labelBase: string,
+    note: string,
+  ) => {
+    const trimmedAll = (raw ?? "").trim();
+    if (!trimmedAll) return;
     let extraIndex = 0;
-    for (const part of extraRaw.split(",")) {
+    for (const part of trimmedAll.split(",")) {
       const trimmed = part.trim();
-      if (!trimmed || !isAddress(trimmed) || trimmed.toLowerCase() === ZERO) {
-        throw new LeaderboardIntegrityError(
-          "leaderboard: POINTS_EXCLUDED_CUSTODY_VENUES contains an invalid address",
-        );
+      if (!trimmed || !isAddress(trimmed, {strict: true}) || trimmed.toLowerCase() === ZERO) {
+        throw new LeaderboardIntegrityError(`leaderboard: ${envName} contains an invalid address`);
       }
       const normalized = getAddress(trimmed);
       const lower = normalized.toLowerCase();
@@ -1159,13 +1178,28 @@ export function leaderboardVenues(
       seen.add(lower);
       extraIndex += 1;
       venues.push({
-        key: `custody-vault-${extraIndex}`,
-        label: extraIndex === 1 ? "Pooled Custody Vault" : `Pooled Custody Vault #${extraIndex}`,
+        key: `${keyPrefix}-${extraIndex}`,
+        label: extraIndex === 1 ? labelBase : `${labelBase} #${extraIndex}`,
         address: normalized,
-        note: "sUSDfr held through a Forest Road pooled custody vault; excluded from individual participant rankings.",
+        note,
       });
     }
-  }
+  };
+
+  appendExtraVenues(
+    env.POINTS_EXCLUDED_CUSTODY_VENUES,
+    "POINTS_EXCLUDED_CUSTODY_VENUES",
+    "custody-vault",
+    "Pooled Custody Vault",
+    "sUSDfr held through a Forest Road pooled custody vault; excluded from individual participant rankings.",
+  );
+  appendExtraVenues(
+    env.ECV_POINTS_EXCLUDED_VENUES,
+    "ECV_POINTS_EXCLUDED_VENUES",
+    "ecv-venue",
+    "Equity-Carry Pooled Venue",
+    "Equity-Carry Vault shares held through an external pooled wrapper or liquidity venue; excluded from individual participant rankings.",
+  );
   return venues;
 }
 
@@ -1187,6 +1221,7 @@ function defaultDeps(): LeaderboardDeps | null {
     now: () => Date.now(),
     morpho: (arrivedAt) => loadMorphoCollateralLeaderboard(undefined, arrivedAt),
     yn: (arrivedAt, targetBlock) => loadYnVaultLeaderboard(undefined, arrivedAt, targetBlock),
+    ecv: (arrivedAt, targetBlock) => loadEcvVaultLeaderboard(undefined, arrivedAt, targetBlock),
     pendle: (signal) => loadPendleLeaderboard(undefined, signal),
     forestRoad,
     venues: leaderboardVenues(),
@@ -1240,14 +1275,27 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
       throw new LeaderboardIntegrityError("leaderboard: Yield Network snapshot block does not match leaderboard block");
     }
     const ynElapsed = Math.max(0, deps.now() - beforeYn);
+    const beforeEcv = deps.now();
+    const ecvArrivedAt =
+      beforeMorpho > deadline
+        ? started
+        : started + Math.min(morphoElapsed, REQUEST_BUDGET_MS) + Math.min(ynElapsed, REQUEST_BUDGET_MS);
+    const ecv: EcvLeaderboard = deps.ecv ? await deps.ecv(ecvArrivedAt, asOf) : {enabled: false};
+    if (ecv.enabled && (ecv.asOfBlock !== asOf.number || ecv.asOfTimestamp !== asOf.timestamp)) {
+      throw new LeaderboardIntegrityError("leaderboard: Equity-Carry Vault snapshot block does not match leaderboard block");
+    }
+    const ecvElapsed = Math.max(0, deps.now() - beforeEcv);
     const {supportsBscCredits} = await checkWiring(deps, asOf.number, asOf.hash);
     // Preserve an already-expired arrival deadline for queued requests (L25), while crediting
-    // cold Morpho/YN scan time spent inside this request so discovery gets its own budget (all stay
+    // cold Morpho/YN/ECV scan time spent inside this request so discovery gets its own budget (all stay
     // well inside maxDuration = 120).
     const discoverDeadline =
       beforeMorpho > deadline
         ? deadline
-        : deadline + Math.min(morphoElapsed, REQUEST_BUDGET_MS) + Math.min(ynElapsed, REQUEST_BUDGET_MS);
+        : deadline +
+          Math.min(morphoElapsed, REQUEST_BUDGET_MS) +
+          Math.min(ynElapsed, REQUEST_BUDGET_MS) +
+          Math.min(ecvElapsed, REQUEST_BUDGET_MS);
     const d = await discoverTo(deps, asOf.number, discoverDeadline);
     const prefetchedOwners =
       morpho.enabled && morpho.asOfBlock === asOf.number ? morpho.ownerStatus : undefined;
@@ -1287,6 +1335,8 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
       morpho: morpho.enabled ? morpho.points : new Map(),
       yn: yn.enabled ? yn.points : new Map(),
       ynBlocked: yn.enabled ? yn.blocked : undefined,
+      ecv: ecv.enabled ? ecv.points : new Map(),
+      ecvBlocked: ecv.enabled ? ecv.blocked : undefined,
       pendle: pendle.enabled ? pendle.points : new Map(),
       forestRoad: deps.forestRoad,
       venues: deps.venues,
@@ -1302,6 +1352,7 @@ export async function loadPointsLeaderboard(injected?: LeaderboardDeps, arrivedA
         : {enabled: false},
       morpho: {enabled: morpho.enabled, withheld: morpho.enabled ? morpho.withheld : 0},
       yn: {enabled: yn.enabled},
+      ecv: {enabled: ecv.enabled},
       ranked: board.ranked.length,
       rankedPoints: board.rankedPoints.toString(),
       truncated: board.ranked.length > rows.length,

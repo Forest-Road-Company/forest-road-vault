@@ -7,11 +7,21 @@ const UPSTREAM_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 1_048_576;
 const INSTANCE_CACHE_MS = 60_000;
 
-type Row = {rank: number; wallet: string; points: string; onchain: string; pendle: string; morpho: string; yn: string};
+type Row = {
+  rank: number;
+  wallet: string;
+  points: string;
+  onchain: string;
+  pendle: string;
+  morpho: string;
+  yn: string;
+  ecv: string;
+};
 type Venue = {key: string; label: string; address: string; points: string; note: string};
 type PendleMeta = {enabled: false} | {enabled: true; asOfBlock: string; asOfTimestamp: number};
 type MorphoMeta = {enabled: boolean; withheld: number};
 type YnMeta = {enabled: boolean};
+type EcvMeta = {enabled: boolean};
 export type ValidatedLiveBoard = {
   ok: true;
   enabled: true;
@@ -20,6 +30,7 @@ export type ValidatedLiveBoard = {
   pendle: PendleMeta;
   morpho: MorphoMeta;
   yn: YnMeta;
+  ecv: EcvMeta;
   ranked: number;
   rankedPoints: string;
   truncated: boolean;
@@ -97,6 +108,14 @@ export function validLiveBoard(value: unknown): ValidatedLiveBoard | null {
     yn = {enabled: rawYn.enabled};
   }
 
+  let ecv: EcvMeta = {enabled: false};
+  if (board.ecv !== undefined) {
+    if (!board.ecv || typeof board.ecv !== "object" || Array.isArray(board.ecv)) return null;
+    const rawEcv = board.ecv as Record<string, unknown>;
+    if (typeof rawEcv.enabled !== "boolean") return null;
+    ecv = {enabled: rawEcv.enabled};
+  }
+
   if (!board.forestRoad || typeof board.forestRoad !== "object" || Array.isArray(board.forestRoad)) return null;
   const rawFr = board.forestRoad as Record<string, unknown>;
   if (!isSafeNonNegativeInt(rawFr.wallets) || typeof rawFr.points !== "string" || !UINT.test(rawFr.points)) return null;
@@ -126,14 +145,17 @@ export function validLiveBoard(value: unknown): ValidatedLiveBoard | null {
     if (![row.points, row.onchain, row.pendle, row.morpho].every((part) => typeof part === "string" && UINT.test(part))) return null;
     const rowYn = row.yn === undefined ? "0" : row.yn;
     if (typeof rowYn !== "string" || !UINT.test(rowYn)) return null;
+    const rowEcv = row.ecv === undefined ? "0" : row.ecv;
+    if (typeof rowEcv !== "string" || !UINT.test(rowEcv)) return null;
     if (!pendle.enabled && row.pendle !== "0") return null;
     if (!morpho.enabled && row.morpho !== "0") return null;
     if (!yn.enabled && rowYn !== "0") return null;
+    if (!ecv.enabled && rowEcv !== "0") return null;
     const wallet = row.wallet.toLowerCase();
     if (wallets.has(wallet)) return null;
     wallets.add(wallet);
     const points = BigInt(row.points!);
-    if (points !== BigInt(row.onchain!) + BigInt(row.pendle!) + BigInt(row.morpho!) + BigInt(rowYn)) return null;
+    if (points !== BigInt(row.onchain!) + BigInt(row.pendle!) + BigInt(row.morpho!) + BigInt(rowYn) + BigInt(rowEcv)) return null;
     if (index === 0) {
       if (row.rank !== 1) return null;
     } else if (previous) {
@@ -151,6 +173,7 @@ export function validLiveBoard(value: unknown): ValidatedLiveBoard | null {
       pendle: row.pendle!,
       morpho: row.morpho!,
       yn: rowYn,
+      ecv: rowEcv,
     };
     rows.push(cleanRow);
     previous = cleanRow;
@@ -196,6 +219,7 @@ export function validLiveBoard(value: unknown): ValidatedLiveBoard | null {
     pendle,
     morpho,
     yn,
+    ecv,
     ranked: board.ranked,
     rankedPoints: board.rankedPoints,
     truncated: board.truncated,

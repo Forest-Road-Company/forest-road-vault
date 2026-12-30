@@ -154,6 +154,8 @@ describe("/api/points/live-leaderboard", () => {
     ["invalid venue address", validPayload({venues: [{key: "bad", label: "Bad", address: "not-an-address", points: "0", note: ""}]})],
     ["mismatched yn row sum", validPayload({yn: {enabled: true}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "60", pendle: "20", morpho: "20", yn: "5"}]})],
     ["non-zero yn when yn disabled", validPayload({yn: {enabled: false}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "55", pendle: "20", morpho: "20", yn: "5"}]})],
+    ["mismatched ecv row sum", validPayload({ecv: {enabled: true}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "60", pendle: "20", morpho: "20", ecv: "5"}]})],
+    ["non-zero ecv when ecv disabled", validPayload({ecv: {enabled: false}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "55", pendle: "20", morpho: "20", ecv: "5"}]})],
     ["non-zero morpho when morpho disabled", validPayload({morpho: {enabled: false, withheld: 0}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "60", pendle: "20", morpho: "20"}]})],
     ["non-zero pendle when pendle disabled", validPayload({pendle: {enabled: false}, rows: [{rank: 1, wallet: WALLET, points: "100", onchain: "60", pendle: "20", morpho: "20"}]})],
   ])("rejects invalid upstream payload (%s) with 502", async (_label, payload) => {

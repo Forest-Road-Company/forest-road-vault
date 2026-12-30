@@ -892,6 +892,13 @@ describe("review fixes", () => {
     expect(() => leaderboardVenues({POINTS_EXCLUDED_CUSTODY_VENUES: `${CUSTODY_A},`}, true)).toThrow(
       LeaderboardIntegrityError,
     );
+
+    const PENDLE_SY = getAddress("0x52908400098527886E0F7030069857D2E4169EE7");
+    const ecvVenues = leaderboardVenues({ECV_POINTS_EXCLUDED_VENUES: PENDLE_SY}, true);
+    expect(ecvVenues.some((v) => v.key === "ecv-venue-1" && v.address === PENDLE_SY)).toBe(true);
+    expect(() => leaderboardVenues({ECV_POINTS_EXCLUDED_VENUES: PENDLE_SY.replace("9EE7", "9ee7")}, true)).toThrow(
+      LeaderboardIntegrityError,
+    );
   });
 
   it("wraps malformed eth_getLogs entries (null log, non-hex blockNumber, non-string address/topic) as LeaderboardIntegrityError", async () => {
@@ -933,5 +940,48 @@ describe("review fixes", () => {
       },
     } as unknown as PublicClient;
     await expect(loadPointsLeaderboard(deps({client: badReceiptClient}))).rejects.toThrow(LeaderboardIntegrityError);
+  });
+
+  it("merges Equity-Carry Vault (frQQQ & frSPY) points, counts ECV blocked wallets, and rejects mismatched ECV asOfBlock", async () => {
+    const ECV_ONLY = wallet(0xec01);
+    const ECV_BLOCKED = wallet(0xec02);
+    const board = enabled(
+      await loadPointsLeaderboard(
+        deps({
+          ecv: async (_arrivedAt, targetBlock) => ({
+            enabled: true,
+            asOfBlock: targetBlock!.number,
+            asOfTimestamp: targetBlock!.timestamp,
+            points: new Map([[ECV_ONLY.toLowerCase(), 321n * E18]]),
+            blocked: new Set([ECV_BLOCKED.toLowerCase()]),
+          }),
+        }),
+      ),
+    );
+    expect(board.ecv).toEqual({enabled: true});
+    expect(board.rows.find((row) => row.wallet === getAddress(ECV_ONLY))).toMatchObject({
+      points: String(321n * E18),
+      onchain: "0",
+      pendle: "0",
+      morpho: "0",
+      yn: "0",
+      ecv: String(321n * E18),
+    });
+    expect(board.notRanked.jurisdictionBlocked).toBeGreaterThanOrEqual(1);
+
+    resetPointsLeaderboardCache();
+    await expect(
+      loadPointsLeaderboard(
+        deps({
+          ecv: async (_arrivedAt, targetBlock) => ({
+            enabled: true,
+            asOfBlock: targetBlock!.number - 1n,
+            asOfTimestamp: targetBlock!.timestamp,
+            points: new Map(),
+            blocked: new Set(),
+          }),
+        }),
+      ),
+    ).rejects.toThrow(/Equity-Carry Vault snapshot block does not match/);
   });
 });

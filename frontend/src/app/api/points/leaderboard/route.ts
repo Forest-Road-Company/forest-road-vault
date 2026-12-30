@@ -6,6 +6,7 @@ import {
   LeaderboardNotReadyError,
   servePointsLeaderboard,
 } from "@/lib/pointsLeaderboard.server";
+import {EcvPointsIntegrityError, EcvPointsNotReadyError} from "@/lib/ecvPoints.server";
 import {YnPointsIntegrityError, YnPointsNotReadyError} from "@/lib/ynPoints.server";
 
 export const runtime = "nodejs";
@@ -26,6 +27,8 @@ function describe(error: unknown): string {
     error instanceof MorphoPointsNotReadyError ||
     error instanceof YnPointsIntegrityError ||
     error instanceof YnPointsNotReadyError ||
+    error instanceof EcvPointsIntegrityError ||
+    error instanceof EcvPointsNotReadyError ||
     error instanceof PendlePointsUnavailableError;
   const detail = known ? `: ${(error as Error).message}` : "";
   return `${error instanceof Error ? error.name : "UnknownError"}${detail}`;
@@ -82,7 +85,8 @@ export async function GET(request: Request) {
     const catchingUp =
       error instanceof LeaderboardNotReadyError ||
       error instanceof MorphoPointsNotReadyError ||
-      error instanceof YnPointsNotReadyError;
+      error instanceof YnPointsNotReadyError ||
+      error instanceof EcvPointsNotReadyError;
     return Response.json(
       {
         ok: false,

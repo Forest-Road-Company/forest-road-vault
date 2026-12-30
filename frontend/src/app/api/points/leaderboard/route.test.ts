@@ -35,8 +35,18 @@ vi.mock("@/lib/ynPoints.server", () => {
   }
   return {YnPointsIntegrityError, YnPointsNotReadyError};
 });
+vi.mock("@/lib/ecvPoints.server", () => {
+  class EcvPointsIntegrityError extends Error {
+    override name = "EcvPointsIntegrityError";
+  }
+  class EcvPointsNotReadyError extends Error {
+    override name = "EcvPointsNotReadyError";
+  }
+  return {EcvPointsIntegrityError, EcvPointsNotReadyError};
+});
 
 import {GET, maxDuration} from "./route";
+import {EcvPointsIntegrityError, EcvPointsNotReadyError} from "@/lib/ecvPoints.server";
 import {LeaderboardIntegrityError, LeaderboardNotReadyError} from "@/lib/pointsLeaderboard.server";
 import {MorphoPointsNotReadyError} from "@/lib/morphoPoints.server";
 import {PendlePointsUnavailableError} from "@/lib/pendlePoints.server";
@@ -109,6 +119,7 @@ describe("GET /api/points/leaderboard", () => {
     ["the leaderboard is still indexing", new LeaderboardNotReadyError("leaderboard: still indexing participants")],
     ["the Morpho snapshot is catching up", new MorphoPointsNotReadyError("points: rebuilding history after an integrity failure")],
     ["the Yield Network snapshot is catching up", new YnPointsNotReadyError("yn points: catching up on vault history")],
+    ["the Equity-Carry Vault snapshot is catching up", new EcvPointsNotReadyError("ecv points: catching up on frQQQ transfer history")],
   ])("answers 503, uncached, while %s", async (_, error) => {
     serve.mockRejectedValue(error);
     const response = await call();
@@ -121,6 +132,7 @@ describe("GET /api/points/leaderboard", () => {
   it.each([
     ["an integrity failure", new LeaderboardIntegrityError("leaderboard: the discovered wallets do not account for the PointsModule's totals"), /do not account/],
     ["a Yield Network integrity failure", new YnPointsIntegrityError("yn points: replayed totalActiveShares disagrees"), /totalActiveShares/],
+    ["an Equity-Carry Vault integrity failure", new EcvPointsIntegrityError("ecv points: frQQQ totalSupply mismatch"), /totalSupply/],
     ["the points site being down", new PendlePointsUnavailableError("pendle points: the points site did not answer"), /did not answer/],
   ])("answers 502, uncached, on %s, and logs the loader's own static message", async (_, error, message) => {
     serve.mockRejectedValue(error);

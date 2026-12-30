@@ -14,6 +14,7 @@ type Row = {
   pendle: string;
   morpho: string;
   yn?: string;
+  ecv?: string;
 };
 
 /** What /api/points/leaderboard answers (lib/pointsLeaderboard.server.ts builds and checks it). */
@@ -27,6 +28,7 @@ export type LeaderboardResponse =
       pendle: {enabled: false} | {enabled: true; asOfBlock: string; asOfTimestamp: number};
       morpho: {enabled: boolean; withheld: number};
       yn?: {enabled: boolean};
+      ecv?: {enabled: boolean};
       ranked: number;
       rankedPoints: string;
       truncated: boolean;
@@ -217,10 +219,12 @@ export function PointsLeaderboard({
     data.pendle.enabled ? "Pendle" : null,
     data.morpho.enabled ? "Morpho" : null,
     data.yn?.enabled ? "Yield Network" : null,
+    data.ecv?.enabled ? "Equity Carry" : null,
   ].filter(Boolean);
   const showPendle = data.pendle.enabled;
   const showMorpho = data.morpho.enabled;
   const showYn = Boolean(data.yn?.enabled);
+  const showEcv = Boolean(data.ecv?.enabled);
   const withheld = data.morpho.withheld;
   // The response is integrity-checked in descending order by the server. Keeping this
   // scale anchored to its first row makes every visible bar directly comparable.
@@ -241,6 +245,7 @@ export function PointsLeaderboard({
           {showPendle ? <span><i className="is-pendle" /> Pendle</span> : null}
           {showMorpho ? <span><i className="is-morpho" /> Morpho</span> : null}
           {showYn ? <span><i className="is-yn" /> Yield Network</span> : null}
+          {showEcv ? <span><i className="is-ecv" /> Equity Carry</span> : null}
         </div>
       ) : null}
       {showPendle ? null : (
@@ -293,16 +298,18 @@ export function PointsLeaderboard({
                 <th scope="col" className="py-1.5 pr-3 font-medium">Rank</th>
                 <th scope="col" className="py-1.5 pr-3 font-medium">Wallet</th>
                 <th scope="col" className="py-1.5 text-right font-medium md:pr-3">Points</th>
-                <th scope="col" className={`hidden py-1.5 ${showPendle || showMorpho || showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>On-chain</th>
-                {showPendle ? <th scope="col" className={`hidden py-1.5 ${showMorpho || showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Pendle</th> : null}
-                {showMorpho ? <th scope="col" className={`hidden py-1.5 ${showYn ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Morpho</th> : null}
-                {showYn ? <th scope="col" className="hidden py-1.5 text-right font-medium whitespace-nowrap md:table-cell">Yield Network</th> : null}
+                <th scope="col" className={`hidden py-1.5 ${showPendle || showMorpho || showYn || showEcv ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>On-chain</th>
+                {showPendle ? <th scope="col" className={`hidden py-1.5 ${showMorpho || showYn || showEcv ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Pendle</th> : null}
+                {showMorpho ? <th scope="col" className={`hidden py-1.5 ${showYn || showEcv ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Morpho</th> : null}
+                {showYn ? <th scope="col" className={`hidden py-1.5 ${showEcv ? "pr-3 " : ""}text-right font-medium whitespace-nowrap md:table-cell`}>Yield Network</th> : null}
+                {showEcv ? <th scope="col" className="hidden py-1.5 text-right font-medium whitespace-nowrap md:table-cell">Equity Carry</th> : null}
               </tr>
             </thead>
             <tbody>
               {visible.map((row) => {
                 const isMe = row.wallet.toLowerCase() === me;
                 const rowYn = row.yn ?? "0";
+                const rowEcv = row.ecv ?? "0";
                 return (
                   <tr
                     key={row.wallet}
@@ -330,19 +337,23 @@ export function PointsLeaderboard({
                           {showPendle ? <i className="is-pendle" style={{width: `${compositionWidth(row.pendle, row.points)}%`}} /> : null}
                           {showMorpho ? <i className="is-morpho" style={{width: `${compositionWidth(row.morpho, row.points)}%`}} /> : null}
                           {showYn ? <i className="is-yn" style={{width: `${compositionWidth(rowYn, row.points)}%`}} /> : null}
+                          {showEcv ? <i className="is-ecv" style={{width: `${compositionWidth(rowEcv, row.points)}%`}} /> : null}
                         </span>
                       </span>
                     </td>
                     <td className="py-1.5 text-right font-mono text-ink md:pr-3">{pts(row.points)}</td>
-                    <td className={`hidden py-1.5 ${showPendle || showMorpho || showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.onchain)}</td>
+                    <td className={`hidden py-1.5 ${showPendle || showMorpho || showYn || showEcv ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.onchain)}</td>
                     {showPendle ? (
-                      <td className={`hidden py-1.5 ${showMorpho || showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.pendle)}</td>
+                      <td className={`hidden py-1.5 ${showMorpho || showYn || showEcv ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.pendle)}</td>
                     ) : null}
                     {showMorpho ? (
-                      <td className={`hidden py-1.5 ${showYn ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.morpho)}</td>
+                      <td className={`hidden py-1.5 ${showYn || showEcv ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(row.morpho)}</td>
                     ) : null}
                     {showYn ? (
-                      <td className="hidden py-1.5 text-right font-mono text-ink-muted md:table-cell">{pts(rowYn)}</td>
+                      <td className={`hidden py-1.5 ${showEcv ? "pr-3 " : ""}text-right font-mono text-ink-muted md:table-cell`}>{pts(rowYn)}</td>
+                    ) : null}
+                    {showEcv ? (
+                      <td className="hidden py-1.5 text-right font-mono text-ink-muted md:table-cell">{pts(rowEcv)}</td>
                     ) : null}
                   </tr>
                 );
@@ -407,6 +418,9 @@ export function PointsLeaderboard({
           : " Morpho points are not included in this answer."}
         {showYn
           ? " Yield Network vault points are computed by Forest Road from YieldNetworkVault’s events at the same block under the same sUSDfr share formula."
+          : ""}
+        {showEcv
+          ? " Equity-Carry Vault points are computed by Forest Road from frQQQ and frSPY ERC-20 transfer history at the same block under the same 1×→2× sUSDfr share formula."
           : ""}
         {data.pendle.enabled
           ? ` Pendle points are computed by the Forest Road points site from the markets’ events, as of block ${data.pendle.asOfBlock} (${utc(data.pendle.asOfTimestamp)}).`
